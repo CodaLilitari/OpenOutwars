@@ -233,6 +233,10 @@ typedef struct ow_mis_mission {
  * their wings. In the other missions nobody has any. */
 static inline int ow_mis_has_wings(const ow_mis_mission *mis) { return mis->mission_start == 2; }
 
+/* The file of a suit's model (0x48CFB0, 0x529D60). It is painted for the
+ * jungle or the desert there, and the infantry's never is. */
+const char *ow_mis_suit_file(const ow_mis_mission *mis, int suit, int female);
+
 int ow_mis_parse(const uint8_t *data, size_t size, ow_mis_mission *out);
 int ow_mis_load_vfs(const ow_vfs *vfs, const char *rel_path, ow_mis_mission *out);
 int ow_mis_load_file(const char *os_path, ow_mis_mission *out);
@@ -293,6 +297,7 @@ typedef struct ow_dpc_volume {
     uint8_t  plane_count;
     int32_t  planes[6][4]; /* nx, ny, nz (4.12 fixed), d */
     int32_t  origin[3];
+    int32_t  place[3];     /* +0x70: where it is, for a door's sound or a flag */
 } ow_dpc_volume;
 
 typedef struct ow_dpc_batch {
@@ -454,6 +459,13 @@ typedef struct ow_dpc_eval_stats {
     int32_t  lod_divisor;      /* 2248 (Low/Med) or 4095 (High) */
 } ow_dpc_eval_stats;
 
+/* The coarse grid of a level (header +0x1C, 0x4DFA10): a bit for each cell in
+ * which something is. */
+typedef struct ow_dpc_grid {
+    int32_t  min[3], size[3], cell; /* in units of the level >> root_shift; cell 0: no grid */
+    uint32_t bits;                  /* where they begin in the file */
+} ow_dpc_grid;
+
 typedef struct ow_dpc_scene {
     uint32_t           timestamp;
     uint32_t           root_shift;
@@ -476,6 +488,8 @@ typedef struct ow_dpc_scene {
     uint32_t           root_offset;
     uint32_t           volume_root_count;
     uint32_t           volume_roots[OW_DPC_MAX_VOLUME_ROOTS];
+    uint8_t            zones_tell; /* there is a zone with a command for another node */
+    ow_dpc_grid        grid;
 
     uint32_t           heightfield_count;
     ow_dpc_heightfield heightfields[OW_DPC_MAX_HEIGHTFIELDS];
@@ -531,6 +545,10 @@ typedef struct ow_hf_contact {
 int32_t ow_dpc_actor_radius(const uint8_t *data, size_t size, int16_t type);
 int  ow_dpc_parse(const uint8_t *data, size_t size,
                   const ow_tpc_bank *tpc, ow_dpc_scene *out);
+
+/* Whether nothing is in the level's cell around a place (0x4DFB18). Nothing
+ * stops a probe there, even below the ground. */
+int  ow_dpc_cell_empty(const ow_dpc_scene *scene, const int32_t pos[3]);
 int  ow_dpc_load_vfs(const ow_vfs *vfs, const char *rel_path,
                      const ow_tpc_bank *tpc, ow_dpc_scene *out);
 void ow_dpc_free(ow_dpc_scene *scene);
@@ -538,9 +556,21 @@ void ow_dpc_set_switch_state(ow_dpc_scene *scene, uint32_t switch_idx, uint8_t s
 /* Write a switch node's state byte (+7) in the raw image, as the original
  * writes it (no range check), and mirror it into the tracked switch. */
 void ow_dpc_set_node_switch_state(ow_dpc_scene *scene, uint32_t node_off, uint8_t state);
+/* node_command (0x4DF204) for a switch: it shows its first picture (0), its
+ * next one (1, after the last the first) or its last (2). A switch can pass a
+ * command on when it comes to a picture of its own (+8, +9, +0xC). */
+void ow_dpc_node_command(ow_dpc_scene *scene, uint32_t node_off, uint32_t command);
+/* The command that a zone (kind 13) gives when somebody stands in it (+6, +8) */
+void ow_dpc_zone_command(ow_dpc_scene *scene, uint32_t zone_off);
 /* Put the raw image back as loaded (the original reloads the file for each
  * mission) and reset every tracked switch to its initial state. */
 void ow_dpc_restore_raw(ow_dpc_scene *scene);
+/* Move a node that shifts what hangs from it (opcode 4) or turns it as well
+ * (opcode 5, with a matrix, or NULL to leave it), for everybody who meets it
+ * and in the picture. */
+void ow_dpc_move_node(ow_dpc_scene *scene, uint32_t node_off, const int32_t mat[9], const int32_t pos[3]);
+/* Where such a node stands. Returns 0 when it is none. */
+int  ow_dpc_node_place(const ow_dpc_scene *scene, uint32_t node_off, int32_t pos[3]);
 
 /* Exact original LOD arithmetic (0x4DDE3F..0x4DDF80, src/hook/render.c case 2):
  * divide by detail-level divisor FIRST (0x4DDF42), then multiply by 4096 (0x4DDF48). */

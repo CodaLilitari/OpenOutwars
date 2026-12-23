@@ -153,9 +153,87 @@ The level walk registers the structures. `environment_dpc_setup` (`0x4209A0`) ru
 
 A record is `0x2C` bytes, 55 of them at `0x647920` (count `0x64791C`): `+0x00` node, `+0x0C` maximum hit points (i16), `+0x0E` hit points (i16), `+0x10` armour (i16), `+0x14` radius, `+0x19` looping sound slot (i8, `-1` for none), `+0x1C` position, `+0x28` active byte. Registration writes the record index into the node's u16 `+4`, so a projectile's world ray, which reports the switch's special id (`+2`) and that u16 as its sub id, leads `structure_hit_by_id` (`0x426674`) back to the record. The `0xFA5` list writes its own index there the same way.
 
-`structure_damage` (`0x42649C`) takes armour off (a `0xFAF` record takes no damage until `0x423768` sets the world byte `+0x23F8`) and posts trigger event kind 2 with the special id and `c` = 1 (nothing got through), 2 (damaged) or 3 (destroyed, from `structure_destroy`). `structure_destroy` (`0x4260E4`) sets the switch byte `+7` to the last child, and then, except for the tower pieces `0xFA2`/`0xFA6` and for `0x1008`, `0x100E` and `0xFA3`, runs `structure_blast` (`0x425F2C`) with radius 5 × radius / 3 and damage maximum hit points + armour: every live actor within `vec3_distance` radius + `0xA0` (for kind-2 actors, their model's radius) and in sight takes it, and `destructible_splash_loop` passes it on to the other records, so one structure can bring down its neighbours. Destruction also reveals the hidden pickups within its radius (`pickups_reveal_near`, `0x46E30C`).
+`structure_damage` (`0x42649C`) takes armour off (a `0xFAF` record, which is the goal of rag02, takes no damage until the script has set the mission's first flag, `0xA01A18`) and posts trigger event kind 2 with the special id and `c` = 1 (nothing got through), 2 (damaged) or 3 (destroyed, from `structure_destroy`). `structure_destroy` (`0x4260E4`) sets the switch byte `+7` to the last child, and then, except for the tower pieces `0xFA2`/`0xFA6` and for `0x1008`, `0x100E` and `0xFA3`, runs `structure_blast` (`0x425F2C`) with radius 5 × radius / 3 and damage maximum hit points + armour: every live actor within `vec3_distance` radius + `0xA0` (for kind-2 actors, their model's radius) and in sight takes it, and `destructible_splash_loop` passes it on to the other records, so one structure can bring down its neighbours. Destruction also reveals the hidden pickups within its radius (`pickups_reveal_near`, `0x46E30C`).
 
 In the shipped levels (`structs/*.dpc`) every one of these ids sits on a switch node except one `0x100B` in `oasis02.dpc`, which is on a rotate node; no level registers more than 50 records, and the 59 model `.dpc` files in `units.ff` and the other `structs/*.dpc` models carry none of these ids.
+
+### Towers that fall, and a machine that goes round
+
+**Anub02's tower** (the node `0xFA9`) falls once the structure `0xFA2` or `0xFA6` at its foot is destroyed (`blow_tower_tick`, `0x426C94`). That takes 60 updates, however long they are, with bursts around it that come ever faster. Then the tower breaks into eight pieces, for which 12 numbers are drawn, and the foot shows its last picture.
+
+**oasis6's tower** comes down when the script says so ([effect 5](#the-scripts-effects); `blow_tower`, `0x427B88`, and `structure_collapse_tick`, `0x427324`). It is a second picture of the switch `0x1B89`, made of nine parts, `0x1B80` to `0x1B88`, each of which has a speed and a way to turn. Three fly off at once, three more after 120, 130 and 135 ticks, when the rest tips over as well. After 300 ticks there is a last burst, and the switch shows its third picture.
+
+**OASIS2's machine** (the node `0x100B`; `patrol_mover_tick`, `0x427D84`) goes round for as long as the structure `0x100D` stands: from one of four places (`0x427CF0`) to the next in twenty seconds, always looking ahead. A player within 448 units of it is shoved aside by 64 in every update.
+
+## What a level does
+
+The walk through a level finds its doors, keys, lifts and towers by the ids of their nodes. What happens at a place goes by volumes (opcode 13). In every update the player's body and every actor with a figure ask in which ones they are (`world_point_query`, `0x4E32A0`). The port has the places in `src/standalone/ow_body_core.c`, doors and the lift in `ow_doors.c`, the towers and the machine in `ow_structures.c` and what a script sets going in `ow_script_fx.c`. `tests/phase4/test_levels.c` and `test_effects.c` try them in small levels of our own, and [whole missions](#whole-missions) compare them with the original.
+
+### Places
+
+`player_physics_collide` (`0x42F8E0`) goes by the first two volumes that it finds around the player:
+
+| Id | In it | Levels |
+| --- | --- | --- |
+| `0x1644` | Water. He is heard when he comes in and when he goes out (`0x5B`), moves his limbs half as fast, and loses a third less by every hit | anub04, dead02, dead2m, oasis01, oasis02, oasis1m |
+| `0x1648` | Acid, which counts as water. One update in 16 it hurts him by 1, but a third less than 1, cut off, is 0 (`0x471DBF`). So nobody has ever lost a point to it | anub04, anub05 |
+| `0x1647` | Lava: `ticks / 2 + 1` points in every update, whatever his armour at least `ticks / 4 + 1` | dead04, dead2m, mik01, rag02, rag2m |
+| `0x15E1` | A chasm: 500 points, and he is gone from the picture | dead02, jug01, oasis01, oasis1m, rag04 |
+| `0x1649`, `0x164A`, `0x164B` | A current that pulls: his speed downward grows by 16, 32 or 48 in every update | jug01, rag04 |
+| `0x164C` | An updraft: with his wings out he rises, as fast as he can move in the air | anub03, anub3m |
+| `0x1645` | The [close view](#the-players-camera) | anub04, anub05 |
+| `0x164E`, `0x164F` | The script hears that he was there (event 1, his unit, 5, the id), once for each | dead03 |
+| `0x1B63`, `0x1B68`, `0x1B69` | [Doors, the lift and the lock](#doors-the-key-and-the-lift) | |
+| `0xC21`, `0xC22` | The two bases for Capture the Flag | the network maps |
+
+Nothing in the program asks for the four others that the levels have, `0x15E0`, `0x1646`, `0x164D` and `0x170C`.
+
+### Doors, the key and the lift
+
+**A door** is a switch, 7012 or, when it is locked, 7014. Its pictures lead from shut to open and are as solid as they look. Its number (the u16 at `+4`) is its place in a table of 20 (`0x647754`, 20 bytes each; `door_add`, `0x42327C`). dead01 has 14 doors, dead02 5, dead04 1, rag04 13 and a locked one, oasis04 two and a locked one, and three of the network maps have some.
+
+- A player in the volume 7011 with that number opens it (`door_open`, `0x4232C4`). It opens by a picture in every update, however long that is, stays open until 120 ticks after the last one has left the volume, and shuts the same way (`door_anim_tick`, `0x4235A0`). It is heard in the middle of the volume, which the volume has at `+0x70`: `0x58` as it opens, `0x6E` as it shuts.
+- The door of dead02 whose middle is (0, 640, -26080) hums as long as it is open (`0x5C`). Once the player has what he came for, the script plays effect 17, which sets `0xF8C1CB`, and from then on it neither opens nor stays open.
+- A locked door has a volume of its own, 7017. Without the key a line of text comes, string 180, and `0x67` is heard, once each time that he walks in. With it the door opens, and `0x5A` is heard as well.
+- The key is a switch, 7013. He takes it by walking into it (`key_take`, `0x474C3C`): sound `0x68`, string 28413, and the switch shows its second picture. In a network game it stays there for the others.
+
+**The lift** of oasis04 is a translation, 7015, and the volume 7016 is where he stands on it (`lift_ride`, `0x423768`). As long as he does it rises by a unit a tick, and it waits where it is when he steps off. Past 960, 3,520 and 6,080 and at 10,784 it sets one of the mission's first four flags, by which the script goes. Past 8,320 the doors 0 and 1 open and never shut again, and 10,816 is the top. In the mission oasis7 he needs the key to get there, and at the top he has won.
+
+### Parts that command others
+
+Volumes, switches and animations can name another node and a command for it (`node_command`, `0x4DF204`): 0 shows the node's first picture, 1 the next one, and after the last the first again, 2 the last.
+
+| Who | When | The command, and the node |
+| --- | --- | --- |
+| a volume | in every update in which somebody is in it, the player or an actor with a figure (`0x42F93B`, `0x453C6A`) | `+0x06`, `+0x08` |
+| a switch | as it comes to the picture at `+0x09` | `+0x08`, `+0x0C` |
+| an animation | as it comes to the frame at `+0x05` | `+0x13`, `+0x1C` |
+
+Two levels have such volumes. In oasis04 there are four, in the corridor to the lift: the inner two show the lift and its shaft (7018 and 7019), and the outer two take them away again, so that nobody sees them from afar. The water of oasis02 sets a splash going. One switch commands another, in rag02. Everything else is animations. Most only set off the next burst of an explosion, but some decide where one can go. Frame 26 of the first picture of Anub01's door, 4901, shows its last one, which is open. dead03 opens a shaft that way, dead04 takes down its shields, and anub02, rag01 and rag02 have others.
+
+**In the port** the volumes and the switches do this. The animations of a level do not run yet, and it only ever shows their first frame, so what they should open may stay shut. That comes next ([roadmap](roadmap.md#goal-the-original-under-emulation-plays-the-same)).
+
+### The empty cells
+
+A level's file has a grid of cells at `+0x1C` of its header, all measured in units of 32: the lowest corner, the size and the length of a cell, which is 64, and then a bit for each cell that has something solid in it. `voxel_grid_set` (`0x4DFA10`) takes it when the file's time stamp is later than `0x33847421`, as it is in all 37 environments. `part_collide_world` asks it for each of the player's [six points](#what-stops-the-players-body), and one in an empty cell meets nothing of the level (`0x4DFB18`), even if a solid reaches into that cell a little. Rays and the search for the ground do not ask it. Until 22 December the port looked for the grid at `+0x18`, where there is always 0, and took it that no level had one.
+
+### The script's effects
+
+An action of kind 0 plays one of nineteen effects (`action_run`, `0x484F30`; [all of them](data-files.md#mis-missions)). What takes its time goes on in `triggers_update` (`0x4843FC`), after the player's update and before the squads', in the order of this table. It takes most of its random numbers from the generator that the squads share, so whatever it draws, they go another way.
+
+| Effect | Missions | What comes of it |
+| --- | --- | --- |
+| 0, a nuke | Dead01, Dead04, oasis6, Rag06 | A burst within 4,096 units of him in every update. After two seconds he loses 4 points in each, and the mission is lost; after four seconds it is 20 |
+| 6, bombs | Rag03 | Up to three in an update, for 180 ticks. An update without one, one in four, does not count |
+| 7, lightning | DEAD03 | Bolts from one of five pylons to the next, or along one (`0x5299FC`). Each has 17 points that jump about, and lasts two seconds. The mission's first counter times 8, and 0 to 15 ticks more, is the time to the next |
+| 8, force fields | Dead04 | The same bolts, across the shaft at the first of six heights (`0x529A9C`) that is less than 100 meters above him and whose counter is still below 2 |
+| 11, comets | DEAD03 | One in 16 updates: a shot of kind 40, from (0, 0, 39,040), that hurts nobody. They come for a minute, says the action, but its counter stops at 1, so they never end |
+| 1, everything breaks | Dead01, Rag06 | All structures are destroyed, one after the other (`0x427FF8`) |
+| 5, a tower | oasis6 | [It falls](#towers-that-fall-and-a-machine-that-goes-round) |
+| 10, no more mines | Rag01, ia01 | `0x4750EC` loads both places for mines anew, with none in them |
+| 12, no more jets | Mik01 | His fuel and the size of his tank become 0 at once (`0x485184`) |
+| 17, 14, 18 | Dead02, DEAD03, Anub01 | A sound: `0x68`, and the humming door stays shut; `0x9E` and `0x8C`, each at its place |
+| 2, 3, 4, 9, 13, 15, 16 | seven missions | Other music (`0x4AEC04`). The port has none of that yet |
 
 ## Unit actors
 
@@ -430,7 +508,7 @@ The shot goes off where its last step took it, which can be under the ground or 
 
 Two things came up there. The game computes in double precision (its runtime loads the control word `0x127F` at `0x5072B2`), while the emulator starts in single. And an angle of exactly −4096, or another negative full turn, makes `sin_cos` (`0x4C5440`) read the words on either side of its table. The one after it, which it takes for the cosine, holds the address of a font, so a seeker whose yaw came to that number would jump. The port takes the sine and cosine of a full turn there, and the tool puts the same cosine behind the table.
 
-**Not ported:** the bolt of weapon 34 drags its victim back (`0x43883C`), which only type 1270 can do; and the clouds, lights and trails of the explosions, which the renderer approximates. One contact is an approximation: a player on the wings, or in another suit than the mission's, is hit by his size and not by his model.
+**Not ported:** the bolt of weapon 34 drags its victim back (`0x43883C`), which only type 1270 can do; and the clouds, lights and trails of the explosions, which the renderer approximates. One contact is an approximation: a player in another suit than the mission's, as there can be in a network game, is hit by his size and not by his model.
 
 ### The player's camera
 
@@ -490,6 +568,57 @@ A dead player finds nobody new. The spared side is 0 in single player, even when
 
 **The check.** `tools/emulate_target_lock.py` runs that part of the original in 1,000 scenes of 20 updates, with up to twelve actors, most of them near the middle of the view, some just where they stop to show or at the end of the range, who come, go and move, as the player does. `tests/phase4/test_target_lock.c` gets the same 20,000 records: the target, whether it is by the key, whether the weapon reaches him, the sounds, and what is asked of the level.
 
+### The player's update
+
+**Where it stands in the whole.** `mission_sim_tick` (`0x433F70`) is one update of everything: the pickups that come back (`0x46E01C`), the shots and the fires (`0x4A9888`), the doors (`0x4235A0`), the machine (`0x427D84`), the players (`0x47117C`), the script (`0x4843FC`), the squads (`0x411E78`) and last the towers (`0x426C94`, `0x427324`). So whoever is shot dead no longer stands in the player's way in that same update, and a squad looks for a player who has moved already. Explosions (`0x433BE8`) and fragments (`0x4E409C`) age only after that, with the picture.
+
+`player_sim_tick` (`0x47117C`) goes through this, in this order: what his pickups still have left; his body (`0x428980`), which takes the keys, moves him, and then meets the [places](#places) and the walls; his motion; how clearly he shows; the edge of the map (`0x470EA4`); [what lies in reach](#pickups); the script's areas; and his hands (`player_local_actions_tick`, `0x46E974`): the keys for his weapons, [his target](#the-players-target), the trigger, a [fire](#fires), and his last words. At the end his signature sinks and an anti-jump rocket burns his fuel (`0x471720`).
+
+**Pairs of keys.** What reads a pair of opposite keys takes both of them, but is called once for each that is down: `0x42C314` and `0x42DD84` for turning, `0x42CAE4` for the nose, `0x42D094` for rolling. So left and right all but cancel each other out, and with up and down together the nose goes up twice as fast.
+
+**Weapon keys.** The key for the next weapon and the one for the weapon before share a latch (`+0x55E`): both must be up before either works again. They pass over what is spent (`0x4753F0`), though never over the first weapon. The keys `0x3A` to `0x3F` fire a certain weapon, whatever he has in his hand; the port has the one for the second. An empty weapon clicks (`0x7A`). A swarm launcher goes on until five have left (`+0x460A`), even when he dies in between.
+
+**His motions.** `0x416434` picks one and `0x41580C` moves it on, by 8 a tick, 11 while he goes sideways and half of that in water. Whoever dies in the air (14) goes over to 15 within 96 units of the ground.
+
+**How clearly he shows** (`0x4713FC`) goes by his speed as well: at least 12, and 100 more when he moves at all, 50 from half his running speed on, 50 at all of it, 50 at one and a half times and 100 at twice as much. It sinks by a point a tick.
+
+**The first step.** A mission's first update has no time: 0 microseconds, two ticks, and a frame rate of 20. He begins with the mission's own angles, 0 to 4,095, where everything else goes from -2,048 to 2,047, and with (0, 0, 0) for the place where he was before (`+0x278`).
+
+**Ramps** (`terrain_height_at`, `0x4EBFB4`). A ramp of the `.gpc` file counts when it is at most 160 above a place. One that is higher counts too if it is lower where another step like the last one would lead, or if the ramp that the last query found is. For that a query remembers its last two places and the last ramp. The player has a query of his own (body `+0x398`), but the squads, the shots and all that falls share one (`0x657278`), so what a shot meets can depend on who has asked before it.
+
+**Leftovers.** Two things in `player_physics_collide` read what something else has left. The push out of a narrow place (`0x6488DC`) is never set back to 0, so it goes on in the next one. And with his wings out and something under him (`0x43134A`), the normal at the front probe tips his nose, whether that probe has met anything or not. If it has not, the number is what the last shot of the same update has left on the stack. Every shot looks for the ground below it (`0x438070`) and then along its way (`0x4A8C4C`). These two run 84 bytes apart, so the first leaves a cell of the terrain there, how steep it is and its distance (`0x50EFAB`), and the second how far its last point is from one side of a solid (`0x4E8801`). A mine that lies on a slope goes on doing so in every update. The port keeps both.
+
+### Hits and death
+
+**A hit** (`player_take_hit`, `0x471C5C`) costs what his armour leaves of it, but at least the weapon's minimum, and wears the armour off by a fifth of it. In water both are a third less, and the minimum one more. From 25 points on it throws him up, and he cries out if he still lives (`0x31`, a woman `0x30`), as he does after every fall. His hit points go below 0 and stay there; only the gauges stop at 0. Nothing hurts the dead any more.
+
+**A crash.** With his wings out, a wall that he meets head on costs him 20 points and the wings (`0x4314C1`): they burst, he cries out, and the camera comes down to its height for people on foot. If they had stalled, the next ones that he opens begin in a stall.
+
+**His death** (`0x472047`) depends on where he is:
+
+- On the ground he takes one of six motions, 15 to 20, by a draw; 16 if the hit was a heavy one, 20 in water. For 18 four more numbers are drawn, for something that flies off him.
+- In the air it is motion 14. With his wings out (`0x42F494`) he bursts in 10,000 cases of 32,768, and else he tumbles on until he hits something.
+- In a [chasm](#places) he is gone. So he is after bursting, but shots still meet him where he was (`0x477B17`), as they meet any dead player.
+
+He is heard (`0x4E`) and bursts only when he is not in water.
+
+**His last words.** Half of those who die by a hit cry out at once: `0x33`, or `0x2F` more than 96 units above the ground, and a woman `0x32` or `0x2E`. The others say something ten ticks later, one of the voices `0x1B` to `0x1E`. Whoever falls out of the world does one or the other as he does so. The mission is over 500 ticks after a death, 180 ticks after such a fall, and 600 after he has left the map, if he does not come back.
+
+### Fires
+
+Napalm (weapon 18) leaves a fire where it goes off (`0x4AB4BD`, `0x433814`). There is room for 16, 0x20 bytes each at `0x64A60C`. One reaches 480 units and burns for 20 seconds (`burn_pool_tick`, `0x433874`), and when all 16 burn, the next grenade lights none. `burn_zone_check` (`0x433A14`) is asked in every update:
+
+- by the player, alive or dead (`0x4706C6`). He loses a point, whatever his armour, and every other time three numbers are drawn for a flame. In a network game it counts for whoever threw the grenade;
+- by every other actor who lives, at the end of `actor_tick` (`0x453E16`): three numbers for a flame, and a hit of 1 that no armour stops. What his class does after that, such as to look whether he has lost any points, comes later.
+
+### Pickups
+
+At the end of his update the player, alive or dead, takes the first pickup that is near enough, 96 units and 32 for each unit of its range (`0x4715A7`, `0x46E2B0`), and no other. If he has no use for that one he is told so (string 28404), and whatever lies beside it has to wait. As long as the first pickup of the mission is hidden he finds none at all, because `0x46E2E2` always looks at that one's byte.
+
+`player_give_item` (`0x473B9C`) gives half of the most in health or armour. Ammunition fills up the one weapon that it fits, by the table at `0x4739B0`; if there are several that are not full, the first two get half of what they hold. A script that issues supplies gives them to every player the same way.
+
+In a network game one of those that are gone comes back every 20 seconds or so (`powerup_respawn_tick`, `0x46E01C`). The port has a rule of its own there.
+
 ### Marines
 
 The eight marine types (100 to 450) share one class (vtable `0x526268`, setup `0x49E3D4`): the player's squadmates and the 15 marine squads of the campaign. It has none of the Hydrans' rules, brain or steering. `marine_tick` (`0x49EEC8`) carries out the squad's order itself and then runs the common actor tick (`0x453C1C`) with its own slots for sight (`0x49EA18`), movement (`0x49EE1C`) and weapons (`0x49EB14`). The port has all of it in `src/standalone/ow_marine.c`.
@@ -532,14 +661,14 @@ A squad of the campaign gets the pulse rifle and the automatic rifle. From type 
 | | Forwards | Any other way |
 | --- | --- | --- |
 | On foot | 0 | with nobody to look for, the timer `+0x4B0` (0 or `0x10` in a tick with a remark); with the target hidden, 0; with it in sight, an address |
-| Jet | the frame's ticks | an address. With nobody to look for, what `[esp+0x100]` holds at `0x4A1124`: an address if the point query at the beginning of his tick (`0x4E32A0`) met a node of kind 5, else what the actor before him has left. That is the frame's ticks after a marine who has not fired (`0x475809`), an address after one who has (`0x49F195`) or, mostly, after a Hydran, and 0 for the first actor of the frame |
+| Jet | the frame's ticks | an address. With nobody to look for, what `[esp+0x100]` holds at `0x4A1124`: an address if the point query at the beginning of his tick (`0x4E32A0`) met a node of kind 5, else what the one before him has left. That is the frame's ticks after a marine whose weapons have only counted (`0x475809`, `0x4C68B9`); an address after a draw for them (`0x4C65DA`), after one whose motion is still on the way to its first frame (`0x41514D`), after a squadmate, whose name goes to the display last (`0x441385`), when a squad has just got its models, and after most Hydrans; and after a vehicle the number of rows of the terrain that it stands on (`0x4CA7C7`). The first actor of a frame finds 0, or -1 if the script has just played the sound of a nuke or a bomb (`0x4843FC`) |
 | Glider | 1 with the target hidden, else an address | his x |
 
 0 leaves the step as it is, and an address is so much longer than any step that nothing is left of it. The original's code on real levels (Mik01, JUG02, Anub01, oasis6 and ia01) agrees with this table.
 
-**The dead** stay with their squad. `units_update_tick` goes on ticking every attached member, whether he lives or not. A dead marine does nothing but take motion 19, sink by 10 units a tick and draw once for his idle motion, but he keeps his turn on Patrol & Defend. `0x4A0A2C` and the squad's mean position (`+0x54`) look at as many members as live, from the first on, so they can count a dead one and leave out one who lives. If he died on his feet his body stays where he fell, still stops shots (`0x477AA0` asks the visual, not the actor) and still counts as hit.
+**The dead** stay with their squad. `units_update_tick` goes on ticking every attached member, whether he lives or not. A dead marine does nothing but take motion 19, sink by 10 units a tick and draw once for his idle motion, but he keeps his turn on Patrol & Defend. `0x4A0A2C` and the squad's mean position (`+0x54`) look at as many members as live, from the first on, so they can count a dead one and leave out one who lives. If he died on his feet his body stays to be seen where he fell; in the air he is gone. Nothing meets it any more: `actor_die` takes away the byte that makes a visual solid (`+0x10`, at `0x45451D`), and both shots (`0x477B0B`) and the player's body (`0x4EB21A`) ask for it.
 
-**Being shot at** (`marine_notice_hit`, `0x4A1B54`; called only for a shot without a blast that touches him, `0x4A915D`, so rockets hurt without offending). A mine makes anybody complain. The rest is for the player's squad and his own shots. Each hit is an insult, or two if it comes more than 120 ticks after a warning while the grudge lasts (1,200 ticks). At one insult, five and seven he warns the player, each time more sharply, and with the seventh every squad with `+0xA5` turns on him (`player_squad_turns`, `0x414804`): it leaves his side for side 2, gets the order to attack his unit and looks for a target at once. A hit on a dead comrade counts as well.
+**Being shot at** (`marine_notice_hit`, `0x4A1B54`; called only for a shot without a blast that touches him, `0x4A915D`, so rockets hurt without offending). A mine makes anybody complain. The rest is for the player's squad and his own shots. Each hit is an insult, or two if it comes more than 120 ticks after a warning while the grudge lasts (1,200 ticks). At one insult, five and seven he warns the player, each time more sharply, and with the seventh every squad with `+0xA5` turns on him (`player_squad_turns`, `0x414804`): it leaves his side for side 2, gets the order to attack his unit and looks for a target at once. Shots pass through a dead comrade, so nobody can offend by that.
 
 **What they say.** `0x4A2B8C` begins a line unless the one being spoken goes before it; one line at a time is spoken in the whole mission, and `mission_voice_timer_tick` (`0x4A2AEC`) counts its time at the end of the frame. `0x4A2518` plays and shows it:
 
@@ -603,13 +732,13 @@ The [diagnostic comparison](review-2026-12-19.md#three-ways-to-check-random-stat
 
 ### What stops the player's body
 
-`player_physics_collide` (`0x42F8E0`) hands the six points of his body (`0x431A60`) to `part_collide_world` (`0x4EAFF0`). That looks for them in the level first. With the points that nothing has stopped there it goes through the visuals in the list at `0xF90014`, the one made last first: the 48 of the squads' members from the last to the first, and then those of the players. A visual counts when it is shown (`+0x0C`) and solid (`+0x10`), and is not his own. `squad_materialize` makes it solid for whoever lives at that moment (`0x41248D`). The first that stops a point keeps it. What he does then is what he does at a wall: he is pushed out and turned along it. Nothing happens to the other.
+`player_physics_collide` (`0x42F8E0`) hands the six points of his body (`0x431A60`) to `part_collide_world` (`0x4EAFF0`). That looks for them in the level first. With the points that nothing has stopped there it goes through the visuals in the list at `0xF90014`, the one made last first: the 48 of the squads' members from the last to the first, and then those of the players. A visual counts when it is shown (`+0x0C`) and solid (`+0x10`), and is not his own. `squad_materialize` makes it solid for whoever lives at that moment (`0x41248D`), a death takes that away again (`0x45451D`), and a hit that somebody survives gives it back (`0x4547EF`). The first that stops a point keeps it. What he does then is what he does at a wall: he is pushed out and turned along it. Nothing happens to the other.
 
 **What is solid.** Most models have one box. The launcher and the tank (5050, 5060) have six, the large craft from four to 46 (5012, 1200, 1300), and the marines' strike craft (5028) none. A suit's box hangs from [joint 1](#marine-suit-contact). A queen's shell is solid as long as she has it, and so is the gun in it once it is all open. A visual keeps the place and the turn that its actor had a step ago.
 
 **The turrets of ANUB03.** The loader's walk binds each group (opcode 1) with a unit's id to the row for that unit (`selector_bind_by_id`, `0x442B00`), and the last one stays. In every model that is the root, except in `turret2.dpc`, where a group inside it has the same id and nothing but the picture below it. So nobody bumps into these five turrets, and a shot meets them only within half of their size.
 
-**How far it looks.** A group's sphere is tested with the square of its own radius plus the square of the player's (`0x4EB159`), which is that of his model's root: 373 in every suit. The grid of empty cells that `0x4DFB18` would ask first comes with the level (header `+0x18`), and no level has one.
+**How far it looks.** A group's sphere is tested with the square of its own radius plus the square of the player's (`0x4EB159`), which is that of his model's root: 373 in every suit. Before any of that, a point in one of [the level's empty cells](#the-empty-cells) is known to meet nothing of the level.
 
 **In the port** the list is made at the end of the units' step (`ai_crowd` in `src/standalone/ow_ai.c`) and asked after the level (`ow_col_collide_crowd` in `src/standalone/ow_collide.c`). An infighting hopper (1240), whose visual the original never places nor shows, can be seen in the port, and so it is in the way there.
 
@@ -623,7 +752,9 @@ The direct launcher (`src/hook/mission.c` near line 10335) sets the player model
 
 `motion_apply` (`0x4159AC`, `src/hook/motion.c`) writes shared joint matrices. The player can overwrite a marine's pose at draw time (`src/hook/mission.c` around 4592–4659). The next walking collision therefore sees the last written root. The headless simulation stores that root and the pre-turn visual angles for the next update. This covers the observed on-foot contacts. One who glides writes no pose (`0x49E1CB`), and is solid with the one that the model has.
 
-Which of several marines in the same suit wrote last depends on the camera. Drawing goes from the visual that was made last to the first and leaves out who is not in view (`render_collect`, `0x4DF338`, `+0x16A`). The port goes the other way and takes everybody as in view (`ai_marine_poses` in `src/standalone/ow_ai.c`), which is still open.
+Several who wear the same suit share one pose: whoever is drawn last leaves his. Drawing goes from the visual that was made last to the first, and the player's comes at the end (`render_collect`, `0x4DF338`). The port keeps that order without a renderer too (`ai_marine_poses` in `src/standalone/ow_ai.c`).
+
+It does not matter where the camera looks. `render_collect` has a test for who is in view (`0x4CC630`, `+0x16A`), but `mission_run` turns it off for the whole mission (`0x4DF88C` sets `0x12D6A54`), so everybody writes his pose.
 
 * At rag02 tick 1 the escort's identity root gives a foot push of `(-12, -20, 0)` at depth 23. The alternative shared player root from `fwait7.mc` also matches the first root of `fstand1.mc`. Its depth-2 contact has normal Z 1452 and is rejected at `0x43072A`.
 * The switch to clip 9 (`0x49E7F4`) starts playback without advancing it (`0x49E9DD`). During negative time the translation moves halfway to the first frame per update and angles move 35 percent. The joint before ticks 3, 4 and 5 progresses through `(2,100,216)`, `(3,150,324)` and `(5,200,432)`. The last is `frun2.mc` frame zero.
@@ -918,9 +1049,9 @@ The assassin's hunt at `+0x184` starts when Search & Destroy has a target and th
 
 From that tick on it eases the player's body (`+0x298`, `approach_i32` at rate 10) toward the point with both velocities held at 0. It lets go (`player_release`, `0x46E4AC`, at `0x41BB40`) once the body is within `0xA0` of the point, the time is up, the jetpack's action comes on, or the player is no longer its target. A held player keeps the chase from timing out, but the chase's end (`0x41C58C`) lets go too when the target is gone, when the assassin falls, or when its health is down to a third, and so does its death (`0x41A624`, vtable `+0x30`).
 
-Meanwhile `player_sim_tick` (`0x47117C`) ticks the held body on input slot 1, which has no input, so the feet, the jets and the mouse do nothing. The trigger and the glider's key are read elsewhere and still work. "Stay with captured target" (`0x41C86C`) keeps the player the target ahead of the other targeting rules. The code has all of this for a captured unit too (squad `+0xDA` of 1, its index in `+0x214`), but the test at `0x41B7A0` only lets a player through, and only that branch writes the index.
+Meanwhile `player_sim_tick` (`0x47117C`) ticks the held body on input slot 1, which has no input. So no key reaches it: he does not look around, and his trigger, which the body reads as well, is dead. What his last keys had set going goes on, turns, steps and jets, and costs no fuel. The key for the wings and those that fire a certain weapon are read elsewhere and still work. The captor moves the body (`+0x298`), and the camera goes with it, but his figure and what everybody else goes by (`+0x24`) stay where his own last update has left them, and that is where shots meet him. "Stay with captured target" (`0x41C86C`) keeps the player the target ahead of the other targeting rules. The code has all of this for a captured unit too (squad `+0xDA` of 1, its index in `+0x214`), but the test at `0x41B7A0` only lets a player through, and only that branch writes the index.
 
-**The check.** `tools/emulate_laborer_rules.py --grab` runs the hunt's run and end of all three types on 400 scenes of ten steps, with the player's record where the game has it, and `test_assassin_grab` gives the same 12,000 records. `test_assassin_grab_in_a_level` in `tests/phase4/test_ai_campaign_all_missions.c` follows it to the player on flat ground: the damage, the carry, the dead controls and the live trigger, and the release by time, by the jets and by the assassin's death. No recording shows a grab. The port also frees the player when the assassin's squad leaves the level on an Exit order; whether the original does has not been checked.
+**The check.** `tools/emulate_laborer_rules.py --grab` runs the hunt's run and end of all three types on 400 scenes of ten steps, with the player's record where the game has it, and `test_assassin_grab` gives the same 12,000 records. `test_assassin_grab_in_a_level` in `tests/phase4/test_ai_campaign_all_missions.c` follows it to the player on flat ground: the damage, the carry, the dead controls and the key that still fires, and the release by time, by the jets and by the assassin's death. No recording shows a grab. The port also frees the player when the assassin's squad leaves the level on an Exit order; whether the original does has not been checked.
 
 After the member updates, `units_update_tick` reads the current command again (`0x412094`, `src/hook/mission.c` around line 18898). A member that posts a threat event can therefore change its own squad to Exit before the squad decides whether to fight. The `guard_exit` fixture in `tests/phase4/test_ai_campaign_all_missions.c` exercises that same-tick exit.
 
@@ -1236,6 +1367,41 @@ Whoever breaks takes one of the four slots for fragments in the whole game (`0x4
 
 In the port `ow_ua_member_damage`, `ow_ua_member_die` and `ow_ua_revive` (`src/standalone/ow_unit_actors.c`) are these three, and `ow_sim.c` has the events and the actions. A squad that the port still moves as a whole also loses its hit points as one, and all of it bursts together when they are gone.
 
+### Whole missions
+
+The checks above each run one part of the program in a world made of arithmetic. `tools/emulate_game.py` runs all of it: `outwars.exe` from its first instruction, in Unicorn, with the game's own files. `tools/win32_emulator.py` stands in for Windows, DirectDraw, DirectInput and the sound library, as far as the program asks for them. The tool has it load a mission, presses keys and moves the mouse, sets its clock, and writes down each update as [the recorder in the real game](traces.md) does: the player, the script, every squad, the generator's state. `compare` then plays the same keys in this repository's engine and says what is not the same.
+
+**Is that the game?** `again` plays the eight recordings of the real one, with their keys and their clocks. All 6,882 updates come out the same in every field. In two updates of Anub01 another number of draws went before, for something that the real game's picture drew.
+
+**What it has played.** All 27 missions of the campaign, several times over and for up to a minute each, with a player who stands, walks, fights, flies and presses everything at once, at an even pace and at one that varies from 11 to 60 frames a second; every weapon, and every suit; and, with missions that begin somewhere else or whose script does something at once, doors in each level that has any, both locks with and without their key, the lift, all of the script's effects, the squad that joins him in Rag01, and his own turning on him. The port does the same in all of it, but for one thing.
+
+**What is not the same yet.** Animations inside a model run in the original with its picture and draw from the generator, and some of them [command other parts](#parts-that-command-others). In the port only the wings of the flyers do. So far that has shown in two places: in Rag03 after some ten seconds of fighting, and in Dead01 when everything breaks. One draw is missing there, and whatever draws after it in that update gets another number. Mostly nothing comes of that, but in one long recording of Rag03 two assassins waited another time before they growled, and from then on more and more was different. The small recordings of Rag03 stop short of it, and the one of Dead01 is left out.
+
+**What it found.** Until 22 December the port was wrong in this, and nothing had shown it:
+
+- Doors, keys, locks, the lift, what the places do to him, what most of a script's effects do, napalm, pickups, falls, crashes and deaths went by rules of our own, and some of it did nothing at all.
+- The dead stopped shots and lay in the way ([Marines](#marines)). Whoever dies by a shot is out of the player's way in that same update.
+- The [grid of empty cells](#the-empty-cells) was not looked at, so that a player close to a wall touched it a little too early.
+- Ramps went by the last place only, and not by what the query before had found ([The player's update](#the-players-update)).
+- A squad out of sight goes on when its target is dead, and on Search & Destroy it stands for any target, not only for the player (`0x4119C4`, `0x411B7C`).
+- The flyers see through the ground: only something solid hides their target (`0x4332C7`).
+- The steering takes a slope at the end of its probe for an obstacle, because that look at the ground writes its answer over the probe's (`0x418E9E`).
+- A Hydran that was after a squadmate goes on after him when he is dead, until it chooses again.
+- Whoever gets a figure when his squad comes into sight is not to be seen before he has moved (`0x4534A0`).
+- The suits come from files for the mission's climate (`0x48CFB0`), and two who wear the same share its joints ([Marine suit contact](#marine-suit-contact)).
+- A player who is carried is seen, and hit, where his last update has left him, while the camera goes with his body.
+- On the wings, with something under him, his nose follows what the shots have left, and that includes the terrain below them ([The player's update](#the-players-update)).
+- A marine who hovers beside his goal can make a small step more, when the motion of the one before him has just begun ([Marines](#marines), "Steps without a divisor").
+- A cluster grenade's bomblets begin their way where they are, and not where it has burst, so that some of them come out of the wall that it has hit (`0x41E5A2`).
+
+**What cannot be the same.** A few things in the original depend on where something lies in memory. The tool and the port agree on an answer for them:
+
+- An angle of a whole turn backwards reads the words beside the sine table ([Projectiles](#projectiles)). Only a seeker comes to such an angle. It is taken for no turn.
+- An assassin that is after somebody else when it lets go frees nobody ([Whole squads](#whole-squads)), and the player stays held for good. The port lets him go.
+- A register or a word on the stack that nobody has written: a marine's step without a divisor ([Marines](#marines)) and the player's front probe are kept, because what lies there is always one of a few things.
+
+**For a change to the simulation** the test `phase4_recordings` plays all 99 small recordings of `traces/emulated/` in nine seconds, if the game's files are there. When one fails, `emulate_game.py again --out` writes it out whole and `compare` says what is not the same ([traces.md](traces.md#5-recordings-made-under-emulation)).
+
 ## Names from the developers' logs
 
 `units.ff` holds two debug logs that the developers left in the archive, `Brad.txt` and `Kirk.txt` (`tools/ff_tool.py list units.ff` shows them). The release exe prints none of these strings, so the logs are the only record we have of some original source names. Use them when naming the matching code, and record the source in the CSV's comment field.
@@ -1250,5 +1416,4 @@ The developers' build sent this log to a monochrome monitor as well as to a file
 ## Next
 
 - `mission_load_world`: what `.GPC`/`.RPC` hold.
-- The 19 effects of action kind 0 (the switch at `0x484EA8`), and action kind 5's structure table at `0xA0387C`.
 - ~~The renderer entry points~~ — mapped: `ddraw_init` (`0x4EE4AC`) → IDirectDraw2 → `d3d_query` (`0x4F05B8`) → IDirect3D2 → `d3d_create_device` (`0x4F08DC`), all on `g_displayDevice` (`0x1353B38`); see [renderer.md](renderer.md#where-to-cut-in). The Direct3D drawing path that reads the texture table starts at `0x4F15B4`.

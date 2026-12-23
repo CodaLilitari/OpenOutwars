@@ -733,15 +733,15 @@ static void test_the_target(void)
         OW_ASSERT_EQ_INT(shoot(&l, -1, -1, RIFLE, look(&l, PLAYERS, 0).pos), 1);
     press(&l, OW_DIK_RETURN);
     OW_ASSERT_EQ_INT(target(&l), PLAYERS);
-    /* The dead find nobody any more. */
+    /* The dead find nobody any more (+0x4610). */
     press(&l, OW_DIK_BACK);
     turn_to(&l, 0.0f);
     OW_ASSERT(target(&l) < 0);
-    l.sim->player.combat.body.dead = l.sim->players[0].combat.body.dead = 1u;
+    l.sim->player.combat.body.death_timer_4610 = l.sim->players[0].combat.body.death_timer_4610 = 5000;
     turn_to(&l, 180.0f);
     press(&l, OW_DIK_RETURN);
     OW_ASSERT(target(&l) < 0);
-    l.sim->player.combat.body.dead = l.sim->players[0].combat.body.dead = 0u;
+    l.sim->player.combat.body.death_timer_4610 = l.sim->players[0].combat.body.death_timer_4610 = 0;
     turn_to(&l, 180.0f);
     OW_ASSERT_EQ_INT(target(&l), PLAYERS);
     level_free(&l);
@@ -988,6 +988,7 @@ static void test_somebody_in_the_way(void)
             ow_sim_sync_local_player_to_slot(l.sim);
         } else if (i == DEAD) {
             ow_ai_hurt(l.sim, foe, 0, &deadly);
+            OW_ASSERT_EQ_INT(l.sim->crowd.count, 0); /* from that moment on, and not from the next update */
         } else if (i == OUT_OF_SIGHT) {
             level_free(&l); /* once more, with nine squads nearer to him */
             level_new(&l, -1, -1);
@@ -1029,6 +1030,12 @@ static void test_somebody_in_the_way(void)
             const ow_ai_member_view v = look(&l, foes, i);
             OW_ASSERT(memcmp(l.sim->crowd.visuals[1 - i].pos, v.visual_pos, sizeof v.visual_pos) == 0);
         }
+        { /* and when that one dies, the other stays */
+            const ow_ai_member_view v = look(&l, foes, 0);
+            ow_ai_hurt(l.sim, foes, 1, &deadly);
+            OW_ASSERT_EQ_INT(l.sim->crowd.count, 1);
+            OW_ASSERT(memcmp(l.sim->crowd.visuals[0].pos, v.visual_pos, sizeof v.visual_pos) == 0);
+        }
         level_free(&l);
     }
     ow_dpc_free(&box);
@@ -1059,9 +1066,9 @@ static int touched_about(const ow_sim *sim, const int32_t at[3], int32_t up, int
     return n;
 }
 
-/* With the game's files. A squadmate is in the way as she stands, and after she
- * has fallen as she lies. (A man would go by the player's pose, who wears the
- * same suit.) Of the two turrets the one of ANUB03 is a picture only, and
+/* With the game's files. A squadmate is in the way as she stands, but not after
+ * she has fallen. (A man would go by the player's pose, who wears the same
+ * suit.) Of the two turrets the one of ANUB03 is a picture only, and
  * nobody bumps into it. */
 static void test_comrades_and_turrets_in_the_way(void)
 {
@@ -1101,9 +1108,9 @@ static void test_comrades_and_turrets_in_the_way(void)
     OW_ASSERT_EQ_INT(look(&l, PLAYERS, 0).clip_time, v.clip_time + l.sim->clock.dt_ticks);
     ow_ai_hurt(l.sim, PLAYERS, 0, &deadly);
     steps(&l, 60);
-    OW_ASSERT(l.sim->crowd.count == 1 && mate->suit);
-    OW_ASSERT_EQ_INT(touched_about(l.sim, mate->pos, 190, 20), 0);
-    OW_ASSERT(touched_about(l.sim, mate->pos, 0, 60) > 0);
+    OW_ASSERT(look(&l, PLAYERS, 0).shown); /* she is still there to be seen, */
+    OW_ASSERT_EQ_INT(l.sim->crowd.count, 0);
+    OW_ASSERT_EQ_INT(touched_about(l.sim, v.visual_pos, 0, 60) + touched_about(l.sim, v.visual_pos, 190, 20), 0);
     level_free(&l);
 
     for (i = 0; i < 2; i++) {
@@ -1162,9 +1169,9 @@ static void test_the_fallen(void)
     OW_ASSERT(look(&l, PLAYERS, 1).alive && l.sim->units[PLAYERS].alive);
     OW_ASSERT_EQ_INT(l.sim->units[PLAYERS].hp, 50);
     steps(&l, 30);
-    /* A shot stops at the body, not at the place where he was drawn down to. */
+    /* His place sinks, his body stays, and shots pass it (0x45451D). */
     OW_ASSERT(place(&l, PLAYERS, 0, 2) < a.pos[2]);
-    OW_ASSERT_EQ_INT(shoot(&l, -1, -1, RIFLE, look(&l, PLAYERS, 0).visual_pos), 1);
+    OW_ASSERT_EQ_INT(shoot(&l, -1, -1, RIFLE, look(&l, PLAYERS, 0).visual_pos), 0);
     OW_ASSERT_EQ_INT(l.sim->units[PLAYERS].hp, 50);
 
     /* A woman of another squad cries out, and screams when she dies. */
@@ -1710,9 +1717,16 @@ static void test_a_flying_berzerker(void)
         memcpy(from, l.sim->player.pos, sizeof from);
         for (n = 1; n < 45; n++) {
             const ow_ai_member_view v = look(&l, foe, 0);
-            OW_ASSERT(player_held(&l) && hangs(&l, foe, l.sim->player.pos));
-            OW_ASSERT(memcmp(l.sim->player.combat.body.angles, v.visual_ang, sizeof v.visual_ang) == 0);
+            const ow_body_state *body = &l.sim->player.combat.body;
+            int32_t put[3];
+            /* His body (+0x298) hangs there at once. What everybody else sees
+             * of him (+0x24) follows at his next update. */
+            OW_ASSERT(player_held(&l) && body->carried && hangs(&l, foe, body->carried_to));
+            OW_ASSERT(memcmp(body->carried_ang, v.visual_ang, sizeof v.visual_ang) == 0);
+            memcpy(put, body->carried_to, sizeof put);
             steps(&l, 1);
+            OW_ASSERT(l.sim->player.pos[0] == put[0] && l.sim->player.pos[1] == put[1]);
+            OW_ASSERT(l.sim->player.pos[2] <= put[2] && l.sim->player.pos[2] > put[2] - 20); /* he sinks a little */
         }
         OW_ASSERT(abs(l.sim->player.pos[0] - from[0]) + abs(l.sim->player.pos[1] - from[1]) > 900);
         if (trial == 0) {

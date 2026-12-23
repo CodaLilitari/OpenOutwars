@@ -289,7 +289,7 @@ static void called(int32_t what, uint32_t h)
     }
 }
 
-static int world_ray(void *user, const int32_t a[3], const int32_t b[3])
+static int world_ray(void *user, const int32_t a[3], const int32_t b[3], int *id)
 {
     int32_t v[7];
     uint32_t h;
@@ -299,6 +299,7 @@ static int world_ray(void *user, const int32_t a[3], const int32_t b[3])
     v[6] = g_w.s.salt;
     h = mix(v, 7);
     called(1, h);
+    *id = 0;
     return (int32_t)(h % 8u) < g_w.s.cover;
 }
 
@@ -509,6 +510,7 @@ static void tick(const changes *c)
     ow_ua_squad *sq = &ua->squads[0];
     ow_hy_world *w = &g_w.w;
     int16_t ang[3] = {0, 0, 0};
+    int32_t mat[9];
     int i, k;
     g_w.called = 0;
     w->dt_ticks = c->dt;
@@ -522,6 +524,8 @@ static void tick(const changes *c)
     g_w.heading += c->turn;
     ang[2] = (int16_t)g_w.heading;
     w->player_ang = ang;
+    ow_col_angles_to_matrix(ang, mat);
+    w->player_mat = mat;
     for (i = 0; i < FOES; i++)
         memcpy(ua->squads[1].m[i].hy.pos, g_w.foe_at[i], sizeof g_w.foe_at[i]);
     if (c->targets) {

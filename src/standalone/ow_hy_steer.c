@@ -301,6 +301,13 @@ void ow_hy_steer_tick(ow_hy_steer *s, ow_hy_actor *a, const int32_t *target,
         lim = g.heightfield ? -0x400 : -0x60E;
         if (st_sub(pos[2], g.z) >= 0x2580 || (int32_t)g.n[2] > lim)
             cliff = 1;
+        /* This ray writes its answer over the probe's (0x418E9E reads that one
+         * again), so that a slope at the probe's end is an obstacle. */
+        if (!g.terrain && g.z != OW_COL_NO_GROUND_Z) {
+            ray.flags = g.heightfield ? 5u : 1u;
+            for (k = 0; k < 3; k++)
+                ray.normal[k] = g.n[k];
+        }
     }
 
     if ((ray.flags & 1u) != 0u &&

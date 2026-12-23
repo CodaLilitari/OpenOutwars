@@ -164,9 +164,9 @@ struct ow_hy_world {
     void     *unit_user;
     int16_t   order_actor;         /* its last member of rank 0, the squad's target (+0xDC) */
     const int16_t *player_ang;
+    const int32_t *player_mat;    /* his visual's rotation (+0xB4): how he faced before something turned him */
     int       unarmed;            /* may track but not fire; marines never look at it */
     int       player_gliding;     /* player record +0x49 */
-    const int16_t *mate_ang;
     uint8_t  *target_kind;        /* squad +0xDA: 0 none, 1 a unit, 2 the player */
     int16_t  *target_index;       /* squad +0xDC */
     const int32_t *player_pos;    /* the player actor's +0x24, after its tick */
@@ -205,15 +205,20 @@ struct ow_hy_world {
      * change the squad's order, as post_event's. NULL: nobody is hurt. */
     void    (*strike)(ow_hy_world *w, int32_t actor, int32_t damage, int32_t least);
     uint32_t  frame_count;        /* 0xF8FFF0, counted once a frame */
-    /* world_raycast (0x4C8F38) from a to b, stopping at the first hit:
-     * 0 when nothing is hit, else the hit's special id (+0x0A of the
-     * result), or -1 when it has none. NULL: nothing is in the way. */
-    int     (*ray_hit)(void *user, const int32_t a[3], const int32_t b[3]);
+    /* world_raycast (0x4C8F38) from a to b, stopping at the first hit: the
+     * first word of the result, 0 when nothing is hit, 1 for a solid and 5 for
+     * the ground, and the hit's special id (+0x0A), 0 for none. NULL: nothing
+     * is in the way. */
+    int     (*ray_hit)(void *user, const int32_t a[3], const int32_t b[3], int *id);
     void     *ray_user;
     /* whether world_point_query (0x4E32A0) at pos meets a node that turns what
      * is under it: a marine's short step with the jet feels that (0x4A1124).
      * NULL: it does not. With ray_user. */
     int     (*turned)(void *user, const int32_t pos[3]);
+    /* actor_tick asks the same about the place of everybody's figure
+     * (0x453C6A), and the zones there give their commands (node_command).
+     * NULL: the level has no such zone. With ray_user. */
+    void    (*stands)(void *user, const int32_t pos[3]);
     /* the steering's probe (0x4C8F64); NULL: nothing is in the way */
     ow_hy_ray_fn probe;
     void     *probe_user;
@@ -250,6 +255,12 @@ struct ow_hy_world {
     /* nobody of the squad is left after such a fall: its end is told at once
      * (event 1, the unit, 3), as post_event's events are. NULL: nobody hears. */
     void    (*last_died)(ow_hy_world *w);
+    /* The fires (0x453E16): what the one in which the member stands costs him,
+     * which is told already. NULL: nothing burns. */
+    int32_t (*burns)(ow_hy_world *w);
+    int32_t   member;             /* whose update it is; the squad's tick sets this */
+    int32_t   burnt;              /* what burns has said since he began */
+    int32_t   left;               /* what a vehicle's look at the ground leaves on the stack (ow_hy_ground.rows) */
     void     *event_user;
     int32_t   unit_id;            /* the squad's .MIS unit (+0x20) */
 };
@@ -312,8 +323,8 @@ typedef struct ow_hy_laborer {
     ow_hy_prio_list  p184;
     ow_hy_order_list o184;        /* +0x184: "hunt" */
     uint8_t  en178, en17c, en180, en184;
-    int32_t  target;              /* +0x158: 0 none, 1 the player, 2 the player's squadmate, 3 an actor,
-                                     4 a nav point (Fire On's), 5 the scripted squad */
+    int32_t  target;              /* +0x158: 0 none, 1 the player, 3 an actor, 4 a nav point (Fire On's),
+                                     5 the scripted squad */
     int32_t  target_actor;        /* that actor's index, or the nav point's */
     int32_t  ang_target;          /* +0x15C, whose angles the target's are: a nav point has none, and */
     int32_t  ang_actor;           /* leaves those of the target before it */

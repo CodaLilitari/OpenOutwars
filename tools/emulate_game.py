@@ -1,0 +1,729 @@
+#!/usr/bin/env python3
+"""Play missions of the original in an emulator, record them, and compare.
+
+Extra dependency: unicorn, the Python binding of the Unicorn CPU emulator
+(2.x), through tools/win32_emulator.py. Otherwise Python 3 standard library.
+The game's folder is only read.
+
+Usage:
+    emulate_game.py record GAME_DIR OUT_DIR [MISSION...] [--updates N]
+                    [--keys PLAN] [--seed N] [--step US|vary] [--mouse]
+                    [--man | --woman] [--no-keyboard] [--jobs N]
+                    [--mission-file FILE.mis --name NAME]
+    emulate_game.py compare GAME_DIR ENGINE TRACE...
+    emulate_game.py again GAME_DIR TRACE... [--only NAME] [--out DIR]
+    emulate_game.py small TRACE... > traces/emulated/NAME.txt
+
+record runs the whole program, from its start (0x50BD48) through the loading
+of a mission to its frames, and writes a recording like those of the recorder
+in the real game (src/hook/trace.c): a line for each update, with the player,
+what the script did, every squad, and the state of the random numbers. Without
+a MISSION it takes all of the campaign. One field is new: e= is the state of
+the random numbers as the update ended. --mission-file is for a changed copy
+of that mission's file (tools/mis_tool.py makes them), which lets him start
+beside a door, or the script play an effect at once. The recording then says
+in a comment what is changed, so the others need the game's own file only.
+
+compare plays such recordings in this repository's engine (ENGINE is the
+program openoutwars) and says what differs, which should be nothing.
+
+again checks the emulator itself: it plays recordings of the real program
+(traces/original) with their keys and clock and says what comes out another
+way. The random numbers of an update start where they did in the recording,
+because what the real program drew between two updates depends on its machine.
+It takes small recordings (.txt) as well, and --out writes the whole ones that
+they come from.
+
+small makes the text from which tests/phase4/test_recordings.c plays: the
+keys, how many random numbers there are from one update to the next, 16 bits
+of a hash of each line, and what is changed in the mission's file. When that
+test fails, again --out and compare show what is not the same.
+
+What the emulator changes in the program is all in Game._step_in: which
+mission it loads, where its random numbers and its clock stand, which keys are
+down, and one thing that depends on the machine. An angle of a whole turn
+backwards makes it read the words beside its sine table (0x4C5440), which are
+addresses of the display's objects. Here, as in the engine, it is no turn.
+
+A PLAN is one of idle, ahead, back, walk, fight, jets and wild, or a list
+like 0x101*200,2*50 of keys held for so many updates (the bits OW_SIM_ACT_* of
+src/standalone/ow_sim.h, 0 to 15).
+"""
+from __future__ import annotations
+
+import argparse
+import difflib
+import multiprocessing
+import random
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+
+TOOLS_DIR = Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+import win32_emulator  # noqa: E402
+
+STEP = 32259                            # microseconds between two frames, about 31 a second
+PLANS = ("idle", "ahead", "back", "walk", "fight", "jets", "wild")
+LCG, ADD = 0x41C64E6D, 0x3039           # rand (0x4C65D9)
+HEAD = ("dt_ticks", "dt_us", "actions", "mouse_dx", "mouse_dy", "x", "y", "z", "yaw", "pitch", "roll", "vx", "vy",
+        "vz", "hp", "armour", "fuel", "weapon", "grounded", "mode", "result")
+
+START, PLAYER, SQUADS, SQUAD, MEMBERS, MEMBER_COUNT = 0x50BD48, 0x72365C, 0x530010, 0x530014, 0x71B878, 0x71BC60
+SQUAD_SIZE, QUEUE, TRIGGERS, TRIGGER_COUNT = 0xE8, 0x9549F0, 0xA026F0, 0xA026EC
+KEYS, BINDINGS, MOUSE, POLLED = 0x12B262C, 0x1355BC4, 0x1356168, 0x1356468
+CLOCK, CLOCK_BEFORE, FRAME_US, FRAME_TICKS, LAST_US = 0xA031A0, 0xA0319C, 0xF8FFF4, 0x52CEC0, 0xF8FFF8
+
+# The program's action for each bit of the keys; one for him on foot and one for his wings where they differ.
+# Bits 10 and up: 0x49 the view before, 0x30 the wings, 0x32 and 0x33 the next weapon and the one before.
+ACTIONS = ((0x22, 0x29), (0x23, 0x28), (0x26, 0x2C), (0x27, 0x2D), (0x24, 0x2A), (0x25, 0x2B), (0x2E,), (0x2F,),
+           (0x31,), (0x3B,), (0x49,), (), (0x30,), (), (0x32,), (0x33,))
+# Key codes that no keyboard sends. Without a registry no action has a key, so each gets one of these.
+SPARE = (*range(0x59, 0x64), *range(0x67, 0x70), *range(0x71, 0x79), *range(0x80, 0x8D))
+
+
+def draw(state: int, count: int = 1) -> int:
+    """The state of the random numbers after so many draws"""
+    for _ in range(count):
+        state = (state * LCG + ADD) & 0xFFFFFFFF
+    return state
+
+
+def draws_between(before: int, after: int, most: int = 100000) -> int | None:
+    for n in range(most):
+        if before == after:
+            return n
+        before = draw(before)
+    return None
+
+
+# What is changed in a mission's file: (where in the game's own, how many bytes go, which come)
+Change = tuple[int, int, bytes]
+
+
+def changes(old: bytes, new: bytes) -> list[Change]:
+    match = difflib.SequenceMatcher(None, old, new, autojunk=False)
+    return [(a, b - a, new[c:d]) for what, a, b, c, d in match.get_opcodes() if what != "equal"]
+
+
+def changed(old: bytes, change: list[Change]) -> bytes:
+    out, at = b"", 0
+    for where, count, new in change:
+        out, at = out + old[at:where] + new, where + count
+    return out + old[at:]
+
+
+def change_text(change: list[Change]) -> str:
+    return " ".join(f"{where}:{count}:{new.hex()}" for where, count, new in change)
+
+
+def change_parse(text: str) -> list[Change]:
+    return [(int(where), int(count), bytes.fromhex(new)) for where, count, new in (c.split(":") for c in text.split())]
+
+
+def mission_file(game_dir: Path, mission: str) -> Path:
+    folder = next(p for p in Path(game_dir).iterdir() if p.name.lower() == "misn")
+    return next(p for p in folder.iterdir() if p.name.lower() == mission.lower() + ".mis")
+
+
+def plan(kind: str, updates: int, seed: int) -> list[tuple[int, int, int]]:
+    """What he presses and how he moves the mouse, update by update: (keys, right, down)"""
+    r, out = random.Random(seed), []
+    if kind[:1].isdigit():
+        held = [int(keys, 0) for keys, times in (part.split("*") for part in kind.split(",")) for _ in range(int(times))]
+        return [(held[t] if t < len(held) else 0, 0, 0) for t in range(updates)]
+    if kind not in PLANS:
+        raise ValueError(f"no plan {kind}")
+    keys = right = down = left = 0
+    for t in range(updates):
+        if kind == "idle" or t < 3:
+            out.append((0, 0, 0))
+        elif kind == "ahead":
+            out.append((int(t < updates * .4), 0, 0))
+        elif kind == "back":
+            out.append((1 if t < updates * .3 else 2 if t < updates * .7 else 0, 0, 0))
+        else:
+            if left <= 0:
+                keys, right, down, left = _next_keys(kind, r)
+            left -= 1
+            out.append((keys, right, down))
+    return out
+
+
+def _next_keys(kind: str, r: random.Random) -> tuple[int, int, int, int]:
+    left, keys, right, down = r.randint(3, 45), 0, 0, 0
+    if kind == "walk":
+        keys |= r.choice((1, 1, 1, 1, 2, 4, 8, 5, 9, 0))
+        if r.random() < .35:
+            keys |= r.choice((16, 32))
+        if r.random() < .1:
+            keys |= 64
+    elif kind == "fight":
+        keys |= r.choice((1, 1, 1, 5, 9, 4, 8, 2, 0))
+        for chance, bit in ((.6, 0x100), (.2, 0x200), (.15, 64), (.1, 0x80)):
+            if r.random() < chance:
+                keys |= bit
+        if r.random() < .15:
+            keys, left = keys | r.choice((0x4000, 0x8000)), min(left, 6)
+        if r.random() < .6:
+            right, down = r.randint(-25, 25), r.randint(-8, 8)
+    elif kind == "jets":
+        keys |= 1
+        if r.random() < .6:
+            keys |= 64
+        if r.random() < .3:
+            keys |= r.choice((16, 32, 4, 8))
+        if r.random() < .15:
+            keys, left = keys | 0x1000, min(left, 8)
+        if r.random() < .3:
+            keys |= 0x100
+        if r.random() < .4:
+            right, down = r.randint(-20, 20), r.randint(-10, 10)
+    else:
+        for bit in (1, 2, 4, 8, 16, 32, 64, 0x80, 0x100, 0x200, 0x1000, 0x4000, 0x8000):
+            if r.random() < (.5 if bit == 1 else .12):
+                keys |= bit
+        if r.random() < .5:
+            right, down = r.randint(-60, 60), r.randint(-30, 30)
+    return keys, right, down, left
+
+
+@dataclass
+class Run:
+    """How a mission is to be played"""
+    mission: str
+    keys: list[tuple[int, int, int]]
+    steps: list[int]                    # microseconds before each update
+    at_load: int                        # the random numbers as the mission loads (0x483258)
+    at_spawn: int | None = None         # and as the player comes into it, which is the time (0x42EB0B)
+    keyboard: bool = True
+    clocks: list[int] = field(default_factory=list)  # the mission's clock after each update, where it is recorded
+    states: list[int] = field(default_factory=list)  # and the random numbers before it
+    change: list[Change] = field(default_factory=list)
+
+    @classmethod
+    def new(cls, mission: str, updates: int, keys: str = "idle", seed: int = 1, step: str = str(STEP),
+            mouse: bool = False, woman: bool | None = None, keyboard: bool = True,
+            change: list[Change] | None = None) -> Run:
+        r = random.Random(seed * 7919 + 13)
+        at_load = (seed * 0x9E3779B1 + 0x1234567) & 0xFFFFFFFF
+        if woman is not None:           # that is what the program has drawn just before
+            at_load = at_load & ~0x10000 | woman << 16
+        steps = [0] + [r.choice((16666, 16667, 20000, STEP, STEP, 33333, 33333, 45000, 60000, 90000))
+                       if step == "vary" else int(step) for _ in range(updates)]
+        pressed = plan(keys, updates, seed)
+        return cls(mission, pressed if mouse else [(k, 0, 0) for k, _, _ in pressed], steps, at_load,
+                   (seed * 0x85EBCA6B + 77) & 0xFFFFFFFF, keyboard, change=change or [])
+
+
+class Game(win32_emulator.Windows):
+    """The program, playing one mission. A subclass or a caller can watch() more of it."""
+    PER_LOOK = 300                      # microseconds that pass from one look at the clock to the next
+
+    def __init__(self, game_dir: Path, run: Run) -> None:
+        super().__init__(Path(game_dir) / "outwars.exe")
+        self.the_run, self.lines, self.ends = run, [], []
+        self.update, self.in_mission, self.running = 0, False, False
+        self.seed_at, self.after_load, self.before = 0, 0, 0
+        self.fired: list[int] = []
+        self.asked, self.codes = 0, {}
+        self.elsewhere = 0              # updates whose random numbers did not begin where the recording's did
+        self.mission_at = mission_file(game_dir, run.mission)
+        self._step_in()
+
+    def contents(self, path: Path) -> bytes:
+        data = super().contents(path)
+        return changed(data, self.the_run.change) if path == self.mission_at else data
+
+    def w_QueryPerformanceCounter(self, at):
+        self.us += self.PER_LOOK
+        return super().w_QueryPerformanceCounter(at)
+
+    def _step_in(self) -> None:
+        run = self.the_run
+        name = self.string(run.mission.encode())
+        self.watch(0x48C084, lambda: self.set_reg("esi", name))     # what the command line would say
+        self.watch(0x4C65D8, self._see_seed)                        # rand_seed_ptr
+        self.watch(0x483258, lambda: self.w32(self.seed_at, run.at_load))
+        self.watch(0x48C36D, self._loaded)
+        self.watch(0x48C326, lambda: self.set_reg("eax", run.at_load >> 16 & 1))    # a man or a woman
+        if run.at_spawn is not None:
+            self.watch(0x42EB10, lambda: self.set_reg("eax", run.at_spawn))
+        if not run.keyboard:                                        # binding_first_key: none is there
+            self.watch(0x4F37FB, lambda: self.set_reg("eax", 0))
+        self.watch(0x47916C, self._begins)
+        self.watch(0x4CC38C, self._frame_clock)
+        self.watch(0x4843FC, self._mission_clock)
+        self.watch(0x433F70, self._before)                          # mission_sim_tick
+        self.watch(0x47A81B, self._after)
+        self.watch(0x485B20, self._trigger_fires)
+        self.watch(0x485B98, self._trigger_asked)
+        for at in (0x484D2B, 0x484E1F, 0x4855E7, 0x4856D2, 0x485E52, 0x486051):  # after each call of that
+            self.watch(at, self._trigger_answers)
+        for at in (0x4C5457, 0x4C51D9, 0x4C5245):                   # a whole turn backwards
+            self.watch(at, lambda: self.set_reg("eax", 0) if self.reg("eax") == 0x1000 else None)
+
+    # ---- the random numbers and the clocks ----
+
+    def _see_seed(self) -> None:
+        self.seed_at = self.reg("eax")
+
+    def state(self) -> int:
+        return self.r32(self.seed_at)
+
+    def _loaded(self) -> None:
+        self.after_load = self.state()
+
+    def _begins(self) -> None:
+        self.in_mission, self.update = True, 0
+
+    def _frame_clock(self) -> None:
+        """frame_clock_update looks at the time: it is one step later"""
+        if self.in_mission and self.update:
+            steps = self.the_run.steps
+            step = steps[self.update] if self.update < len(steps) else STEP
+            self.us = self.r32(LAST_US) + step - self.PER_LOOK
+
+    def _mission_clock(self) -> None:
+        clocks = self.the_run.clocks
+        if self.update < len(clocks):
+            passed = clocks[self.update] - (clocks[self.update - 1] if self.update else 0)
+            self.us = self.r32(CLOCK_BEFORE) + passed - self.PER_LOOK
+
+    # ---- an update ----
+
+    def _press(self, action: int) -> None:
+        at = BINDINGS + 2 * action
+        if not self.r8(at):
+            self.mu.mem_write(at, bytes([self.codes.setdefault(action, SPARE[len(self.codes)])]))
+        self.mu.mem_write(KEYS + self.r8(at), b"\1")
+
+    def _before(self) -> None:
+        run = self.the_run
+        if self.update < len(run.states) and self.state() != run.states[self.update]:
+            self.elsewhere += self.update > 0
+            self.w32(self.seed_at, run.states[self.update])
+        self.before, self.fired, self.running = self.state(), [], True
+        self.w32(POLLED, 1)
+        self.keys = run.keys[self.update] if self.update < len(run.keys) else (0, 0, 0)
+        self.mu.mem_write(KEYS, bytes(256))
+        self.mu.mem_write(0x1355EC8, bytes(8))
+        for bit, actions in enumerate(ACTIONS):
+            if self.keys[0] >> bit & 1:     # both of a pair: this very update may open or fold his wings
+                for action in actions:
+                    self._press(action)
+        if self.keys[1:] != (0, 0):
+            self.w32(MOUSE, self.keys[1])
+            self.w32(MOUSE + 4, self.keys[2])
+
+    def _trigger_fires(self) -> None:
+        if self.running:
+            self.fired.append(self.reg("eax"))
+
+    def _trigger_asked(self) -> None:
+        self.asked = self.reg("eax")
+
+    def _trigger_answers(self) -> None:
+        index, rest = divmod(self.asked - TRIGGERS, 0x14)
+        if self.running and self.reg("eax") and not rest and 0 <= index < self.i32(TRIGGER_COUNT):
+            self.fired.append(index)
+
+    def _after(self) -> None:
+        if not self.running:
+            return
+        self.running = False
+        self.lines.append(self.line())
+        self.ends.append(self.state())
+        self.update += 1
+        if self.update >= len(self.the_run.keys):
+            self.mu.emu_stop()
+
+    def line(self) -> str:
+        """The recorder's line for this update (ow_trace_write_line in src/hook/trace.c)"""
+        p = bytes(self.mu.mem_read(PLAYER, 0x4640))
+
+        def i16(at: int) -> int:
+            return struct.unpack_from("<h", p, at)[0]
+
+        def i32(at: int) -> int:
+            return struct.unpack_from("<i", p, at)[0]
+
+        slot = struct.unpack_from("<b", p, 0x55C)[0]
+        weapon = i32(0x40C + 0x38 * slot) if 0 <= slot < 7 else -1
+        queued = self.i32(QUEUE + 0x30) > 0
+        down = i16(0x20) <= 0 or i16(0x4610) > 0 or i16(0x4612) > 0 or p[0x4630]
+        mode = sum(1 << i for i, on in enumerate((p[0x49], p[0x5C], p[0x4B], down, queued)) if on)
+        result = self.r8(QUEUE + 0x34) or (self.r8(QUEUE + 0x14) if queued else 0)
+        head = (self.update, self.i16(FRAME_TICKS), self.r32(FRAME_US), hex(self.keys[0]), *self.keys[1:],
+                i32(0x24), i32(0x28), i32(0x2C), i16(0x34), i16(0x30), i16(0x32), i32(0xB4), i32(0xB8), i32(0xBC),
+                i16(0x20), i16(0x4604), i16(0x9C), weapon, 0 if p[0x5D] else 1, hex(mode), result)
+        squads = sorted(self._squad(i, i32) for i in range(min(self.i32(SQUADS), 64)))
+        return (f"T {' '.join(map(str, head))} | {','.join(map(str, sorted(set(self.fired)))) or '-'} | "
+                f"{';'.join(','.join(map(str, s[1:])) for s in squads) or '-'} | r={self.before:#x} c={self.i32(CLOCK)}")
+
+    def _squad(self, i: int, player) -> tuple:
+        s = bytes(self.mu.mem_read(SQUAD + SQUAD_SIZE * i, SQUAD_SIZE))
+        number, alive, size = (struct.unpack_from("<b", s, at)[0] for at in (0x20, 0x3B, 0x39))
+        first, his = struct.unpack_from("<h", s, 0x3C)[0], s[0xA5]
+        flags = (1 if s[0x40] else 0) | (2 if alive > 0 else 0) | (4 if s[0x3F] else 0) | (8 if his else 0)
+        points, there = 0, self.i32(MEMBER_COUNT)
+        for k in range(first, first + size):
+            member = self.r32(MEMBERS + 4 * k) if 0 <= k < there else 0
+            points += max(0, self.i16(member + 0x20)) if member else 0
+        if his and size <= 0:           # he is alone in it
+            place, points = (player(0x24), player(0x28), player(0x2C)), self.i16(PLAYER + 0x20)
+        else:
+            place = struct.unpack_from("<3i", s, 0x54 if his and alive > 0 else 0x48)
+        return (number, number, *place, points, hex(flags))
+
+    # ---- all of it ----
+
+    def play(self, seconds: float = 1200) -> str | None:
+        """Plays until the last update or the mission's end. Returns why it stopped, if not for that."""
+        try:
+            self.run(START, seconds)
+        except RuntimeError as e:
+            if str(e).endswith("it ends with 2") and self.lines:    # the mission is over
+                return None
+            return str(e)
+        return None
+
+    def recording(self, comment: str, driver: int, seed: int) -> str:
+        run, last = self.the_run, self.lines[-1].split()
+        lines = [f"# {comment}", *([f"# change {change_text(run.change)}"] if run.change else []),
+                 f"OWTR 1 mission={run.mission} original_sim=1 tick_rate=60 seed={seed} driver={driver} "
+                 f"rng_at_load={run.at_load:#x} rng_after_load={self.after_load:#x}"]
+        lines += [f"{line} e={end:#x}" for line, end in zip(self.lines, self.ends)]
+        lines.append(f"E ticks={len(self.lines)} final_result={last[22]} final_pos={last[7]},{last[8]},{last[9]} "
+                     f"final_hp={last[16]} final_armour={last[17]}")
+        return "\n".join(lines) + "\n"
+
+
+# ---- recordings ---------------------------------------------------------------
+
+@dataclass
+class Trace:
+    header: dict[str, str]
+    lines: list[str]
+    change: list[Change] = field(default_factory=list)
+
+    @classmethod
+    def read(cls, path: Path) -> Trace:
+        header, lines, change = {}, [], []
+        for line in Path(path).read_text(encoding="utf-8").splitlines():
+            if line.startswith("# change "):
+                change = change_parse(line[9:])
+            elif line.startswith("OWTR"):
+                header = dict(f.split("=", 1) for f in line.split()[2:] if "=" in f)
+            elif line.startswith("T "):
+                lines.append(line)
+        return cls(header, lines, change)
+
+
+@dataclass
+class Update:
+    """A line of a recording, taken apart"""
+    tick: int
+    head: tuple[str, ...]
+    fired: str
+    squads: dict[int, tuple[str, ...]]  # number: x, y, z, hit points, flags
+    more: dict[str, str]                # r, c and e
+
+    @classmethod
+    def parse(cls, line: str) -> Update:
+        head, fired, squads, *more = line.split("|")
+        words = head.split()[1:]
+        units = [u.split(",") for u in squads.strip().split(";")] if squads.strip() != "-" else []
+        return cls(int(words[0]), tuple(words[1:]), fired.strip(), {int(u[0]): tuple(u[1:]) for u in units},
+                   dict(f.split("=", 1) for f in more[0].split()) if more else {})
+
+
+def differences(theirs: list[str], ours: list[str]) -> list[str]:
+    """What is not the same in two recordings, in the order in which it begins"""
+    first: dict[str, tuple[int, str]] = {}
+    count: dict[str, int] = {}
+
+    def note(what: str, tick: int, a, b) -> None:
+        first.setdefault(what, (tick, f"{a}, here {b}"))
+        count[what] = count.get(what, 0) + 1
+
+    for line_a, line_b in zip(theirs, ours):
+        a, b = Update.parse(line_a), Update.parse(line_b)
+        for name, x, y in zip(HEAD, a.head, b.head):
+            if x != y:
+                note(name, a.tick, x, y)
+        if a.fired != b.fired:
+            note("the script", a.tick, a.fired, b.fired)
+        for number, squad in a.squads.items():
+            other = b.squads.get(number)
+            if other is None:
+                note("a squad is missing", a.tick, number, "nothing")
+                continue
+            for name, part in (("a squad's place", slice(3)), ("its hit points", slice(3, 4)), ("its state", slice(4, 5))):
+                if squad[part] != other[part]:
+                    note(name, a.tick, f"{number}: {' '.join(squad[part])}", " ".join(other[part]))
+        if a.more.get("c") != b.more.get("c"):
+            note("the clock", a.tick, a.more.get("c"), b.more.get("c"))
+        if "e" in a.more and a.more["e"] != b.more.get("e"):
+            note("the random numbers", a.tick, a.more["e"], b.more.get("e"))
+    if len(theirs) != len(ours):
+        note("the length", min(len(theirs), len(ours)), len(theirs), len(ours))
+    return [f"{what} from update {tick} ({count[what]} times): {said}"
+            for what, (tick, said) in sorted(first.items(), key=lambda item: item[1][0])]
+
+
+def report(name: str, theirs: list[str], ours: list[str], more: str = "") -> bool:
+    found = differences(theirs, ours)
+    squads = len(Update.parse(theirs[0]).squads) if theirs else 0
+    print(f"{name}: {len(theirs)} updates, {squads} squads{more}: " + ("; ".join(found[:4]) if found else "all the same"),
+          flush=True)
+    return not found
+
+
+# ---- small recordings ---------------------------------------------------------
+
+def line_hash(line: str) -> int:
+    """16 bits of FNV-1a of the line, without the state before the update and the clock, which the engine is given"""
+    first, more = line.rsplit(" | ", 1)
+    h = 0x811C9DC5
+    for c in f"{first} e={more.split('e=')[1]}".encode():
+        h = ((h ^ c) * 0x01000193) & 0xFFFFFFFF
+    return (h ^ h >> 16) & 0xFFFF
+
+
+def runs(values: list[str]) -> list[str]:
+    """a a a b as a*3 b"""
+    out: list[list] = []
+    for v in values:
+        if out and out[-1][0] == v:
+            out[-1][1] += 1
+        else:
+            out.append([v, 1])
+    return [v if n == 1 else f"{v}*{n}" for v, n in out]
+
+
+def small(trace: Trace, name: str, updates: int | None = None) -> str:
+    """One mission of a small recording. draws counts the random numbers from one update to the next, because the
+    picture draws some too; the end of the update itself is in the line's hash."""
+    ups = [Update.parse(line) for line in trace.lines[:updates]]
+    head, states = trace.header, [int(u.more["r"], 16) for u in ups]
+    draws = [draws_between(a, b) for a, b in zip(states, states[1:] + [int(ups[-1].more["e"], 16)])]
+    if None in draws:
+        raise ValueError(f"{head['mission']}: the random numbers do not follow from each other")
+    steps = list(dict.fromkeys(f"{u.head[0]},{u.head[1]}" for u in ups))
+    letters = {step: chr(ord("a") + i) for i, step in enumerate(steps)}
+    if len(steps) > 26:
+        raise ValueError(f"{head['mission']}: too many different steps")
+    keys = [f"{u.head[2]},{u.head[3]},{u.head[4]}" if u.head[3:5] != ("0", "0") else u.head[2] for u in ups]
+    clock = [int(u.more["c"]) - (int(ups[i - 1].more["c"]) if i else 0) - int(u.head[1]) for i, u in enumerate(ups)]
+    lines = [f"mission {head['mission']} {len(ups)} driver {head['driver']} at_load {head['rng_at_load']} "
+             f"after_load {head['rng_after_load']} first {states[0]:#x} name {name}"]
+    for part, words, between in (("change", change_text(trace.change).split(), " "), ("keys", runs(keys), " "),
+                                 ("steps", steps, " "),
+                                 ("times", runs([letters[f"{u.head[0]},{u.head[1]}"] for u in ups]), ""),
+                                 ("clock", runs([str(c) for c in clock]), " "),     # what it has moved besides
+                                 ("draws", runs([str(d) for d in draws]), " "),
+                                 ("lines", [f"{line_hash(line):04x}" for line in trace.lines[:len(ups)]], "")):
+        text = ""
+        for word in words:
+            if text and len(text) + len(between) + len(word) > 108:
+                lines.append(f"{part} {text}")
+                text = ""
+            text += (between if text else "") + word
+        if text:
+            lines.append(f"{part} {text}")
+    return "\n".join(lines) + "\n"
+
+
+@dataclass
+class Small:
+    """A mission of a small recording, read again"""
+    name: str
+    run: Run
+    driver: int
+    hashes: list[int]
+
+    @classmethod
+    def read(cls, text: str) -> list[Small]:
+        out: list[Small] = []
+        for block in ("\n" + text).split("\nmission ")[1:]:
+            first, *lines = block.splitlines()
+            words, parts = first.split(), {}
+            for line in lines:
+                name, _, rest = line.partition(" ")
+                if name and not name.startswith("#"):
+                    parts.setdefault(name, []).append(rest)
+            head = dict(zip(words[2::2], words[3::2]))
+
+            def values(name: str) -> list[str]:
+                return [v for part in " ".join(parts[name]).split() for v, _, n in [part.partition("*")]
+                        for _ in range(int(n or 1))]
+
+            steps = [tuple(map(int, step.split(","))) for step in values("steps")]
+            times = [steps[ord(letter) - ord("a")] for letter, n in re.findall(r"([a-z])(?:\*(\d+))?", "".join(parts["times"]))
+                     for _ in range(int(n or 1))]
+            keys = [tuple([int(v, 0) for v in key.split(",")] + [0, 0])[:3] for key in values("keys")]
+            states, clocks = [int(head["first"], 16)], []
+            for draws in values("draws")[:-1]:
+                states.append(draw(states[-1], int(draws)))
+            for besides, (_, us) in zip(values("clock"), times):
+                clocks.append((clocks[-1] if clocks else 0) + us + int(besides))
+            run = Run(words[0], keys, [us for _, us in times], int(head["at_load"], 16), keyboard=head["driver"] == "99",
+                      clocks=clocks, states=states, change=change_parse(" ".join(parts.get("change", []))))
+            hashes = re.findall("....", "".join(parts["lines"]))
+            if not len(keys) == len(times) == len(clocks) == len(states) == len(hashes) == int(words[1]):
+                raise ValueError(f"{head.get('name', words[0])} makes no sense")
+            out.append(cls(head["name"], run, int(head["driver"]), [int(h, 16) for h in hashes]))
+        return out
+
+
+# ---- the commands -------------------------------------------------------------
+
+def campaign(game_dir: Path) -> list[str]:
+    folder = next(p for p in Path(game_dir).iterdir() if p.name.lower() == "misn")
+    return sorted((p.stem for p in folder.iterdir() if p.suffix.lower() == ".mis"), key=str.lower)
+
+
+def _record(job: tuple) -> bool:
+    game_dir, mission, path, updates, options = job
+    name = path.stem
+    game = Game(game_dir, Run.new(mission, updates, **options))
+    why = game.play()
+    if not game.lines:
+        print(f"{name}: {why}", flush=True)
+        return False
+    keys, seed, keyboard = options["keys"], options["seed"], options["keyboard"]
+    driver = 99 if keyboard else 0 if keys == "idle" else 2
+    comment = f"recorded under emulation (tools/emulate_game.py): --keys {keys} --seed {seed}"
+    Path(path).write_text(game.recording(comment, driver, seed), encoding="utf-8", newline="\n")
+    print(f"{name}: {len(game.lines)} updates" + (f", then {why.splitlines()[0]}" if why else ""), flush=True)
+    return why is None
+
+
+def record(a: argparse.Namespace) -> bool:
+    a.out.mkdir(parents=True, exist_ok=True)
+    options = dict(keys=a.keys, seed=a.seed, step=a.step, mouse=a.mouse, woman=a.woman, keyboard=not a.no_keyboard)
+    missions = a.mission or campaign(a.game_dir)
+    if a.mission_file:
+        if len(a.mission) != 1 or not a.name:
+            raise SystemExit("--mission-file needs the one MISSION that it changes, and a --name")
+        options["change"] = changes(mission_file(a.game_dir, missions[0]).read_bytes(), a.mission_file.read_bytes())
+    plan_name = a.keys if a.keys in PLANS else "keys"
+    jobs = [(a.game_dir, m, a.out / (f"{a.name}.owtr" if a.name else f"{m}_{plan_name}{a.seed}.owtr"), a.updates, options)
+            for m in missions]
+    if a.jobs == 1 or len(jobs) == 1:
+        return all([_record(job) for job in jobs])
+    with multiprocessing.Pool(a.jobs) as pool:
+        return all(list(pool.imap_unordered(_record, jobs, 1)))
+
+
+def compare(a: argparse.Namespace) -> bool:
+    good = True
+    for path in a.trace:
+        trace = Trace.read(path)
+        with tempfile.TemporaryDirectory() as folder:
+            out, other = Path(folder) / "ours", []
+            if trace.change:
+                mission = Path(folder) / "changed.mis"
+                own = mission_file(a.game_dir, trace.header["mission"]).read_bytes()
+                mission.write_bytes(changed(own, trace.change))
+                other = ["--mission-file", str(mission)]
+            run = subprocess.run([str(a.engine), "--headless", "--renderer", "none", "--game-dir", str(a.game_dir),
+                                  "--replay-trace", str(path), "--trace-strict", "--trace-dump", str(out), *other],
+                                 capture_output=True, text=True, check=False)
+            if not out.is_file():
+                print(f"{path.stem}: {run.stderr.strip() or run.stdout.strip()}")
+                good = False
+                continue
+            good &= report(path.stem, trace.lines, Trace.read(out).lines)
+    return good
+
+
+def again(a: argparse.Namespace) -> bool:
+    good = True
+    for path in a.trace:
+        if path.suffix == ".txt":
+            good &= all([_again_small(a, path, s) for s in Small.read(path.read_text(encoding="utf-8"))
+                         if not a.only or a.only.lower() in s.name.lower()])
+            continue
+        trace = Trace.read(path)
+        ups = [Update.parse(line) for line in trace.lines]
+        run = Run(trace.header["mission"], [(int(u.head[2], 16), int(u.head[3]), int(u.head[4])) for u in ups],
+                  [int(u.head[1]) for u in ups], int(trace.header["rng_at_load"], 16), keyboard=False,
+                  clocks=[int(u.more["c"]) for u in ups], states=[int(u.more["r"], 16) for u in ups],
+                  change=trace.change)
+        game = Game(a.game_dir, run)
+        game.watch(0x4EED54, lambda game=game: game.w32(game.reg("eax") + 0x70, 0))     # the recorder's window
+        why = game.play()
+        if why:
+            print(f"{path.stem}: {why.splitlines()[0]}")
+        good &= report(path.stem, trace.lines, game.lines,
+                       f", {game.elsewhere} of them after another number of draws") and not why
+    return good
+
+
+def _again_small(a: argparse.Namespace, path: Path, s: Small) -> bool:
+    game = Game(a.game_dir, s.run)
+    why = game.play()
+    if not game.lines:
+        print(f"{s.name}: {why}")
+        return False
+    text = game.recording(f"recorded under emulation from {path.name}", s.driver, 0)
+    if a.out:
+        a.out.mkdir(parents=True, exist_ok=True)
+        (a.out / f"{s.name}.owtr").write_text(text, encoding="utf-8", newline="\n")
+    hashes = [line_hash(line) for line in text.splitlines() if line.startswith("T ")]
+    other = [i for i, (x, y) in enumerate(zip(s.hashes, hashes)) if x != y]
+    print(f"{s.name}: {len(hashes)} of {len(s.hashes)} updates, " +
+          (f"{len(other)} are not the same, from {other[0]}" if other else "all the same"), flush=True)
+    return not other and len(hashes) == len(s.hashes)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    p = commands.add_parser("record", help="play missions and write recordings")
+    p.add_argument("game_dir", type=Path)
+    p.add_argument("out", type=Path)
+    p.add_argument("mission", nargs="*")
+    p.add_argument("--updates", type=int, default=600)
+    p.add_argument("--keys", default="fight")
+    p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--step", default=str(STEP), help="microseconds between two frames, or vary")
+    p.add_argument("--mouse", action="store_true", help="the plan moves the mouse too")
+    p.add_argument("--man", dest="woman", action="store_const", const=False)
+    p.add_argument("--woman", dest="woman", action="store_const", const=True)
+    p.add_argument("--no-keyboard", action="store_true", help="the keys come from a script, as in most recordings")
+    p.add_argument("--mission-file", type=Path, help="a changed copy of MISSION's file")
+    p.add_argument("--name", help="the recording's name, for one MISSION")
+    p.add_argument("--jobs", type=int, default=1)
+    p.set_defaults(call=record)
+    p = commands.add_parser("compare", help="play recordings in this repository's engine")
+    p.add_argument("game_dir", type=Path)
+    p.add_argument("engine", type=Path)
+    p.add_argument("trace", type=Path, nargs="+")
+    p.set_defaults(call=compare)
+    p = commands.add_parser("again", help="play recordings of the real program in the emulator")
+    p.add_argument("game_dir", type=Path)
+    p.add_argument("trace", type=Path, nargs="+")
+    p.add_argument("--only", metavar="NAME", help="of a small recording those with this in their name")
+    p.add_argument("--out", type=Path, help="write whole recordings of the small ones")
+    p.set_defaults(call=again)
+    p = commands.add_parser("small", help="print small recordings")
+    p.add_argument("trace", type=Path, nargs="+")
+    p.add_argument("--updates", type=int, help="no more than so many of each")
+    p.set_defaults(call=lambda a: print("\n".join(small(Trace.read(t), t.stem, a.updates) for t in a.trace), end="") is None)
+    args = parser.parse_args(argv)
+    if args.command in ("record", "again") and win32_emulator.uc is None:
+        parser.error("needs the unicorn Python package")
+    return 0 if args.call(args) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -960,7 +960,7 @@ static void test_host_authority_and_dos_regressions(void)
         hsim->players[1].pos[0] = 9999;
         OW_ASSERT_EQ_INT(ow_net_session_host_apply_damage(host, hsim, 0, 1, 200, 200, 0, dir), 0);
         OW_ASSERT_EQ_INT(hsim->players[1].alive, 0);
-        OW_ASSERT_EQ_INT(hsim->players[1].hp, 0);
+        OW_ASSERT(hsim->players[1].hp <= 0);
         OW_ASSERT_EQ_INT(hsim->players[1].combat.deaths, 1);
 
         memset(&hello2, 0, sizeof(hello2));
@@ -973,7 +973,7 @@ static void test_host_authority_and_dos_regressions(void)
         (void)ow_net_session_step(host, hsim, 33u);
 
         OW_ASSERT_EQ_INT(hsim->players[1].alive, 0);
-        OW_ASSERT_EQ_INT(hsim->players[1].hp, 0);
+        OW_ASSERT(hsim->players[1].hp <= 0);
         OW_ASSERT_EQ_INT(hsim->players[1].combat.deaths, 1);
         OW_ASSERT_EQ_INT(hsim->players[1].pos[0], 9999);
     }
@@ -1887,7 +1887,7 @@ static void test_sec_audit_owp2_and_mis_hardening(void)
         ow_net_loopback_hub_advance_ms(hub, 33u);
         (void)ow_net_session_step(host, hsim, 33u);
         OW_ASSERT_EQ_INT(hsim->players[1].alive, 0);
-        OW_ASSERT_EQ_INT(hsim->players[1].hp, 0);
+        OW_ASSERT(hsim->players[1].hp <= 0);
 
         /* Authoritative respawn transition (0 -> 1) applies deferred pending_loadout cleanly */
         hsim->players[1].alive = 1;

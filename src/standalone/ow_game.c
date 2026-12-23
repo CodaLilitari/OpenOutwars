@@ -494,7 +494,7 @@ static void game_render_hud(ow_game *g)
     if (g->sim.mission_result == OW_MISSION_VICTORY) {
         hud_fill_rect(g->hud_rgb565, w, h, w / 2 - 90, 40, 180, 22, c_bg);
         hud_draw_text(g, g->hud_rgb565, w, h, w / 2 - 64, 47, "MISSION COMPLETE", c_hi);
-    } else if (g->sim.mission_result == OW_MISSION_FAILED) {
+    } else if (g->sim.mission_result == OW_MISSION_FAILED || g->sim.mission_result == OW_MISSION_PLAYER_DEAD) {
         hud_fill_rect(g->hud_rgb565, w, h, w / 2 - 80, 40, 160, 22, c_bg);
         hud_draw_text(g, g->hud_rgb565, w, h, w / 2 - 56, 47, "MISSION FAILED", rgb565(255, 80, 80));
     } else if (g->sim.countdown_active) {
@@ -1166,7 +1166,6 @@ static const ow_dpc_scene *game_actor_model(ow_game *game, const uint8_t *data, 
  * hierarchy is needed in headless games too, independent of rendering. */
 static void game_load_suits(ow_game *game, const ow_mis_mission *mis)
 {
-    static const char *const suits[] = {"inf", "scout", "combat", "assault", "dread"};
     /* Slot order at 0x5278E0 / 0x527958, excluding the variant prefix. */
     static const char *const clips[30] = {
         "stand1", "stand2", "stand3", "stand2", "walk1", "walk2", "walk3", "walk4",
@@ -1180,8 +1179,8 @@ static void game_load_suits(ow_game *game, const ow_mis_mission *mis)
         char key[32];
         const uint8_t *data;
         uint32_t length;
-        snprintf(key, sizeof key, "%s_%ca.dpc", suits[mis->suit], female ? 'f' : 'm');
-        if (ow_ff_vfs_get_slice(game->archives.units_ff, key, &data, &length) == 1) {
+        if (ow_ff_vfs_get_slice(game->archives.units_ff, ow_mis_suit_file(mis, mis->suit, female), &data,
+                                &length) == 1) {
             game->sim.suit_radius[female] = ow_dpc_actor_radius(data, length, type);
             game->sim.suit_model[female] = game_actor_model(game, data, length);
         }
@@ -1406,7 +1405,13 @@ int ow_game_step(ow_game *game, uint32_t dt_ms)
     }
 
     if (game->sim.loaded && !shell_blocks_sim) {
-        ow_sim_step(&game->sim, dt_ms);
+        /* A mission's first update comes before the frame clock has seen any
+         * time pass (0x4CC38C, at the end of a frame), with the two ticks that
+         * it starts with. */
+        if (game->sim.tick == 0u)
+            ow_sim_step_exact(&game->sim, 2, 0u);
+        else
+            ow_sim_step(&game->sim, dt_ms);
     }
 
     if (game->net_session != NULL &&

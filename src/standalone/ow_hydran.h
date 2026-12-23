@@ -88,7 +88,7 @@ typedef struct ow_hy_body {
     int32_t  saved_pos[3];  /* +0x6C */
     /* what the leap asks the world, as ow_hy_world has it, and the knock's
      * random numbers: the actor's tick sets them */
-    int    (*ray_hit)(void *user, const int32_t a[3], const int32_t b[3]);
+    int    (*ray_hit)(void *user, const int32_t a[3], const int32_t b[3], int *id);
     void    *ray_user;
     uint32_t *seed;
 } ow_hy_body;
@@ -153,19 +153,19 @@ typedef struct ow_hy_ground {
     int32_t z;            /* +0x04 */
     int16_t n[3];         /* +0x08: inward normal, about (0, 0, -0x1000) on a level floor */
     int32_t heightfield;  /* +0x10 (0x657274): the ray hit a heightfield */
+    int32_t rows;         /* ow_col_ray_result.rows */
 } ow_hy_ground;
 
 typedef void (*ow_hy_ground_fn)(void *user, const int32_t pos[3],
                                 int32_t up_tiles, int32_t down_tiles,
                                 ow_hy_ground *out);
 
-/* The ground test's world. The original's terrain query block (0x657278)
- * is shared by every caller and keeps the previous point; so is this. */
+/* The ground test's world. All units and shots share the last member
+ * (0x657278). Without it a test knows nothing of the one before. */
 typedef struct ow_hy_ground_ctx {
     const ow_dpc_scene    *scene;
     const ow_ramps_world  *ramps;
-    int32_t                query_point[3];
-    int                    has_query;
+    ow_col_ramp_query     *asked;
 } ow_hy_ground_ctx;
 
 /* Matches ow_hy_ground_fn; user is an ow_hy_ground_ctx. */

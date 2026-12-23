@@ -179,6 +179,13 @@ class Steer:
         self.w(self.gres + 4, "<i", z)
         self.w(self.gres + 8, "<3h", *n)
         self.w(self.gres + 0x10, "<i", hf)
+        # It looks down with a ray of its own, whose answer goes where the
+        # probe's was (0xF8D360), and the tick reads that again (0x418E9E).
+        self.mu.mem_write(self.rayres, b"\0" * 0x40)
+        self.w(self.rayres, "<I", 5 if hf else 1)
+        self.w(self.rayres + 0x14, "<3i", *n)
+        at = struct.unpack("<2i", self.mu.mem_read(self.mu.reg_read(eul.UC_X86_REG_EAX), 8))
+        self.w(self.rayres + 0x24, "<3i", *at, z)
         self.emu._ret(self.gres)
 
     def wander(self) -> tuple[int, int, int]:

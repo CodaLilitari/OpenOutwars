@@ -58,6 +58,7 @@ void hyr_sound(const ow_hy_rule_ctx *c, int32_t id);
 /* Below the world's floor: he dies there or stands on it, as the mission has
  * it. 1 when he is dead. */
 int hyr_floor_death(ow_hy_rule_ctx *c);
+void hyr_burns(ow_hy_rule_ctx *c);
 /* How far the listener is, which is only asked for somebody alive who has a
  * target: 0 for the others */
 int32_t hyr_listener_dist(const ow_hy_rule_ctx *c);

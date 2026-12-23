@@ -643,13 +643,13 @@ int ow_proj_actor_segment_hit(const int32_t p0[3],
  * --------------------------------------------------------------------------- */
 
 int ow_proj_ground_below(const ow_dpc_scene *scene, const ow_ramps_world *ramps,
-                         const int32_t pos[3], int32_t *z)
+                         ow_col_ramp_query *asked, const int32_t pos[3], int32_t *z, ow_col_left *left)
 {
     ow_col_part part = {0};
     ow_col_hit hits[OW_COL_MAX_PROBES];
     ow_col_ramp_ground ramp;
     int found = 0;
-    if (ramps != NULL && ow_col_ramps_ground_at(ramps, pos, pos, &ramp) && ramp.found) {
+    if (ramps != NULL && ow_col_ramps_query(ramps, asked, pos, &ramp)) {
         *z = ramp.ground_z;
         found = 1;
     }
@@ -657,6 +657,7 @@ int ow_proj_ground_below(const ow_dpc_scene *scene, const ow_ramps_world *ramps,
     part.rot[0] = part.rot[4] = part.rot[8] = 4096;
     part.probe_count = 1;
     part.probes[0][2] = -320;
+    part.left = left;
     ow_col_part_collide_world(scene, &part, part.rot, pos, 1, hits);
     if (hits[0].hit && !hits[0].source_type && hits[0].normal[2] < -0x400) {
         int32_t push[3], mesh;
@@ -686,6 +687,7 @@ static int projectile_segment(const ow_dpc_scene *scene, const int32_t prev[3],
      * Positive offsets shrink before conversion to heightfield cells. */
     part.rot[0] = part.rot[4] = part.rot[8] = 4095;
     part.ray = 1;
+    if (out != NULL) part.left = &out->left;
     for (k = 0; k < 3; ++k) {
         int64_t d = (int64_t)prev[k] - pos[k];
         span += d < 0 ? -d : d;

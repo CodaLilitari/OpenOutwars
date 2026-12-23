@@ -58,7 +58,8 @@ static int vh_blocked(const ow_hy_rule_ctx *c, const int32_t to[3])
 {
     const int32_t *p = c->a->pos;
     const int32_t eyes[3] = {p[0], p[1], hyr_wadd(p[2], EYES)};
-    return c->w->ray_hit != NULL && c->w->ray_hit(c->w->ray_user, eyes, to) != 0;
+    int id;
+    return c->w->ray_hit != NULL && c->w->ray_hit(c->w->ray_user, eyes, to, &id) != 0;
 }
 
 /* 0x4A4B2C: the same for a vehicle, but only in its sight. The truck forgets
@@ -436,6 +437,7 @@ static void vh_settle(const vh_ctx *x)
     ow_hy_ground g;
     int32_t pitch, roll;
     x->ground(x->user, a->pos, 10, 30, &g);
+    x->r.w->left = g.rows;
     if (hyr_wadd(g.z, a->height) > a->pos[2])
         a->pos[2] = hyr_wadd(g.z, a->height);
     ow_hy_slope(a->model.mat, g.n, &pitch, &roll);
@@ -556,6 +558,7 @@ void ow_hy_vehicle_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
         vh_turret_move(c);
         vh_turret_fire(c);
     }
+    hyr_burns(c);
 }
 
 int ow_hy_vehicle_type(int32_t type)

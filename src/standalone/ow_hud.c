@@ -1210,7 +1210,7 @@ static void hud_render_classic(ow_hud *hud, const ow_sim *sim, const ow_shell *s
     if (sim->squad_menu) hud_squad_menu(hud, sim, c_yel);
     if (sim->mission_result == OW_MISSION_VICTORY) {
         hud_draw_text(hud, fb_w / 2 - 80, 62, "MISSION ACCOMPLISHED", c_yel, 20);
-    } else if (sim->mission_result == OW_MISSION_FAILED) {
+    } else if (sim->mission_result == OW_MISSION_FAILED || sim->mission_result == OW_MISSION_PLAYER_DEAD) {
         hud_draw_text(hud, fb_w / 2 - 56, 62, "MISSION FAILED", c_red, 16);
     }
 
@@ -1409,7 +1409,7 @@ int ow_hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
         hud_frame(hud->fb, fb_w, fb_h, px + 34, py + 19, 120, 10, c_lo, c_hi);
         hud_fill_rect(hud->fb, fb_w, fb_h, px + 36, py + 21, hp_w, 6,
                       (hp_w < 32) ? c_red : ((hp_w < 64) ? c_gold : c_hp));
-        snprintf(line, sizeof(line), "%3d", (int)sim->player.hp);
+        snprintf(line, sizeof(line), "%3d", sim->player.hp > 0 ? (int)sim->player.hp : 0);
         hud_draw_text(hud, px + 160, py + 20, line, c_txt, 5);
 
         /* Armor bar */
@@ -1607,7 +1607,7 @@ int ow_hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
         hud_draw_quad_alpha(ren, (float)bx, 50.0f, 220.0f, 26.0f, panel_bg);
         hud_frame(hud->fb, fb_w, fb_h, bx, 50, 220, 26, c_gold, c_hi);
         hud_draw_text(hud, bx + 28, 59, "MISSION ACCOMPLISHED", c_gold, 22);
-    } else if (sim->mission_result == OW_MISSION_FAILED) {
+    } else if (sim->mission_result == OW_MISSION_FAILED || sim->mission_result == OW_MISSION_PLAYER_DEAD) {
         int32_t bx = fb_w / 2 - 96;
         hud_draw_quad_alpha(ren, (float)bx, 50.0f, 192.0f, 26.0f, panel_bg);
         hud_frame(hud->fb, fb_w, fb_h, bx, 50, 192, 26, c_red, c_lo);
