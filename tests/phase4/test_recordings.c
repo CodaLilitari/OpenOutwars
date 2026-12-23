@@ -5,11 +5,12 @@
  * and the time, how many random numbers there were until the next, how many of
  * those the picture took for what moves by itself, and 16 bits of a hash of what
  * the recorder would have written down: the player, what the script did, every
- * squad with its place, its hit points and its state, and the state of the
- * random numbers. Every 30 updates have a hash of what they and their pictures
- * asked of the sounds as well, but for four of them (what_is_heard, below, and
- * LEFT_OUT in the tool). Here the engine plays the same missions, and each of its lines has to
- * be the same, and so has what its own picture draws and what is heard.
+ * squad with its place, its hit points and its state, the state of the random
+ * numbers, and from where the picture is seen. Every 30 updates have a hash of
+ * what they and their pictures asked of the sounds and did with the music, but
+ * for one sound (LEFT_OUT, here and in the tool). Here the engine plays the same
+ * missions, and each of its lines has to be the same, and so has what its own
+ * picture draws and what is heard.
  *
  * That needs the game's files (OW_TEST_GAME_DIR). Without them only the files
  * themselves are looked at. OW_RECORDINGS=TEXT[,TEXT...] takes only those with
@@ -37,9 +38,9 @@
 #define OW_TEST_RECORDINGS_DIR "traces/emulated"
 #endif
 
-enum { MOST = 2000, CHANGE = 4096, LINE = 16384, STEPS = 26, HEARD = 30 };
+enum { MOST = 3000, CHANGE = 4096, LINE = 16384, STEPS = 26, HEARD = 30 };
 
-static const char *const FILES[] = {"arms", "fight", "lock", "near", "special", "wild"};
+static const char *const FILES[] = {"arms", "fight", "lock", "long", "music", "near", "special", "wild"};
 
 static int g_checks, g_bad;
 
@@ -61,6 +62,7 @@ typedef struct recording {
     uint32_t count;                 /* updates */
     int      driver;
     uint32_t at_load, after_load, first;
+    int      whole[2];              /* his hit points and armour before each update, or 0 */
     char     change[CHANGE];        /* what is changed in the mission's file */
     int32_t  keys[MOST][3];         /* with the mouse */
     int32_t  steps[MOST][2];        /* the times there are: 70ths of a second, microseconds */
@@ -164,8 +166,12 @@ static char *next_recording(char *text, recording *r, int *good)
         }
         if (line[0] == '\0' || line[0] == '#') continue;
         if (strncmp(line, "mission ", 8) == 0) {
-            got = sscanf(line, "mission %63s %u driver %d at_load %x after_load %x first %x name %63s", r->mission,
-                         &r->count, &r->driver, &r->at_load, &r->after_load, &r->first, r->name) == 7;
+            int name = 0;
+            got = sscanf(line, "mission %63s %u driver %d at_load %x after_load %x first %x %n", r->mission, &r->count,
+                         &r->driver, &r->at_load, &r->after_load, &r->first, &name) == 6 && name > 0;
+            line += name;
+            if (got && sscanf(line, "whole %d,%d %n", &r->whole[0], &r->whole[1], &name) == 2) line += name;
+            got = got && sscanf(line, "name %63s", r->name) == 1;
             *good = *good && got && r->count > 0u && r->count <= MOST;
         } else if (strncmp(line, "change ", 7) == 0) {
             const size_t had = strlen(r->change);
@@ -212,20 +218,18 @@ static uint32_t fnv(uint32_t h, const char *text)
     return h;
 }
 
-/* The hash goes on with what is asked of the sounds: not with 0x5D, 0x71 and
- * 0x72, which go with a change of music that is not ported, nor with dead03's
- * comets far away (0x9A), whose numbers come after the ones that the original's
- * picture draws (tools/emulate_game.py leaves out the same). */
+/* Not dead03's comets far away, whose numbers come after the ones that the
+ * original's picture draws */
+static const char LEFT_OUT[] = "9a";
+
+/* The hash goes on with what is asked of the sounds. */
 static uint32_t fnv_sounds(uint32_t h, const char *text)
 {
-    static const char *const without[] = {"5d", "71", "72", "9a"};
     int some = 0;
     while (text != NULL && text[0] != '\0') {
         const size_t n = strcspn(text, ";");
         size_t i;
-        int out = 0;
-        for (i = 0u; i < sizeof without / sizeof without[0]; i++) out |= strncmp(text, without[i], 2u) == 0;
-        if (!out) {
+        if (strncmp(text, LEFT_OUT, sizeof LEFT_OUT - 1u) != 0) {
             if (some++) h = fnv(h, ";");
             for (i = 0u; i < n; i++) h = (h ^ (uint8_t)text[i]) * 0x01000193u;
         }
@@ -254,11 +258,14 @@ static void watch(void *user, const ow_trace_frame *fr)
     ow_trace_frame own = *fr;
     uint32_t h = 0x811C9DC5u;
     size_t i, n;
-    own.has_rng = own.has_clock = own.has_rng_end = own.has_rng_picture = 0;
-    own.sounds[0] = own.sounds[1] = NULL;
-    n = ow_trace_format_frame(w->line, sizeof w->line - 16u, &own);
+    own.has_rng = own.has_clock = own.has_rng_end = own.has_rng_picture = own.has_view = 0;
+    own.sounds[0] = own.sounds[1] = own.sounds[2] = NULL;
+    n = ow_trace_format_frame(w->line, sizeof w->line - 96u, &own);
     if (n > 0u) n--;                /* the end of the line */
     n += (size_t)snprintf(w->line + n, 16u, " e=0x%x", (unsigned)fr->rng_end);
+    if (w->at < w->r->count && w->r->moves[w->at][0] >= 0) /* there was a picture */
+        n += (size_t)snprintf(w->line + n, 80u, " v=%d,%d,%d@%d,%d,%d", (int)fr->view[0], (int)fr->view[1],
+                              (int)fr->view[2], (int)fr->eye[0], (int)fr->eye[1], (int)fr->eye[2]);
     for (i = 0u; i < n; i++) h = (h ^ (uint8_t)w->line[i]) * 0x01000193u;
     if (w->at >= w->r->count || (uint16_t)(h ^ h >> 16) != w->r->lines[w->at]) {
         if (w->other++ == 0u) {
@@ -275,7 +282,8 @@ static void watch(void *user, const ow_trace_frame *fr)
     }
     if (w->at % HEARD == 0u) w->sum = 0x811C9DC5u;
     snprintf(w->line, sizeof w->line, "%u ", (unsigned)w->at);
-    w->sum = fnv(fnv_sounds(fnv(fnv_sounds(fnv(w->sum, w->line), fr->sounds[0]), " "), fr->sounds[1]), "\n");
+    w->sum = fnv_sounds(fnv(fnv_sounds(fnv(w->sum, w->line), fr->sounds[0]), " "), fr->sounds[1]);
+    w->sum = fnv(fnv_sounds(fnv(w->sum, " "), fr->sounds[2]), "\n");
     w->at++;
     if ((w->at % HEARD == 0u || w->at == w->r->count) && w->r->heard_n > 0u &&
         (uint16_t)(w->sum ^ w->sum >> 16) != w->r->heard[(w->at - 1u) / HEARD] && w->unheard++ == 0u)
@@ -349,6 +357,8 @@ static void play(const char *game_dir, const recording *r)
     trace.has_rng_at_load = trace.has_rng_after_load = 1;
     trace.rng_at_load = r->at_load;
     trace.rng_after_load = r->after_load;
+    trace.whole[0] = r->whole[0];
+    trace.whole[1] = r->whole[1];
     trace.frame_count = r->count;
     trace.frames = calloc(r->count, sizeof *trace.frames);
     ow_game_config_defaults(&cfg);

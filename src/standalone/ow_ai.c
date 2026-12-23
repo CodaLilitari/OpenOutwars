@@ -1771,6 +1771,16 @@ static void ai_strike(ow_hy_world *w, int32_t actor, int32_t damage, int32_t lea
     }
 }
 
+static void ai_enemy(void *user, int32_t kind, int32_t away, int32_t range, int sees)
+{
+    ow_music_enemy((ow_sim *)user, kind, away, range, sees);
+}
+
+static void ai_last_fight(void *user)
+{
+    ((ow_sim *)user)->sounds.sting = 1;
+}
+
 /* The grab's hit on the player: the damage slot of its actor, from no
  * direction. The player's body moves on in ctx->captive meanwhile. */
 static int ai_captive_hurt(void *user, int32_t damage, int32_t least)
@@ -1980,6 +1990,9 @@ static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, int32_t dt_
         w.player_pos = sim->player.pos;
         if (!sim->mission.multiplayer) w.captive = &ctx->captive;
         w.listener_pos = sim->ear;
+        w.enemy = ai_enemy;
+        w.last_fight = ai_last_fight;
+        w.music_user = sim;
         w.player_ang = sim->player.combat.body.angles;
         w.player_mat = sim->player.combat.body.obj_rot;
         w.player_gliding = sim->player.combat.body.glider_active;

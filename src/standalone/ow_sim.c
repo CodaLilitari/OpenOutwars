@@ -609,6 +609,7 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
     sim->text_ticks             = 0;
     sim->audio_event_count      = 0u;
     ow_sounds_reset(sim);
+    ow_music_begin(sim);
     sim->fx_event_count         = 0u;
     ow_mission_timer_reset(&sim->mission_timer);
     sim->has_clock_target       = 0;
@@ -1398,6 +1399,7 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
     sim_eval_spatial_triggers(sim, 0);
 
     ow_sounds_update(sim);
+    ow_music_update(sim);
     ow_body_camera_step(&sim->camera, sim->player.pos, &sim->player.combat.body, sim->has_dpc ? &sim->dpc : NULL,
                         &sim->clock);
     /* The rest of the frame in mission_run (0x47916C): the picture, and what is heard */

@@ -532,7 +532,7 @@ void ow_body_init_for_suit(ow_body_state *b, int suit_cls,
              * and one in the air goes on by it until he comes down */
             b->angles[k]      = angles_ow[k];
             b->move_angles[k] = angles_ow[k];
-            b->view[k]        = ow_body_angle_wrap_16((int32_t)angles_ow[k]);
+            b->view[k]        = angles_ow[k]; /* 0x472CE6 */
         }
     }
     b->view_rate = 2;

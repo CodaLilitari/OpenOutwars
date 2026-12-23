@@ -94,6 +94,26 @@ static int parse_i32_tok(const char **pp, int32_t *out)
     return 0;
 }
 
+/* So many numbers with a certain character after each, one of those that are given. '\0' is the end of a word. */
+static int parse_i32_list(const char **pp, const char *after, size_t n, int32_t *out)
+{
+    const char *p = *pp;
+    size_t i;
+    for (i = 0u; i < n; i++) {
+        char *end;
+        long long v;
+        if (*p != '-' && !isdigit((unsigned char)*p)) return -1;
+        errno = 0;
+        v = strtoll(p, &end, 10);
+        if (errno == ERANGE || end == p || v < INT32_MIN || v > INT32_MAX) return -1;
+        if (after[i] != '\0' ? *end != after[i] : !tok_end(*end)) return -1;
+        out[i] = (int32_t)v;
+        p = after[i] != '\0' ? end + 1 : end;
+    }
+    *pp = p;
+    return 0;
+}
+
 static int parse_u32_tok(const char **pp, uint32_t *out)
 {
     const char *p = skip_ws(*pp);
@@ -161,6 +181,7 @@ static int parse_header_line(const char *line, ow_trace_file *out)
         if (parse_hex_tok(&p, &out->rng_after_load) != 0) return -1;
         out->has_rng_after_load = 1;
     }
+    if (take_key(&p, "whole=") && parse_i32_list(&p, ",", 2u, out->whole) != 0) return -1;
     return *skip_ws(p) == '\0' ? 0 : -1;
 }
 
@@ -283,8 +304,9 @@ static int parse_tick_line(const char *line, ow_trace_frame *fr)
 
     /* Optional fourth section: the game's rand() state as the tick began
      * (r=), the mission clock after it (c=) and, in a replay's dump, the
-     * rand() state as it ended (e=) and after its picture (p=), and the
-     * sounds of both (s=, f=), in that order, any of them */
+     * rand() state as it ended (e=) and after its picture (p=), the picture's
+     * view (v=), the sounds of both (s=, f=) and the music (m=), in that
+     * order, any of them */
     p = skip_ws(p);
     if (*p == '|') {
         p = skip_ws(p + 1);
@@ -312,14 +334,23 @@ static int parse_tick_line(const char *line, ow_trace_frame *fr)
             fr->has_rng_picture = 1;
             p = skip_ws(p);
         }
-        for (i = 0; i < 2; i++)
-            if (p[0] == "sf"[i] && p[1] == '=') {
+        if (p[0] == 'v' && p[1] == '=') {
+            int32_t v[6];
+            p += 2;
+            if (parse_i32_list(&p, ",,@,,", 6u, v) != 0) return -1;
+            memcpy(fr->view, v, sizeof fr->view);
+            memcpy(fr->eye, v + 3, sizeof fr->eye);
+            fr->has_view = 1;
+            p = skip_ws(p);
+        }
+        for (i = 0; i < 3; i++)
+            if (p[0] == "sfm"[i] && p[1] == '=') {
                 const size_t n = strcspn(p + 2, " \t|");
                 if (n == 0u) return -1;
                 fr->sounds_sum[i] = sounds_sum(p + 2, n);
                 p = skip_ws(p + 2 + n);
             }
-        if (!fr->has_rng && !fr->has_clock && !fr->has_rng_end && !fr->has_rng_picture) return -1;
+        if (!fr->has_rng && !fr->has_clock && !fr->has_rng_end && !fr->has_rng_picture && !fr->has_view) return -1;
     }
     return (*p == '\0') ? 0 : -1;
 }
@@ -625,7 +656,7 @@ size_t ow_trace_format_frame(char *buf, size_t cap, const ow_trace_frame *fr)
                (int)u->pos[0], (int)u->pos[1], (int)u->pos[2], (int)u->hp,
                (unsigned)u->state_flags);
     }
-    if (fr->has_rng || fr->has_clock || fr->has_rng_end || fr->has_rng_picture) {
+    if (fr->has_rng || fr->has_clock || fr->has_rng_end || fr->has_rng_picture || fr->has_view) {
         TR_PUT(" |");
         if (fr->has_rng) {
             TR_PUT(" r=0x%x", (unsigned)fr->rng_state);
@@ -639,8 +670,12 @@ size_t ow_trace_format_frame(char *buf, size_t cap, const ow_trace_frame *fr)
         if (fr->has_rng_picture) {
             TR_PUT(" p=0x%x", (unsigned)fr->rng_picture);
         }
-        for (i = 0u; i < 2u; i++)
-            if (fr->sounds[i] != NULL && fr->sounds[i][0] != '\0') TR_PUT(" %c=%s", "sf"[i], fr->sounds[i]);
+        if (fr->has_view) {
+            TR_PUT(" v=%d,%d,%d@%d,%d,%d", (int)fr->view[0], (int)fr->view[1], (int)fr->view[2],
+                   (int)fr->eye[0], (int)fr->eye[1], (int)fr->eye[2]);
+        }
+        for (i = 0u; i < 3u; i++)
+            if (fr->sounds[i] != NULL && fr->sounds[i][0] != '\0') TR_PUT(" %c=%s", "sfm"[i], fr->sounds[i]);
     }
     TR_PUT("\n");
 #undef TR_PUT
@@ -946,7 +981,7 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
     uint32_t prev_trigs[OW_MIS_MAX_TRIGGERS];
     FILE *dump = NULL;
     char *dump_line = NULL;
-    char *sounds = NULL; /* the text of the update's requests, and of its picture's */
+    char *sounds = NULL; /* the text of the update's requests, of its picture's, and of the music */
     int k, hears = 0;
     ow_trace_frame last_sa;
     uint32_t tick_rng = 0u, load_begin, load_end;
@@ -994,7 +1029,7 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
                                : -1;
 
     if (hears || opts->frame != NULL || (opts->dump_path != NULL && opts->dump_path[0] != '\0'))
-        sounds = (char *)malloc(2u * OW_TRACE_SOUNDS_CAP);
+        sounds = (char *)malloc(3u * OW_TRACE_SOUNDS_CAP);
     if (opts->dump_path != NULL && opts->dump_path[0] != '\0') {
         dump = fopen(opts->dump_path, "wb");
         dump_line = (char *)malloc(OW_TRACE_DUMP_LINE_CAP);
@@ -1057,6 +1092,11 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
             sim->clock_target_us  = (int64_t)orig->clock_us;
         }
 
+        if (trace->whole[0] > 0 && sim->player.hp > 0) {
+            sim->player.hp    = trace->whole[0];
+            sim->player.armor = trace->whole[1];
+        }
+
         sim->audio_event_count = 0u; /* nobody plays them here */
         ow_sim_step_exact(sim, orig->dt_ticks, orig->dt_us);
 
@@ -1064,9 +1104,14 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
                                    orig->actions, orig->mouse_dx, orig->mouse_dy,
                                    prev_trigs, &sa);
         if (sounds != NULL)
-            for (k = 0; k < 2; k++) {
-                (void)ow_sound_text(sim, k, sounds + (size_t)k * OW_TRACE_SOUNDS_CAP, OW_TRACE_SOUNDS_CAP);
-                sa.sounds[k] = sounds + (size_t)k * OW_TRACE_SOUNDS_CAP;
+            for (k = 0; k < 3; k++) {
+                char *const text = sounds + (size_t)k * OW_TRACE_SOUNDS_CAP;
+                text[0] = '\0';
+                if (k < 2)
+                    (void)ow_sound_text(sim, k, text, OW_TRACE_SOUNDS_CAP);
+                else
+                    (void)ow_music_text(sim, text, OW_TRACE_SOUNDS_CAP);
+                sa.sounds[k] = text;
                 sa.sounds_sum[k] = sounds_sum(sa.sounds[k], strlen(sa.sounds[k]));
             }
         if (hears) {
@@ -1082,6 +1127,11 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
         sa.rng_end     = sim->rng_updated;
         sa.has_rng_picture = 1;
         sa.rng_picture     = sim->rng_pictured;
+        sa.has_view        = 1;
+        for (k = 0; k < 3; k++) {
+            sa.view[k] = sim->player.combat.body.view[k];
+            sa.eye[k]  = sim->camera.pos[k];
+        }
         /* A standalone dump records the end directly, even for its last
          * tick. Its next tick can start on a different, recorded stream. */
         if (orig->has_rng_end || (orig->has_rng && i + 1u < trace->frame_count &&

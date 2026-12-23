@@ -227,6 +227,18 @@ int ow_combat_in_fire(const ow_sim *sim, const int32_t pos[3], int *owner_slot)
     return 0;
 }
 
+int ow_combat_give_item(ow_sim *sim, int player_slot, int32_t item)
+{
+    (void)sim; (void)player_slot; (void)item;
+    return 0;
+}
+
+void ow_combat_escort_loadout(int suit, const int32_t weapons[5], int32_t slots[3])
+{
+    (void)suit; (void)weapons;
+    memset(slots, 0, 3u * sizeof slots[0]);
+}
+
 #endif /* !OW_STAGE2_HAVE_COMBAT */
 
 /* ===========================================================================
@@ -677,9 +689,8 @@ int ow_render_scene_get_last_stats(const ow_render_scene *scene, ow_dpc_eval_sta
     return 0;
 }
 
-int ow_audio_bridge_init(ow_audio_bridge **out_bridge, const ow_vfs *vfs)
+int ow_audio_bridge_init(ow_audio_bridge **out_bridge)
 {
-    (void)vfs;
     if (out_bridge != NULL) *out_bridge = NULL;
     return 0;
 }
@@ -700,6 +711,14 @@ void ow_audio_bridge_quiet(ow_audio_bridge *bridge, struct ow_audio_ctx *audio)
 {
     (void)bridge;
     (void)audio;
+}
+
+void ow_audio_bridge_menu(ow_audio_bridge *bridge, ow_sim *sim, struct ow_audio_ctx *audio, uint32_t dt_ms)
+{
+    (void)bridge;
+    (void)sim;
+    (void)audio;
+    (void)dt_ms;
 }
 
 int ow_audio_bridge_sync(ow_audio_bridge *bridge, ow_sim *sim,
@@ -742,6 +761,12 @@ ow_shell_screen ow_shell_get_screen(const ow_shell *shell)
 {
     (void)shell;
     return OW_SHELL_IN_GAME;
+}
+
+int ow_shell_music(const ow_shell *shell)
+{
+    (void)shell;
+    return OW_MUSIC_NOT_YET;
 }
 
 void ow_shell_set_screen(ow_shell *shell, ow_shell_screen screen)

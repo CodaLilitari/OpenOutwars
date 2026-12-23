@@ -8,7 +8,7 @@ The game's folder is only read.
 Usage:
     emulate_game.py record GAME_DIR OUT_DIR [MISSION...] [--updates N]
                     [--keys PLAN] [--seed N] [--step US|vary] [--mouse]
-                    [--man | --woman] [--no-keyboard] [--jobs N]
+                    [--man | --woman] [--no-keyboard] [--whole] [--jobs N]
                     [--mission-file FILE.mis --name NAME]
     emulate_game.py compare GAME_DIR ENGINE TRACE...
     emulate_game.py again GAME_DIR TRACE... [--only NAME] [--out DIR]
@@ -18,21 +18,27 @@ record runs the whole program, from its start (0x50BD48) through the loading
 of a mission to its frames, and writes a recording like those of the recorder
 in the real game (src/hook/trace.c): a line for each update, with the player,
 what the script did, every squad, and the state of the random numbers. Without
-a MISSION it takes all of the campaign. Four fields are new: e= is the state of
+a MISSION it takes all of the campaign. Six fields are new: e= is the state of
 the random numbers as the update ended, p= the one after the picture has come
-by all that moves by itself, s= what has been asked of the sounds during the
-update, and f= what in the frame after it. 41.0*67@1,2,3 is sound 0x41 of
-number 0, 67 loud, at that place; > or / before it says that it goes along
-there, or ends, and only if it had begun; "cmders/h_o1a" is a file below
-voices, and "" stops it. --mission-file is for a changed copy of that mission's
-file (tools/mis_tool.py makes them), which lets him start beside a door, or the
-script play an effect at once. The recording then says in a comment what is
-changed, so the others need the game's own file only.
+by all that moves by itself, v= how that picture's view is turned (pitch, roll
+and yaw) and where it is seen from, s= what has been asked of the sounds during
+the update, f= what in the frame after it, and m= what that frame does with the
+music. 41.0*67@1,2,3 is sound 0x41 of number 0, 67 loud, at that place; > or /
+before it says that it goes along there, or ends, and only if it had begun;
+"cmders/h_o1a" is a file below voices, and "" stops it. For the music, c is the
+disc, w a piece from a file and a what is around him: w3 begins the mission's
+piece 3, w*0 is how loud it is then (0 to 127, the disc 0 to 65535), w/ ends it,
+and c3-f200303 plays the disc from one place to another: track, second, minute
+and frame, a byte each, the track last. --mission-file is for a changed copy of
+that mission's file (tools/mis_tool.py makes them), which lets him start beside
+a door, or the script play an effect at once. The recording then says in a
+comment what is changed, so the others need the game's own file only. --whole
+gives him back his hit points and his armour before each update, for as long as
+he lives, so that he goes on for longer.
 
 compare plays such recordings in this repository's engine (ENGINE is the
 program openoutwars) and says what differs, which should be nothing. It leaves
-out four sounds of the frames: three that go with a change of music (0x5D, 0x71
-and 0x72), and one that is heard now and then as dead03's comets fall (0x9A).
+out one sound that is heard now and then as dead03's comets fall (0x9A).
 
 again checks the emulator itself: it plays recordings of the real program
 (traces/original) with their keys and clock and says what comes out another
@@ -49,7 +55,8 @@ that test fails, again --out and compare show what is not the same.
 
 What the emulator changes in the program is all in Game._step_in: which
 mission it loads, where its random numbers and its clock stand, which keys are
-down, and one thing that depends on the machine. An angle of a whole turn
+down, that he is whole again, and one thing that depends on the machine. An
+angle of a whole turn
 backwards makes it read the words beside its sine table (0x4C5440), which are
 addresses of the display's objects. Here, as in the engine, it is no turn.
 
@@ -89,10 +96,11 @@ SQUAD_SIZE, QUEUE, TRIGGERS, TRIGGER_COUNT = 0xE8, 0x9549F0, 0xA026F0, 0xA026EC
 KEYS, BINDINGS, MOUSE, POLLED = 0x12B262C, 0x1355BC4, 0x1356168, 0x1356468
 CLOCK, CLOCK_BEFORE, FRAME_US, FRAME_TICKS, LAST_US = 0xA031A0, 0xA0319C, 0xF8FFF4, 0x52CEC0, 0xF8FFF8
 SOUND = 0xFA265C                        # what is asked of the sounds: which, whose, how loud (+0xC), where (+0x28)
+VIEW = 0x12D6CD0                        # the camera's node: its angles (+0xE4, three words) and its place (+0xEC)
+DISC, DISC_THREAD, DISC_LOOKS = 0x135631C, 0x4F8A98, 0x4F83A0   # who plays the disc, and who looks whether it is over
 HEARD = 30                              # so many updates share a hash of their sounds in a small recording
-# What goes with a change of music, which the engine does not make yet, and dead03's comets far away: when and where
-# they are heard goes by numbers that come after the ones that the picture draws
-LEFT_OUT = ("5d", "71", "72", "9a")
+# dead03's comets far away: when and where they are heard goes by numbers that come after the ones that the picture draws
+LEFT_OUT = ("9a",)
 
 # The program's action for each bit of the keys; one for him on foot and one for his wings where they differ.
 # Bits 10 and up: 0x49 the view before, 0x30 the wings, 0x32 and 0x33 the next weapon and the one before, 0x40 and
@@ -223,11 +231,12 @@ class Run:
     clocks: list[int] = field(default_factory=list)  # the mission's clock after each update, where it is recorded
     states: list[int] = field(default_factory=list)  # and the random numbers before it
     change: list[Change] = field(default_factory=list)
+    whole: tuple[int, int] | None = None    # his hit points and armour before each update; (0, 0): what he begins with
 
     @classmethod
     def new(cls, mission: str, updates: int, keys: str = "idle", seed: int = 1, step: str = str(STEP),
             mouse: bool = False, woman: bool | None = None, keyboard: bool = True,
-            change: list[Change] | None = None) -> Run:
+            change: list[Change] | None = None, whole: bool = False) -> Run:
         r = random.Random(seed * 7919 + 13)
         at_load = (seed * 0x9E3779B1 + 0x1234567) & 0xFFFFFFFF
         if woman is not None:           # that is what the program has drawn just before
@@ -236,7 +245,7 @@ class Run:
                        if step == "vary" else int(step) for _ in range(updates)]
         pressed = plan(keys, updates, seed)
         return cls(mission, pressed if mouse else [(k, 0, 0) for k, _, _ in pressed], steps, at_load,
-                   (seed * 0x85EBCA6B + 77) & 0xFFFFFFFF, keyboard, change=change or [])
+                   (seed * 0x85EBCA6B + 77) & 0xFFFFFFFF, keyboard, change=change or [], whole=(0, 0) if whole else None)
 
 
 class Game(win32_emulator.Windows):
@@ -247,14 +256,22 @@ class Game(win32_emulator.Windows):
         super().__init__(Path(game_dir) / "outwars.exe")
         self.the_run, self.lines, self.ends = run, [], []
         self.pictures: list[int] = []   # the random numbers as each picture's parts have moved on
+        self.views: list[str] = []
         self.heard: list[tuple[list[str], list[str]]] = []  # what each update asks of the sounds, and the frame after it
         self.sounding: set[tuple[int, int]] = set()         # what has begun, and whose it is
-        self.update, self.in_mission, self.running = 0, False, False
+        self.update, self.in_mission, self.over, self.running = 0, False, False, False
+        self.music: list[list[str]] = [[]]                  # what the frame after each update does with the music
+        self.playing: dict[str, str] = {}
+        self.loud: dict[str, int] = {}
+        self.looked: dict[int, int] = {}
         self.seed_at, self.after_load, self.before = 0, 0, 0
         self.fired: list[int] = []
         self.asked, self.codes = 0, {}
         self.elsewhere = 0              # updates whose random numbers did not begin where the recording's did
         self.mission_at = mission_file(game_dir, run.mission)
+        self.look = self.alloc(32)      # pushad, eax = DISC, call DISC_LOOKS, popad, ret
+        self.mu.mem_write(self.look, b"\x60\xb8" + struct.pack("<I", DISC) + b"\xe8" +
+                          struct.pack("<i", DISC_LOOKS - (self.look + 11)) + b"\x61\xc3")
         self._step_in()
 
     def contents(self, path: Path) -> bytes:
@@ -278,6 +295,7 @@ class Game(win32_emulator.Windows):
         if not run.keyboard:                                        # binding_first_key: none is there
             self.watch(0x4F37FB, lambda: self.set_reg("eax", 0))
         self.watch(0x47916C, self._begins)
+        self.watch(0x47ABE4, self._leaves)
         self.watch(0x4CC38C, self._frame_clock)
         self.watch(0x4843FC, self._mission_clock)
         self.watch(0x433F70, self._before)                          # mission_sim_tick
@@ -291,6 +309,18 @@ class Game(win32_emulator.Windows):
         self.watch(0x4CD044, self._sound_ends)                      # sound_stop_request
         self.watch(0x4B631C, self._speaks)                          # sound_play_named
         self.watch(0x4D34F0, lambda: self._says('""'))              # snd_stop
+        self.watch(0x4AE960, self._disc_thread)                     # sound_frame
+        self.watch(0x4B34E4, self._music_begins)                    # sound_set_fields
+        self.watch(0x4F966C, lambda: self._plays(f"c{self.reg('edx'):x}-{self.reg('ebx'):x}"))     # cd_music_play
+        self.watch(0x4F968C, lambda: self._plays("c/"))             # cd_music_pause
+        self.watch(0x4F96A0, lambda: self._plays("c/"))             # cd_music_stop
+        self.watch(0x4FF408, lambda: self._loud("c", self.i32_of("edx")))   # mixer_set_cd_volume
+        self.watch(0x4D24E0, lambda: self._wave("w"))               # qmix_music_play
+        self.watch(0x4D2770, lambda: self._loud("w", self.i32_of("edx")))   # qmix_music_set_vol
+        self.watch(0x4D288C, lambda: self._plays("w/"))             # qmix_music_stop
+        self.watch(0x4D2B3C, lambda: self._wave("a"))               # qmix_ambient_play
+        self.watch(0x4D2CAC, lambda: self._loud("a", self.i32_of("edx")))   # qmix_ambient_set_vol
+        self.watch(0x4D2D78, lambda: self._plays("a/"))             # qmix_ambient_stop
         for at in (0x4C5457, 0x4C51D9, 0x4C5245):                   # a whole turn backwards
             self.watch(at, lambda: self.set_reg("eax", 0) if self.reg("eax") == 0x1000 else None)
 
@@ -307,6 +337,10 @@ class Game(win32_emulator.Windows):
 
     def _begins(self) -> None:
         self.in_mission, self.update = True, 0
+
+    def _leaves(self) -> None:
+        """mission_run is out of its loop. What stops now is not the mission's any more."""
+        self.over = True
 
     def _frame_clock(self) -> None:
         """frame_clock_update looks at the time: it is one step later"""
@@ -335,9 +369,16 @@ class Game(win32_emulator.Windows):
             self.mu.emu_stop()
             return
         self.heard.append(([], []))
+        if self.lines:                  # what the mission begins with belongs to the first
+            self.music.append([])
         if self.update < len(run.states) and self.state() != run.states[self.update]:
             self.elsewhere += self.update > 0
             self.w32(self.seed_at, run.states[self.update])
+        if run.whole and self.i16(PLAYER + 0x20) > 0:
+            if run.whole == (0, 0):
+                run.whole = self.i16(PLAYER + 0x20), self.i16(PLAYER + 0x4604)
+            self.mu.mem_write(PLAYER + 0x20, struct.pack("<h", run.whole[0]))
+            self.mu.mem_write(PLAYER + 0x4604, struct.pack("<h", run.whole[1]))
         self.before, self.fired, self.running = self.state(), [], True
         self.w32(POLLED, 1)
         self.keys = run.keys[self.update]
@@ -374,6 +415,10 @@ class Game(win32_emulator.Windows):
     def _seen(self) -> None:
         if len(self.pictures) < len(self.lines):
             self.pictures.append(self.state())
+            node = self.r32(VIEW)
+            turned, at = (struct.unpack(form, self.mu.mem_read(node + where, size))
+                          for form, where, size in (("<3h", 0xE4, 6), ("<3i", 0xEC, 12)))
+            self.views.append(f"{','.join(map(str, turned))}@{','.join(map(str, at))}")
 
     # ---- what is heard ----
 
@@ -403,6 +448,51 @@ class Game(win32_emulator.Windows):
     def _speaks(self) -> None:
         name = self.text(self.reg("edx")).lower().replace("\\", "/")
         self._says(f'"{name.removeprefix("voices/").removesuffix(".wav")}"')
+
+    # ---- the music and the ambience ----
+
+    def i32_of(self, name: str) -> int:
+        value = self.reg(name)
+        return value - ((value & 0x80000000) << 1)
+
+    def _music_begins(self) -> None:
+        """The mission's. The loading screen has had its own."""
+        self.music, self.playing, self.loud = [[]], {}, {}
+
+    def _plays(self, text: str) -> None:
+        """What begins on the disc (c), or as music (w) or ambience (a) from a file, and what ends (/)"""
+        kind = text[0]
+        if text[1:] == "/":
+            if kind not in self.playing:
+                return
+            del self.playing[kind]
+        else:
+            self.playing[kind] = text
+        if not self.over:
+            self.music[-1].append(text)
+
+    def _wave(self, kind: str) -> None:
+        self._plays(f"{kind}{self.reg('edx')}")
+        self._loud(kind, self.i32_of("ebx"))
+
+    def _loud(self, kind: str, volume: int) -> None:
+        if self.loud.get(kind) != volume and not self.over:
+            self.loud[kind] = volume
+            self.music[-1].append(f"{kind}*{volume}")
+
+    def _disc_thread(self) -> None:
+        """The program has a thread that looks every half a second whether the disc has come to the end
+        of what it plays. It looks here, before the sounds of a frame."""
+        for handle, (at, _) in self.threads.items():
+            now = self.r32(LAST_US)
+            if at != DISC_THREAD or now - self.looked.setdefault(handle, now) < 500_000:
+                continue
+            self.looked[handle] = now
+            esp = self.reg("esp") - 4
+            self.w32(esp, 0x4AE960)
+            self.set_reg("esp", esp)
+            self.set_reg("eip", self.look)
+            return
 
     # ---- the recorder's line ----
 
@@ -460,9 +550,10 @@ class Game(win32_emulator.Windows):
         run, last = self.the_run, self.lines[-1].split()
         lines = [f"# {comment}", *([f"# change {change_text(run.change)}"] if run.change else []),
                  f"OWTR 1 mission={run.mission} original_sim=1 tick_rate=60 seed={seed} driver={driver} "
-                 f"rng_at_load={run.at_load:#x} rng_after_load={self.after_load:#x}"]
-        lines += [f"{line} e={end:#x}{f' p={self.pictures[i]:#x}' if i < len(self.pictures) else ''}" +
-                  "".join(f" {part}={';'.join(said)}" for part, said in zip("sf", self.heard[i]) if said)
+                 f"rng_at_load={run.at_load:#x} rng_after_load={self.after_load:#x}" +
+                 (f" whole={run.whole[0]},{run.whole[1]}" if run.whole else "")]
+        lines += [f"{line} e={end:#x}{f' p={self.pictures[i]:#x} v={self.views[i]}' if i < len(self.pictures) else ''}" +
+                  "".join(f" {part}={';'.join(said)}" for part, said in zip("sfm", (*self.heard[i], self.music[i])) if said)
                   for i, (line, end) in enumerate(zip(self.lines, self.ends))]
         lines.append(f"E ticks={len(self.lines)} final_result={last[22]} final_pos={last[7]},{last[8]},{last[9]} "
                      f"final_hp={last[16]} final_armour={last[17]}")
@@ -497,7 +588,7 @@ class Update:
     head: tuple[str, ...]
     fired: str
     squads: dict[int, tuple[str, ...]]  # number: x, y, z, hit points, flags
-    more: dict[str, str]                # r, c, e, p, s and f
+    more: dict[str, str]                # r, c, e, p, v, s, f and m
 
     @classmethod
     def parse(cls, line: str) -> Update:
@@ -517,6 +608,7 @@ def differences(theirs: list[str], ours: list[str]) -> list[str]:
     first: dict[str, tuple[int, str]] = {}
     count: dict[str, int] = {}
     hears = any(" s=" in line or " f=" in line for line in theirs)  # the recorder in the real game does not write them down
+    plays = any(" m=" in line for line in theirs)
 
     def note(what: str, tick: int, a, b) -> None:
         first.setdefault(what, (tick, f"{a}, here {b}"))
@@ -544,8 +636,10 @@ def differences(theirs: list[str], ours: list[str]) -> list[str]:
         elif "p" in a.more and a.more["p"] != b.more.get("p"):
             note("what the picture draws", a.tick, *(draws_between(int(u.more["e"], 16), int(u.more.get("p", "0"), 16), 1000)
                                                      for u in (a, b)))
-        for when, what in (("s", "what is heard"), ("f", "what is heard after it")):
-            if hears and a.sounds(when) != b.sounds(when):
+        if "v" in a.more and a.more["v"] != b.more.get("v"):
+            note("the view", a.tick, a.more["v"], b.more.get("v"))
+        for when, what in (("s", "what is heard"), ("f", "what is heard after it"), ("m", "the music")):
+            if (plays if when == "m" else hears) and a.sounds(when) != b.sounds(when):
                 pairs = itertools.zip_longest(a.sounds(when), b.sounds(when), fillvalue="nothing")
                 note(what, a.tick, *next(p for p in pairs if p[0] != p[1]))
     if len(theirs) != len(ours):
@@ -562,6 +656,11 @@ def report(name: str, theirs: list[str], ours: list[str], more: str = "") -> boo
     return not found
 
 
+def whole_of(head: dict[str, str]) -> tuple[int, int] | None:
+    points, _, armour = head.get("whole", "").partition(",")
+    return (int(points), int(armour)) if armour else None
+
+
 # ---- small recordings ---------------------------------------------------------
 
 def fnv(text: str) -> int:
@@ -575,13 +674,14 @@ def fnv(text: str) -> int:
 def line_hash(line: str) -> int:
     """Of the line, without the state before the update and the clock, which the engine is given"""
     first, more = line.rsplit(" | ", 1)
-    return fnv(f"{first} e={dict(f.split('=', 1) for f in more.split())['e']}")
+    parts = dict(f.split("=", 1) for f in more.split())
+    return fnv(f"{first} e={parts['e']}" + (f" v={parts['v']}" if "v" in parts else ""))
 
 
 def heard_hashes(ups: list[Update]) -> list[int]:
-    """Of the sounds of every 30 updates"""
-    return [fnv("".join(f"{u.tick} {';'.join(u.sounds('s'))} {';'.join(u.sounds('f'))}\n" for u in ups[i:i + HEARD]))
-            for i in range(0, len(ups), HEARD)]
+    """Of the sounds and the music of every 30 updates"""
+    return [fnv("".join(" ".join((str(u.tick), *(";".join(u.sounds(when)) for when in "sfm"))) + "\n"
+                        for u in ups[i:i + HEARD])) for i in range(0, len(ups), HEARD)]
 
 
 def moves(u: Update) -> int:
@@ -619,7 +719,8 @@ def small(trace: Trace, name: str, updates: int | None = None) -> str:
     keys = [f"{u.head[2]},{u.head[3]},{u.head[4]}" if u.head[3:5] != ("0", "0") else u.head[2] for u in ups]
     clock = [int(u.more["c"]) - (int(ups[i - 1].more["c"]) if i else 0) - int(u.head[1]) for i, u in enumerate(ups)]
     lines = [f"mission {head['mission']} {len(ups)} driver {head['driver']} at_load {head['rng_at_load']} "
-             f"after_load {head['rng_after_load']} first {states[0]:#x} name {name}"]
+             f"after_load {head['rng_after_load']} first {states[0]:#x} " +
+             (f"whole {head['whole']} " if "whole" in head else "") + f"name {name}"]
     for part, words, between in (("change", change_text(trace.change).split(), " "), ("keys", runs(keys), " "),
                                  ("steps", steps, " "),
                                  ("times", runs([letters[f"{u.head[0]},{u.head[1]}"] for u in ups]), ""),
@@ -675,7 +776,8 @@ class Small:
             for besides, (_, us) in zip(values("clock"), times):
                 clocks.append((clocks[-1] if clocks else 0) + us + int(besides))
             run = Run(words[0], keys, [us for _, us in times], int(head["at_load"], 16), keyboard=head["driver"] == "99",
-                      clocks=clocks, states=states, change=change_parse(" ".join(parts.get("change", []))))
+                      clocks=clocks, states=states, change=change_parse(" ".join(parts.get("change", []))),
+                      whole=whole_of(head))
             hashes = re.findall("....", "".join(parts["lines"]))
             moved = [int(v) for v in values("moves")] if "moves" in parts else [-1] * len(hashes)
             heard = [int(h, 16) for h in re.findall("....", "".join(parts.get("heard", [])))]
@@ -703,7 +805,8 @@ def _record(job: tuple) -> bool:
         return False
     keys, seed, keyboard = options["keys"], options["seed"], options["keyboard"]
     driver = 99 if keyboard else 0 if keys == "idle" else 2
-    comment = f"recorded under emulation (tools/emulate_game.py): --keys {keys} --seed {seed}"
+    comment = (f"recorded under emulation (tools/emulate_game.py): --keys {keys} --seed {seed}" +
+               (" --whole" if options["whole"] else ""))
     Path(path).write_text(game.recording(comment, driver, seed), encoding="utf-8", newline="\n")
     print(f"{name}: {len(game.lines)} updates" + (f", then {why.splitlines()[0]}" if why else ""), flush=True)
     return why is None
@@ -711,7 +814,8 @@ def _record(job: tuple) -> bool:
 
 def record(a: argparse.Namespace) -> bool:
     a.out.mkdir(parents=True, exist_ok=True)
-    options = dict(keys=a.keys, seed=a.seed, step=a.step, mouse=a.mouse, woman=a.woman, keyboard=not a.no_keyboard)
+    options = dict(keys=a.keys, seed=a.seed, step=a.step, mouse=a.mouse, woman=a.woman, keyboard=not a.no_keyboard,
+                   whole=a.whole)
     missions = a.mission or campaign(a.game_dir)
     if a.mission_file:
         if len(a.mission) != 1 or not a.name:
@@ -760,7 +864,7 @@ def again(a: argparse.Namespace) -> bool:
         run = Run(trace.header["mission"], [(int(u.head[2], 16), int(u.head[3]), int(u.head[4])) for u in ups],
                   [int(u.head[1]) for u in ups], int(trace.header["rng_at_load"], 16), keyboard=False,
                   clocks=[int(u.more["c"]) for u in ups], states=[int(u.more["r"], 16) for u in ups],
-                  change=trace.change)
+                  change=trace.change, whole=whole_of(trace.header))
         game = Game(a.game_dir, run)
         game.watch(0x4EED54, lambda game=game: game.w32(game.reg("eax") + 0x70, 0))     # the recorder's window
         why = game.play()
@@ -806,6 +910,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--man", dest="woman", action="store_const", const=False)
     p.add_argument("--woman", dest="woman", action="store_const", const=True)
     p.add_argument("--no-keyboard", action="store_true", help="the keys come from a script, as in most recordings")
+    p.add_argument("--whole", action="store_true", help="he is whole again before each update, for as long as he lives")
     p.add_argument("--mission-file", type=Path, help="a changed copy of MISSION's file")
     p.add_argument("--name", help="the recording's name, for one MISSION")
     p.add_argument("--jobs", type=int, default=1)

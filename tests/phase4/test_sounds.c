@@ -855,6 +855,17 @@ static void test_the_structures(void)
     slots[0].active = 0u; /* the sixth is the fifth that stands now */
     OW_ASSERT_STREQ(from_there(sim, sixth), "8b.1@0,10000,0");
     OW_ASSERT_STREQ(from_there(sim, half_way), "8b.1@0,4000,0"); /* of two as near the first */
+    /* Anub02's music goes by how many of them stand: a hum around him as long as there are two. */
+    sim->mission.atmo_raw.cd_track             = 9;
+    sim->mission.atmo_raw.sound_use_special_id = 1;
+    ow_music_begin(sim);
+    for (n = 6; n >= 0; n--) {
+        for (i = 0; i < 7; i++) slots[2 * i].active = i < n;
+        (void)from_there(sim, half_way);
+        OW_ASSERT_EQ_INT(sim->music.around_now, n >= 2 ? 5 : -1);
+        OW_ASSERT_EQ_INT(sim->music.machines, 0); /* counted anew in each frame */
+    }
+    n = 0;
 
     in_level(s, "rag02");
     for (i = 0; i < OW_STRUCT_SLOTS; i++) {
@@ -1198,6 +1209,9 @@ static uint8_t *made_up_voice(const char *file, size_t *size)
     return raw;
 }
 
+/* What jug01 has beside the disc, and two of the menus' pieces. All of it is one and the same sample. */
+static const char *const MUSIC[4] = {"music/jm1_15l.wav", "music/hydrnamb.wav", "music/sfmshell.wav", "music/spshell.wav"};
+
 static int folder_lists(void *none, ow_vfs_virtual_enum_cb each, void *user)
 {
     char file[OW_VOICE_FILE];
@@ -1205,6 +1219,10 @@ static int folder_lists(void *none, ow_vfs_virtual_enum_cb each, void *user)
     int i;
     (void)none;
     if (each(&e, user) != 0) return OW_VFS_ERR_INVALID;
+    for (i = 0; i < 4; i++) {
+        e.rel_path = MUSIC[i];
+        if (each(&e, user) != 0) return OW_VFS_ERR_INVALID;
+    }
     e.rel_path = file;
     for (i = 0; i < 2 * VOICES; i++)
         if (!ow_voice_file(i / 2, i % 2, file) || each(&e, user) != 0) return OW_VFS_ERR_INVALID;
@@ -1241,7 +1259,7 @@ static void pair_begins(pair *p)
     OW_ASSERT_EQ_INT(ow_audio_create(&p->asked, &cfg), 0);
     OW_ASSERT_EQ_INT(ow_audio_create(&p->told, &cfg), 0);
     OW_ASSERT_EQ_INT(ow_audio_load_gry_bank(p->told, 0u, "gry/oc.gry"), 0);
-    OW_ASSERT_EQ_INT(ow_audio_bridge_init(&p->bridge, p->vfs), 0);
+    OW_ASSERT_EQ_INT(ow_audio_bridge_init(&p->bridge), 0);
     OW_ASSERT_EQ_INT(ow_audio_bridge_on_mission_load(p->bridge, p->s->sim, p->asked), 0);
     asked(p->s->sim);
     g_audio  = p->asked;
@@ -1447,6 +1465,158 @@ static void test_how_many_at_once(void)
     pair_ends(&p);
 }
 
+/* What plays beside the sounds is what the mission's music says (ow_music.h), as
+ * loud as that. The disc is not there. */
+static void test_the_music(void)
+{
+    static float mixed[2 * 1600];
+    const float sample = 0x1010 / 32768.0f;
+    double loud[2];
+    pair p;
+    ow_sim *sim;
+    int i, frame, alone = 0;
+    pair_begins(&p);
+    sim = p.s->sim;
+    sim->mission.atmo_raw.cd_track             = 0x13;
+    sim->mission.atmo_raw.sound_use_special_id = 1;
+    ow_music_begin(sim);
+    OW_ASSERT_EQ_INT(ow_audio_bridge_on_mission_load(p.bridge, sim, p.asked), 0);
+    OW_ASSERT_EQ_INT(ow_audio_file_is_playing(p.asked, OW_AUDIO_FILE_MUSIC), 0);
+    for (frame = 0; frame < 300; frame++) {
+        const ow_music *const m = &sim->music;
+        const int fight = frame >= 100 && frame < 200;
+        float want = 0.0f, off = 0.0f;
+        sim->clock.dt_ticks = 2;
+        sim->sim_time_us += 33333u;
+        sim->music.big = (uint8_t)fight; /* a berserker */
+        ow_sounds_frame(sim);
+        pair_goes_on(&p);
+        listens(p.asked, mixed, loud);
+        OW_ASSERT_EQ_INT(ow_audio_file_is_playing(p.asked, OW_AUDIO_FILE_MUSIC), m->now == OW_MUSIC_CALM);
+        OW_ASSERT_EQ_INT(ow_audio_file_is_playing(p.asked, OW_AUDIO_FILE_AROUND), 1);
+        if (m->now == OW_MUSIC_CALM) want += 0.7f * sample * (float)m->file_loud / 127.0f;
+        want += 0.7f * sample * (float)m->around_loud / 127.0f;
+        for (i = 0; i < 2 * 1600; i++) off = fmaxf(off, fabsf(mixed[i] - want));
+        if (frame > 0 && plays(sim, 0) == 0) { /* nothing else is heard */
+            OW_ASSERT(off < 2e-3f);
+            alone++;
+        }
+        if (frame == 90 || frame == 290) OW_ASSERT(m->now == OW_MUSIC_CALM && m->file_loud > 60);
+        if (frame == 190) OW_ASSERT_EQ_INT(m->now, OW_MUSIC_FIGHT);
+    }
+    OW_ASSERT(alone > 200);
+
+    /* The mission is over, while something still sounds. The menus have pieces of their own, which are 69 of 127
+     * loud, and nothing around them. */
+    ow_sound(sim, 0x41, 0, OW_SOUND_AS_IT_IS, NULL);
+    (void)ow_audio_bridge_sync(p.bridge, sim, p.asked, 33u);
+    for (frame = 0; frame < 60; frame++) {
+        const int32_t wants = frame < 20 ? OW_MUSIC_MENU : frame < 40 ? OW_MUSIC_BRIEFING : OW_MUSIC_SILENCE;
+        const float want    = wants != OW_MUSIC_SILENCE ? 0.7f * sample * 69.0f / 127.0f : 0.0f;
+        float off = 0.0f;
+        const uint32_t starts = sim->music.file_starts;
+        ow_music_menu(sim, wants);
+        OW_ASSERT_EQ_U32(sim->music.file_starts - starts, frame == 0 || frame == 20);
+        ow_audio_bridge_menu(p.bridge, sim, p.asked, 33u);
+        listens(p.asked, mixed, loud);
+        for (i = frame % 20 == 0 ? 200 : 0; i < 2 * 1600; i++) off = fmaxf(off, fabsf(mixed[i] - want)); /* once it has begun */
+        OW_ASSERT(off < 2e-3f);
+        OW_ASSERT_EQ_INT(ow_audio_file_is_playing(p.asked, OW_AUDIO_FILE_MUSIC), wants != OW_MUSIC_SILENCE);
+        OW_ASSERT_EQ_INT(ow_audio_file_is_playing(p.asked, OW_AUDIO_FILE_AROUND), 0);
+    }
+    /* All of it can be turned down. */
+    ow_music_menu(sim, OW_MUSIC_MENU);
+    ow_audio_bridge_menu(p.bridge, sim, p.asked, 33u);
+    for (i = 0; i < 3; i++) {
+        ow_audio_set_loud(p.asked, 0.5f * (float)(i + 1));
+        listens(p.asked, mixed, loud);
+        OW_ASSERT(fabsf(mixed[3000] - (i == 0 ? 0.5f : 1.0f) * 0.7f * sample * 69.0f / 127.0f) < 1e-3f);
+    }
+    ow_music_menu(sim, OW_MUSIC_SILENCE);
+    /* They click, once more when that is over. */
+    for (i = 0; i < 2; i++) {
+        ow_sound(sim, 0x7A, OW_SOUND_NOBODY, OW_SOUND_AS_IT_IS, NULL);
+        ow_audio_bridge_menu(p.bridge, sim, p.asked, 33u);
+        listens(p.asked, mixed, loud);
+        OW_ASSERT(loud[0] > 100.0 && loud[1] > 100.0);
+        for (frame = 0; frame < 40; frame++) ow_audio_mix_frames(p.asked, mixed, 1600u);
+        ow_audio_bridge_menu(p.bridge, sim, p.asked, 33u);
+        listens(p.asked, mixed, loud);
+        OW_ASSERT(loud[0] + loud[1] == 0.0);
+    }
+    /* The same mission once more: its music begins anew. */
+    for (i = 0; i < 2; i++) {
+        ow_music_begin(sim);
+        if (i > 0) {
+            OW_ASSERT_EQ_INT(ow_audio_bridge_on_mission_load(p.bridge, sim, p.asked), 0);
+            OW_ASSERT(!ow_audio_file_is_playing(p.asked, OW_AUDIO_FILE_MUSIC) && !ow_audio_file_is_playing(p.asked, OW_AUDIO_FILE_AROUND));
+        }
+        ow_sounds_frame(sim);
+        pair_goes_on(&p);
+        OW_ASSERT(ow_audio_file_is_playing(p.asked, OW_AUDIO_FILE_MUSIC) && ow_audio_file_is_playing(p.asked, OW_AUDIO_FILE_AROUND));
+    }
+    /* A menu ends what the mission has left, and that again when he comes back to it. */
+    ow_sound(sim, 0x41, 0, OW_SOUND_AS_IT_IS, NULL);
+    pair_goes_on(&p);
+    ow_music_menu(sim, OW_MUSIC_SILENCE);
+    ow_audio_bridge_menu(p.bridge, sim, p.asked, 33u);
+    listens(p.asked, mixed, loud);
+    OW_ASSERT(loud[0] + loud[1] == 0.0);
+
+    /* The three sounds that go with a change are as loud as the music, and nothing after them. */
+    for (i = 0; i < 4; i++) {
+        double as_ever = i == 1 ? 0x7777 / 65534.0 : i == 2 ? 0.25 : 1.0;
+        static double first;
+        if (i == 1 || i == 2)
+            ow_sound_of_music(sim, 0x5D, i == 1 ? 0x7777 : 0x3FFF);
+        else
+            ow_sound(sim, 0x5D, OW_SOUND_NOBODY, OW_SOUND_AS_IT_IS, NULL);
+        ow_audio_bridge_menu(p.bridge, sim, p.asked, 33u);
+        listens(p.asked, mixed, loud);
+        if (i == 0) first = loud[0];
+        OW_ASSERT(loud[0] > 50.0 && fabs(loud[0] / first - as_ever) < 0.01);
+        ow_audio_bridge_quiet(p.bridge, p.asked);
+    }
+    pair_ends(&p);
+}
+
+/* The folder can come after the mixer, and be another one later. What has played from it ends with it. */
+static void test_another_folder(void)
+{
+    static float mixed[2 * 1600];
+    char file[OW_VOICE_FILE];
+    double loud[2];
+    ow_audio_ctx *audio = NULL;
+    ow_audio_config cfg;
+    pair p;
+    int i, k;
+    pair_begins(&p);
+    (void)ow_voice_file(0, 0, file);
+    ow_audio_config_defaults(&cfg);
+    cfg.open_device = 0;
+    OW_ASSERT_EQ_INT(ow_audio_create(&audio, &cfg), 0);
+    for (i = 0; i < 4; i++) {
+        const int there = i % 2;
+        ow_audio_set_vfs(audio, there ? p.vfs : NULL);
+        OW_ASSERT_EQ_INT(ow_audio_file_is_playing(audio, OW_AUDIO_FILE_MUSIC), 0);
+        OW_ASSERT(ow_audio_get_gry_bank(audio, 0u) == NULL && ow_audio_voice_is_done(audio));
+        listens(audio, mixed, loud);
+        OW_ASSERT(loud[0] + loud[1] == 0.0);
+        OW_ASSERT_EQ_INT(ow_audio_load_gry_bank(audio, 0u, "gry/oc.gry"), there ? 0 : -1);
+        for (k = 0; k < OW_AUDIO_FILES; k++) {
+            OW_ASSERT_EQ_INT(ow_audio_file_play(audio, (ow_audio_file)k, MUSIC[k], 1), there ? 0 : -1);
+            ow_audio_file_loud(audio, (ow_audio_file)k, 1.0f);
+        }
+        OW_ASSERT_EQ_INT(ow_audio_voice_load(audio, file, 600) == 0, there);
+        listens(audio, mixed, loud);
+        OW_ASSERT((loud[0] > 1.0) == there);
+        if (there) OW_ASSERT_EQ_INT(ow_audio_voice_play(audio, 600), 0);
+        OW_ASSERT_EQ_INT(ow_audio_voice_is_done(audio), !there);
+    }
+    ow_audio_destroy(audio);
+    pair_ends(&p);
+}
+
 /* A three hundredth of a second goes by. Which voice is heard, by its length: 0 for none. */
 static uint32_t speaks(ow_sim *sim)
 {
@@ -1517,6 +1687,114 @@ static void test_who_speaks(void)
     pair_ends(&p);
 }
 
+/* A thirtieth of a second of the mission's music, which should be what the other mixer plays */
+static float the_disc_goes_on(ow_sim *sim, ow_audio_ctx *audio, ow_audio_bridge *bridge, ow_audio_ctx *other)
+{
+    static float one[2 * 1600], two[2 * 1600];
+    float off = 0.0f;
+    int i;
+    sim->clock.dt_ticks = 2;
+    sim->sim_time_us += 33333u;
+    ow_music_frame(sim);
+    sim->audio_event_count = 0u;
+    (void)ow_audio_bridge_sync(bridge, sim, audio, 33u);
+    ow_audio_mix_frames(audio, one, 1600u);
+    ow_audio_mix_frames(other, two, 1600u);
+    for (i = 0; i < 2 * 1600; i++) off = fmaxf(off, fabsf(one[i] - two[i]));
+    return off;
+}
+
+/* The mission's piece of the disc from its beginning to its end, as loud as the music says */
+static void test_the_disc(const ow_vfs *vfs)
+{
+    ow_audio_config cfg;
+    ow_audio_ctx *audio = NULL, *other = NULL;
+    ow_audio_bridge *bridge = NULL;
+    stage *s = stage_new();
+    ow_sim *sim = s->sim;
+    int i;
+    stage_open(s, 0, 0, 100);
+    ow_audio_config_defaults(&cfg);
+    cfg.vfs         = vfs;
+    cfg.open_device = 0;
+    OW_ASSERT_EQ_INT(ow_audio_create(&audio, &cfg), 0);
+    OW_ASSERT_EQ_INT(ow_audio_create(&other, &cfg), 0);
+    OW_ASSERT_EQ_INT(ow_audio_bridge_init(&bridge), 0);
+    OW_ASSERT_EQ_INT(ow_audio_cd_command(other, OW_CD_CMD_OPEN, 0), 0);
+
+    /* jug03 has nothing else: track 26, 127 of 127 loud. */
+    sim->mission.atmo_raw.cd_track             = 0x15;
+    sim->mission.atmo_raw.sound_use_special_id = 1;
+    ow_music_begin(sim);
+    OW_ASSERT_EQ_INT(ow_audio_bridge_on_mission_load(bridge, sim, audio), 0);
+    OW_ASSERT_EQ_INT(ow_audio_disc_play(other, 26, 0u, 0u), 0);
+    ow_audio_disc_loud(other, 30583.0f / 65535.0f);
+    for (i = 0; i < 40; i++) OW_ASSERT(the_disc_goes_on(sim, audio, bridge, other) < 1e-6f);
+    /* Now it is to end after its first second, and nobody looks whether it has, to begin it again. */
+    sim->music.disc_to = 26u | 1u << 16;
+    sim->music.looks   = 0u;
+    sim->music.disc_starts++;
+    OW_ASSERT_EQ_INT(ow_audio_disc_play(other, 26, 0u, 75u), 0);
+    for (i = 0; i < 40; i++) {
+        OW_ASSERT(the_disc_goes_on(sim, audio, bridge, other) < 1e-6f);
+        if (i == 25) OW_ASSERT_EQ_INT(ow_audio_cd_command(audio, OW_CD_CMD_STATUS, 0), OW_CD_STATUS_PLAYING);
+    }
+    OW_ASSERT_EQ_INT(ow_audio_cd_command(audio, OW_CD_CMD_STATUS, 0), OW_CD_STATUS_STOPPED);
+
+    /* rag02's calm piece is softer, and stops with the generator. */
+    sim->mission.atmo_raw.cd_track = 0x0E;
+    ow_music_begin(sim);
+    sim->sounds.generator = 1;
+    OW_ASSERT_EQ_INT(ow_audio_bridge_on_mission_load(bridge, sim, audio), 0);
+    OW_ASSERT_EQ_INT(ow_audio_disc_play(other, 19, 0u, 0u), 0);
+    ow_audio_disc_loud(other, (float)(115 * 115 * 0x7777 / 0x3F01) / 65535.0f);
+    for (i = 0; i < 10; i++) OW_ASSERT(the_disc_goes_on(sim, audio, bridge, other) < 1e-6f);
+    sim->sounds.generator = 0;
+    (void)the_disc_goes_on(sim, audio, bridge, other);
+    OW_ASSERT_EQ_INT(ow_audio_cd_command(audio, OW_CD_CMD_STATUS, 0), OW_CD_STATUS_STOPPED);
+    OW_ASSERT_EQ_INT(ow_audio_file_is_playing(audio, OW_AUDIO_FILE_MUSIC), 1);
+    /* And track 23 of rag06 has no end of its own. */
+    sim->mission.atmo_raw.cd_track = 0x12;
+    ow_music_begin(sim);
+    OW_ASSERT_EQ_INT(ow_audio_bridge_on_mission_load(bridge, sim, audio), 0);
+    OW_ASSERT_EQ_INT(ow_audio_file_is_playing(audio, OW_AUDIO_FILE_MUSIC), 0);
+    ow_music_script(sim, 7);
+    OW_ASSERT_EQ_INT(ow_audio_disc_play(other, 23, 0u, 0u), 0);
+    ow_audio_disc_loud(other, 30583.0f / 65535.0f);
+    for (i = 0; i < 40; i++) OW_ASSERT(the_disc_goes_on(sim, audio, bridge, other) < 1e-6f);
+    /* It does not go on in a mission that has nothing from the disc yet. */
+    sim->mission.atmo_raw.cd_track = 0x02;
+    ow_music_begin(sim);
+    OW_ASSERT_EQ_INT(ow_audio_bridge_on_mission_load(bridge, sim, audio), 0);
+    (void)the_disc_goes_on(sim, audio, bridge, other);
+    OW_ASSERT_EQ_INT(ow_audio_cd_command(audio, OW_CD_CMD_STATUS, 0), OW_CD_STATUS_STOPPED);
+
+    /* Half as loud is half of it. It ends with its folder, and is there again with that. */
+    ow_audio_set_vfs(audio, vfs);
+    for (i = 0; i < 3; i++) {
+        static float one[2 * 1600], two[2 * 1600];
+        float most = 0.0f, off = 0.0f;
+        int k;
+        ow_audio_set_vfs(other, i == 1 ? NULL : vfs);
+        OW_ASSERT_EQ_INT(ow_audio_disc_play(audio, 26, 750u, 0u), 0);
+        OW_ASSERT_EQ_INT(ow_audio_disc_play(other, 26, 750u, 0u) == 0, i != 1);
+        ow_audio_disc_loud(audio, 0.25f);
+        ow_audio_disc_loud(other, 0.5f);
+        ow_audio_mix_frames(audio, one, 1600u);
+        ow_audio_mix_frames(other, two, 1600u);
+        for (k = 0; k < 2 * 1600; k++) {
+            most = fmaxf(most, fabsf(one[k]));
+            off  = fmaxf(off, fabsf(two[k] - (i == 1 ? 0.0f : 2.0f * one[k])));
+        }
+        OW_ASSERT(most > 0.001f && off < 1e-6f);
+    }
+
+    ow_audio_bridge_shutdown(bridge);
+    ow_audio_destroy(audio);
+    ow_audio_destroy(other);
+    stage_free(s);
+}
+
 static void test_the_mixer(const ow_vfs *vfs)
 {
     static const int32_t here[3] = {0, 100, 100};
@@ -1530,7 +1808,7 @@ static void test_the_mixer(const ow_vfs *vfs)
     cfg.vfs         = vfs;
     cfg.open_device = 0;
     OW_ASSERT_EQ_INT(ow_audio_create(&g_audio, &cfg), 0);
-    OW_ASSERT_EQ_INT(ow_audio_bridge_init(&g_bridge, vfs), 0);
+    OW_ASSERT_EQ_INT(ow_audio_bridge_init(&g_bridge), 0);
     OW_ASSERT_EQ_INT(ow_audio_bridge_on_mission_load(g_bridge, sim, g_audio), 0);
     asked(sim);
 
@@ -1648,7 +1926,7 @@ static void test_what_the_browser_gets(void)
     int32_t at[3], axes[9], pos[3], bank, index, i, k;
     int n, all, before;
     stage_open(s, 0, 0, 100);
-    OW_ASSERT_EQ_INT(ow_audio_bridge_init(&bridge, NULL), 0);
+    OW_ASSERT_EQ_INT(ow_audio_bridge_init(&bridge), 0);
     OW_ASSERT_EQ_INT(ow_audio_bridge_on_mission_load(bridge, sim, NULL), 0);
     (void)asked(sim);
     for (i = 0; i < (int32_t)(sizeof kinds / sizeof kinds[0]); i++) { /* Is there a tone for it, and which? */
@@ -1781,6 +2059,8 @@ int main(void)
     OW_RUN_TEST(test_near_and_right);
     OW_RUN_TEST(test_how_many_at_once);
     OW_RUN_TEST(test_who_speaks);
+    OW_RUN_TEST(test_the_music);
+    OW_RUN_TEST(test_another_folder);
 #endif
     if (game_dir != NULL && game_dir[0] != '\0') {
         ow_vfs *vfs = NULL;
@@ -1792,6 +2072,7 @@ int main(void)
         test_switched_off(game_dir);
 #if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
         test_the_mixer(vfs);
+        test_the_disc(vfs);
 #endif
         ow_vfs_unmount(vfs);
     } else {

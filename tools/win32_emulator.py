@@ -18,6 +18,9 @@ unchanged; what it calls in other libraries is answered in Python:
   * Files are read from the folder of the exe, whatever drive the program
     names. What it writes goes nowhere, so the game's folder stays as it is.
   * The clock (Windows.us) only moves when somebody moves it.
+  * The disc's music is a player that goes by that clock, with the tracks of
+    music/TrackNN.ogg. Threads do not run: whoever wants one to finds it in
+    Windows.threads.
   * A real call into Windows leaves its own things on the stack below the
     caller. Some of the game's code reads a word there that it never wrote, so
     each call here clears a stretch of it, as deep as that function goes.
@@ -165,6 +168,8 @@ class Windows:
         self._segments()
         self.heap, self.free, self.size = self.HEAP + 0x1000, {}, {}
         self.files: dict[int, list] = {}
+        self.threads: dict[int, tuple[int, int]] = {}
+        self.disc_from, self.disc_to, self.disc_since = 0, 0, None  # in frames, 75 a second, and when it began
         self.next_handle, self.tls, self.us, self.last_error = 0x100, [], 1_000_000, 0
         self.surfaces: dict[int, list] = {}
         self.strings: dict[int, str] | None = None
@@ -482,7 +487,59 @@ class Windows:
     def w_QSWaveMixIsChannelDone(self, session, channel):
         return 1
 
+    # The disc: what the program asks of MCI. A place on it is a track, minutes, seconds and frames, a byte each
+
+    def track_length(self, track: int) -> int:
+        """In frames, or 0 when there is none"""
+        path = self.find(f"music/Track{track:02}.ogg")
+        if path is None:
+            return 0
+        raw = path.read_bytes()
+        rate = struct.unpack_from("<I", raw, raw.index(b"\x01vorbis") + 12)[0]
+        return struct.unpack_from("<q", raw, raw.rindex(b"OggS") + 6)[0] * 75 // rate
+
+    def disc_frames(self, place: int) -> int:
+        track, minutes, seconds, frames = struct.pack("<I", place)
+        return sum(self.track_length(n) for n in range(1, track)) + (minutes * 60 + seconds) * 75 + frames
+
+    def disc_place(self, frames: int) -> int:
+        track = 1
+        while track < 99 and frames >= self.track_length(track) and (self.track_length(track) or track == 1):
+            frames -= self.track_length(track)
+            track += 1
+        return struct.unpack("<I", bytes((track, frames // 4500, frames // 75 % 60, frames % 75)))[0]
+
+    def disc_at(self) -> int:
+        """Where it is, in frames"""
+        gone = 0 if self.disc_since is None else (self.us - self.disc_since) * 75 // 1_000_000
+        return min(self.disc_from + gone, self.disc_to)
+
+    def w_mciSendCommandA(self, device, command, flags, at):
+        if command == 0x803:                                    # open
+            self.w32(at + 4, 1)
+        elif command == 0x806:                                  # play, from (4) and to (8)
+            begins = self.disc_frames(self.r32(at + 4)) if flags & 4 else self.disc_at()
+            self.disc_to = self.disc_frames(self.r32(at + 8) if flags & 8 else 99)
+            self.disc_from, self.disc_since = begins, self.us
+        elif command in (0x808, 0x809):                         # stop and pause: the player does the same for both
+            self.disc_from, self.disc_since = self.disc_at(), None
+        elif command == 0x814:                                  # how is it?
+            runs = self.disc_since is not None and self.disc_at() < self.disc_to
+            answers = {2: lambda: self.disc_place(self.disc_at()), 3: lambda: 30, 4: lambda: 0x20E if runs else 0x20D,
+                       5: lambda: 1, 0x4001: lambda: 0x440 if self.track_length(self.r32(at + 12)) else 0}
+            self.w32(at + 4, answers.get(self.r32(at + 8), lambda: 0)())
+        return 0
+
     # ---- memory, strings and threads ----
+
+    def w_CreateThread(self, security, stack, at, user, flags, out):
+        handle = self.handle()
+        self.threads[handle] = (at, user)
+        return handle
+
+    def w_TerminateThread(self, handle, code):
+        self.threads.pop(handle, None)
+        return 1
 
     def w_VirtualAlloc(self, at, size, kind, protect):
         return self.alloc(size + 4095 & ~4095)

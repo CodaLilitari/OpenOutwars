@@ -9,8 +9,8 @@
  *   - 0x487A10 voice_play                   ow_sound_voice
  *   - 0x4D34F0 snd_stop                     ow_sound_hush
  *   - 0x4B5F28 sound_set_splash_state       ow_sounds_update
- *   - 0x4AE960 sound_frame, with what it calls but for the music and the
- *     ambience (0x4B3BA0, 0x4B5008)         ow_sounds_frame
+ *   - 0x4AE960 sound_frame, with what it calls. The music and the ambience are
+ *     in ow_music.c                         ow_sounds_frame
  *   - 0x4AECC4, 0x4AEDCC, 0x4AEE20 and the four after it   ow_sound_near
  *   - 0x4AEC04 sound_event                  ow_sound_event
  *   - 0x4B6B40                              ow_sound_of_structure_ends
@@ -73,7 +73,7 @@ typedef struct ow_sounds {
     int32_t  comets, far;    /* 0xF8C1CA: they come down, and 0x52BBE0 the frames until one is heard far away */
     int32_t  humming;    /* 0xF89C6F: what jug01's script sets going */
     int32_t  generator;  /* 0xF89C73: rag02's stands */
-    int32_t  sting;      /* 0xF8C23B: one of the sounds for a last fight has begun */
+    int32_t  sting;      /* 0xF8C23B: one of the sounds for a last fight has begun, or a rail car has come */
     float    fades;      /* 0xFA267C: how fast the last one faded */
 } ow_sounds;
 
@@ -83,6 +83,9 @@ void ow_sounds_reset(struct ow_sim *sim);
 /* A sound begins, at that place, or everywhere without one. volume: 0 to 99, or
  * OW_SOUND_AS_IT_IS. */
 void ow_sound(struct ow_sim *sim, int32_t id, int32_t who, int32_t volume, const int32_t pos[3]);
+
+/* A sound that goes with the music, and the volume of that, of 65,534 */
+void ow_sound_of_music(struct ow_sim *sim, int32_t id, int32_t volume);
 
 /* Whoever has begun it is there now. Nothing is written down for a sound that
  * has not begun under that number, or has been ended. OW_SOUND_NOBODY ends it
@@ -110,6 +113,9 @@ int ow_voice_file(int32_t number, int she, char file[OW_VOICE_FILE]);
 /* After an update, before the camera moves: the player's wings are heard as
  * they open and as they fold. */
 void ow_sounds_update(struct ow_sim *sim);
+
+/* The player's body, wherever somebody has carried it (0xF8C2C4) */
+const int32_t *ow_sound_his_place(const struct ow_sim *sim);
 
 /* A flame is at pos. After the update the nearest one is heard. */
 void ow_sound_flame(struct ow_sim *sim, const int32_t pos[3]);

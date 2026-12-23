@@ -814,6 +814,9 @@ static void game_unmount_assets(ow_game *game)
     game->has_mml         = 0;
     game->has_main_spt    = 0;
     game->has_font        = 0;
+#if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
+    if (game->audio != NULL) ow_audio_set_vfs(game->audio, NULL);
+#endif
     if (game->vfs != NULL) {
         ow_vfs_unmount(game->vfs);
         game->vfs = NULL;
@@ -854,6 +857,7 @@ static void game_load_common_catalogs(ow_game *game)
 
 #if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
     if (game->audio != NULL) {
+        ow_audio_set_vfs(game->audio, game->vfs);
         (void)ow_audio_load_gry_bank(game->audio, 0u, "gry/oc.gry");
     }
 #endif
@@ -1025,7 +1029,7 @@ int ow_game_create(const ow_game_config *cfg, ow_game **out_game)
 
     /* Initialize optional Stage 2 subsystems (no-ops in Wave 0 stubs). */
     (void)ow_render_scene_init(&g->render_scene, g->vfs, &g->archives);
-    (void)ow_audio_bridge_init(&g->audio_bridge, g->vfs);
+    (void)ow_audio_bridge_init(&g->audio_bridge);
     (void)ow_hud_init(&g->hud, g->vfs);
     if (g->hud != NULL) {
         ow_hud_set_visual_mode(g->hud, g->visual_mode);
@@ -1289,6 +1293,17 @@ int ow_game_load_mission(ow_game *game, const char *mission_name,
         goto done;
     }
     game->sim.net_ctx = game->net_session;
+    { /* when it is over depends on how long it is */
+        const int32_t track = ow_music_whole_track(&game->sim);
+        uint8_t *ogg        = NULL;
+        size_t length       = 0u;
+        char name[32];
+        snprintf(name, sizeof name, "music/Track%02d.ogg", (int)track);
+        if (track > 0 && ow_vfs_read_all(game->vfs, name, &ogg, &length) == OW_VFS_OK) {
+            ow_music_track(&game->sim, track, ow_music_length(ogg, length));
+            ow_vfs_free(ogg);
+        }
+    }
     if (game->archives.units_ff) {
         uint32_t ui;
         game_load_suits(game, mis);
@@ -1340,10 +1355,6 @@ int ow_game_load_mission(ow_game *game, const char *mission_name,
     if (game->audio_bridge != NULL) {
         (void)ow_audio_bridge_on_mission_load(game->audio_bridge, &game->sim, game->audio);
     }
-    if (game->audio != NULL && mis->atmo_raw.cd_track >= 2) {
-        (void)ow_audio_cd_command(game->audio, 0u, 0);
-        (void)ow_audio_cd_command(game->audio, 2u, (int32_t)mis->atmo_raw.cd_track);
-    }
 #endif
 
     if (game->shell != NULL && ow_shell_is_active(game->shell) && !game->cfg.enable_shell) {
@@ -1361,7 +1372,7 @@ done:
 
 int ow_game_step(ow_game *game, uint32_t dt_ms)
 {
-    int shell_active;
+    int shell_active, menu;
     int shell_blocks_sim = 0;
 
     if (game == NULL) return -1;
@@ -1419,13 +1430,19 @@ int ow_game_step(ow_game *game, uint32_t dt_ms)
         (void)ow_net_session_step(game->net_session, &game->sim, dt_ms);
     }
 
+    menu = ow_shell_music(game->shell);
+    if (menu != OW_MUSIC_NOT_YET) ow_music_menu(&game->sim, menu);
     if (game->audio_muted) game->sim.audio_event_count = 0u; /* nor are they heard later */
 #if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
-    if (game->audio != NULL && game->sim.loaded && !game->audio_muted) {
+    if (game->audio != NULL && menu != OW_MUSIC_NOT_YET) {
+        ow_audio_bridge_menu(game->audio_bridge, &game->sim, game->audio, dt_ms);
+    } else if (game->audio != NULL && game->sim.loaded && !game->audio_muted) {
         (void)ow_audio_bridge_sync(game->audio_bridge, &game->sim, game->audio, dt_ms);
     }
 #else
-    if (game->audio_bridge != NULL && game->sim.loaded && !game->audio_muted) {
+    if (menu != OW_MUSIC_NOT_YET) {
+        ow_audio_bridge_menu(game->audio_bridge, &game->sim, NULL, dt_ms);
+    } else if (game->audio_bridge != NULL && game->sim.loaded && !game->audio_muted) {
         (void)ow_audio_bridge_sync(game->audio_bridge, &game->sim, NULL, dt_ms);
     }
 #endif
@@ -1675,6 +1692,16 @@ void ow_game_set_audio_muted(ow_game *game, int muted)
     if (muted) ow_audio_bridge_quiet(game->audio_bridge, game->audio);
 #else
     if (muted) ow_audio_bridge_quiet(game->audio_bridge, NULL);
+#endif
+}
+
+void ow_game_set_volume(ow_game *game, int32_t percent)
+{
+#if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
+    if (game != NULL && game->audio != NULL) ow_audio_set_loud(game->audio, (float)percent / 100.0f);
+#else
+    (void)game;
+    (void)percent;
 #endif
 }
 

@@ -51,6 +51,12 @@ int ow_wave_decode_raw_pcm16(const ow_wave_format *fmt,
                              const uint8_t *data, size_t data_size,
                              ow_pcm16 *out_pcm);
 
+/* What a RIFF/WAVE file has: its format, and where in it the payload is.
+ * Returns 0 on success, -1 when it is no such file. */
+int ow_wav_parse(const uint8_t *wav_bytes, size_t wav_size,
+                 ow_wave_format *out_fmt,
+                 const uint8_t **out_data, size_t *out_data_size);
+
 /* Decode a complete RIFF/WAVE file from memory or disk into canonical int16 PCM. */
 int ow_wav_decode_memory_pcm16(const uint8_t *wav_bytes, size_t wav_size,
                                ow_pcm16 *out_pcm);

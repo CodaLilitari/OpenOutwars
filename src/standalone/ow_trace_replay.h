@@ -84,11 +84,16 @@ typedef struct ow_trace_frame {
      * by itself (ow_picture.h). tools/emulate_game.py writes both as well. */
     int32_t       has_rng_picture;
     uint32_t      rng_picture;
+    /* v=: how that picture's view is turned, and where it is seen from */
+    int32_t       has_view;
+    int32_t       view[3];
+    int32_t       eye[3];
     /* s=, f=: what is asked of the sounds in the tick and in the frame after
-     * it, as ow_sound_text writes it. The frames that a replay hands on have
-     * the text, those from a file a hash of it, and 0 for none. */
-    const char   *sounds[2];
-    uint32_t      sounds_sum[2];
+     * it, as ow_sound_text writes it. m=: what that frame does with the music,
+     * as ow_music_text writes it. The frames that a replay hands on have the
+     * text, those from a file a hash of it, and 0 for none. */
+    const char   *sounds[3];
+    uint32_t      sounds_sum[3];
 } ow_trace_frame;
 
 typedef struct ow_trace_file {
@@ -104,6 +109,9 @@ typedef struct ow_trace_file {
     uint32_t        rng_at_load;
     int32_t         has_rng_after_load;
     uint32_t        rng_after_load;
+    /* His hit points and armour before each update, for as long as he lives.
+     * Without them he has what is left to him: 0, 0. */
+    int32_t         whole[2];
     ow_trace_frame *frames;
     uint32_t        frame_count;
     uint32_t        frame_cap;
@@ -191,8 +199,8 @@ typedef struct ow_trace_diff_report {
     int32_t  picture_first_div;
     uint32_t pictures_alike;
     /* The same for what is asked of the sounds in the tick (s=). In the frame
-     * after it (f=) a few of the original's go by the music, which the standalone
-     * does not change yet: tools/emulate_game.py compares all but those. */
+     * after it (f=) dead03's comets are not at the same places:
+     * tools/emulate_game.py compares all but those, and the music (m=). */
     int32_t  sounds_first_div;
     uint32_t sounds_alike;
 } ow_trace_diff_report;

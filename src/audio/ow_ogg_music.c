@@ -31,6 +31,8 @@ struct ow_ogg_music {
     int32_t          available_tracks;
     uint32_t         src_rate;
     uint16_t         src_channels;
+    int              ends;       /* it does not play to the track's end, */
+    uint64_t         left;       /* but for so many more of its frames */
 
     ow_mem_cursor    mem;
     int              decoder_open;
@@ -366,6 +368,17 @@ void ow_ogg_music_destroy(ow_ogg_music *m)
     free(m);
 }
 
+void ow_ogg_music_set_vfs(ow_ogg_music *m, const ow_vfs *vfs)
+{
+    if (!m) {
+        return;
+    }
+    close_current_stream(m);
+    m->vfs     = vfs;
+    m->is_open = 0;
+    m->status  = OW_CD_STATUS_CLOSED;
+}
+
 int ow_ogg_music_open(ow_ogg_music *m)
 {
     int32_t t;
@@ -406,7 +419,28 @@ int ow_ogg_music_play_track(ow_ogg_music *m, int32_t track_num, int loop)
         rewind_decoder(m);
     }
     m->loop   = (loop != 0);
+    m->ends   = 0;
     m->status = OW_CD_STATUS_PLAYING;
+    return 0;
+}
+
+int ow_ogg_music_play_from(ow_ogg_music *m, int32_t track_num, uint32_t from, uint32_t frames)
+{
+    if (ow_ogg_music_play_track(m, track_num, 0) != 0) {
+        return -1;
+    }
+    if (from > 0u) {
+        const uint64_t at = (uint64_t)from * m->src_rate / 75u;
+#if defined(OW_HAVE_VORBISFILE)
+        (void)ov_pcm_seek(&m->vf, (ogg_int64_t)at);
+#elif defined(OW_HAVE_STB_VORBIS)
+        (void)stb_vorbis_seek(m->stb, at > UINT32_MAX ? UINT32_MAX : (unsigned int)at);
+#else
+        (void)at;
+#endif
+    }
+    m->ends = frames > 0u;
+    m->left = (uint64_t)frames * m->src_rate / 75u;
     return 0;
 }
 
@@ -536,7 +570,7 @@ static int feed_decoded_chunk(ow_ogg_music *m)
     float inter[1024 * 2];
     int frames_read = 0;
 
-    if (!m || !m->decoder_open || !m->resample_stream) {
+    if (!m || !m->decoder_open || !m->resample_stream || (m->ends && m->left == 0u)) {
         return 0;
     }
 
@@ -575,6 +609,12 @@ static int feed_decoded_chunk(ow_ogg_music *m)
     }
 #endif
 
+    if (m->ends) {
+        if ((uint64_t)frames_read > m->left) {
+            frames_read = (int)m->left;
+        }
+        m->left -= (uint64_t)frames_read;
+    }
     if (frames_read > 0) {
         int bytes = frames_read * (int)m->src_channels * (int)sizeof(float);
         if (!SDL_PutAudioStreamData(m->resample_stream, inter, bytes)) {

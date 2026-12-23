@@ -583,7 +583,7 @@ static void sh_launch_mission(ow_shell *sh, ow_game *game, const char *stem, int
 static void sh_push_ui_click_sfx(ow_game *game)
 {
     ow_sim *sim = (game != NULL) ? ow_game_sim(game) : NULL;
-    if (sim != NULL && sim->loaded) ow_sound(sim, 0x7A, OW_SOUND_NOBODY, OW_SOUND_AS_IT_IS, NULL); /* 0x4B6EBD */
+    if (sim != NULL) ow_sound(sim, 0x7A, OW_SOUND_NOBODY, OW_SOUND_AS_IT_IS, NULL); /* 0x4B6EBD */
 }
 
 /* ---------------------------------------------------------------------------
@@ -928,6 +928,7 @@ static void sh_execute_item(ow_shell *sh, ow_game *game, int32_t idx, int dir)
             sh->audio_vol_pct += (dir >= 0) ? 10 : -10;
             if (sh->audio_vol_pct > 100) sh->audio_vol_pct = 100;
             if (sh->audio_vol_pct < 0)   sh->audio_vol_pct = 0;
+            ow_game_set_volume(game, sh->audio_vol_pct);
         } else if (idx == 5) {
             ow_shell_set_screen(sh, OW_SHELL_FIRST_RUN_ASSETS);
         } else if (idx == 6) {
@@ -1632,7 +1633,7 @@ int ow_shell_init(ow_shell **out_shell, struct ow_game *game)
     sh->screen                = (game == NULL || ow_game_vfs(game) == NULL)
                               ? OW_SHELL_FIRST_RUN_ASSETS : OW_SHELL_IN_GAME;
     sh->options_return_screen = OW_SHELL_MAIN_MENU;
-    sh->audio_vol_pct         = 80;
+    sh->audio_vol_pct         = 100;
     sh->skirmish_mode         = OW_MP_MODE_FFA;
     sh->brief_loaded_kind     = -1;
     sh->upd_enabled           = 1;
@@ -1681,6 +1682,24 @@ int ow_shell_is_active(const ow_shell *shell)
 ow_shell_screen ow_shell_get_screen(const ow_shell *shell)
 {
     return (shell != NULL) ? shell->screen : OW_SHELL_IN_GAME;
+}
+
+int ow_shell_music(const ow_shell *shell)
+{
+    if (!ow_shell_is_active(shell)) return OW_MUSIC_NOT_YET;
+    switch (shell->screen) {
+    case OW_SHELL_IN_GAME:
+    case OW_SHELL_PAUSE:      return OW_MUSIC_NOT_YET;
+    case OW_SHELL_OPTIONS:    return shell->options_return_screen == OW_SHELL_PAUSE ? OW_MUSIC_NOT_YET : OW_MUSIC_MENU; /* 0x4B8B47 */
+    case OW_SHELL_MAIN_MENU:  return OW_MUSIC_MENU;     /* 0x4B705D */
+    case OW_SHELL_CAMPAIGN:   return OW_MUSIC_MENU;     /* solo.spt wants nothing itself, so the main menu's goes on */
+    case OW_SHELL_SKIRMISH:   return OW_MUSIC_MENU;     /* 0x4B873D */
+    case OW_SHELL_BRIEFING:   return OW_MUSIC_BRIEFING; /* 0x4BF61C */
+    case OW_SHELL_DEBRIEF:    return OW_MUSIC_BRIEFING; /* 0x4C12BE */
+    case OW_SHELL_LOADOUT:    return OW_MUSIC_SHIP;     /* 0x4C2E36, 0x4C3BA6 */
+    case OW_SHELL_MP_BROWSER: return OW_MUSIC_SHIP;     /* 0x46BA5C */
+    default:                  return OW_MUSIC_SILENCE;
+    }
 }
 
 void ow_shell_set_screen(ow_shell *shell, ow_shell_screen screen)

@@ -41,6 +41,7 @@ if(EMSCRIPTEN AND OW_ENABLE_WASM)
         src/standalone/ow_anim.c
         src/standalone/ow_picture.c
         src/standalone/ow_script_fx.c
+        src/standalone/ow_music.c
         src/standalone/ow_sounds.c
         src/standalone/ow_structures.c
         src/standalone/ow_hydran.c

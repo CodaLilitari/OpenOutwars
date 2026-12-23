@@ -20,7 +20,6 @@
 #include "audio/ow_audio.h"
 #endif
 
-#include <ctype.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -45,11 +44,16 @@ typedef struct ab_pair {
     int32_t left;    /* the browser's only */
 } ab_pair;
 
+enum { AB_NOTHING, AB_MISSION, AB_MENU };
+
 struct ow_audio_bridge {
-    const ow_vfs *vfs;
     int32_t       master_vol; /* 0..65534 (65534 = 100%) */
-    int32_t       current_track;
-    int           music_cue_pending;
+
+    /* What plays of the mission's music: how often each has begun, and that it still does */
+    uint32_t      disc, file, around;
+    uint8_t       disc_on, file_on, around_on;
+    uint8_t       plays; /* of what the last one was: */
+    int32_t       web_track; /* the browser is only told which track of the disc the mission has, once */
 
     ab_pair       heard[AB_HEARD];
 
@@ -65,60 +69,6 @@ struct ow_audio_bridge {
     ab_web_event  web_queue[AB_WEB];
     ab_pair       web_heard[AB_WEB];
 };
-
-/* ---- music ---------------------------------------------------------------- */
-
-static int ab_starts_with_ci(const char *s, const char *prefix)
-{
-    if (s == NULL || prefix == NULL) return 0;
-    while (*prefix != '\0') {
-        if (*s == '\0') return 0;
-        if (tolower((unsigned char)*s) != tolower((unsigned char)*prefix)) return 0;
-        s++;
-        prefix++;
-    }
-    return 1;
-}
-
-/* Parse the first multi-digit decimal number inside mission stem (safe at NUL). */
-static int ab_parse_mission_num(const char *s)
-{
-    int val = 0;
-    int saw = 0;
-    if (s == NULL) return 0;
-    while (*s != '\0' && (*s < '0' || *s > '9')) {
-        s++;
-    }
-    while (*s >= '0' && *s <= '9') {
-        saw = 1;
-        if (val < 10000) {
-            val = val * 10 + (*s - '0');
-        }
-        s++;
-    }
-    return saw ? val : 0;
-}
-
-static int32_t ab_select_music_track(const ow_sim *sim)
-{
-    const char *m;
-    int num, idx;
-    if (sim == NULL) return 2;
-    if (sim->mission.atmo_raw.cd_track >= 2 && sim->mission.atmo_raw.cd_track <= 31) {
-        return (int32_t)sim->mission.atmo_raw.cd_track;
-    }
-    m = sim->mission_name;
-    num = ab_parse_mission_num(m);
-    idx = (num > 0) ? (num - 1) : 0;
-    if (ab_starts_with_ci(m, "mik"))   return 2 + (idx % 5);
-    if (ab_starts_with_ci(m, "oasis")) return 3 + (idx % 7);
-    if (ab_starts_with_ci(m, "anub"))  return 10 + (idx % 5);
-    if (ab_starts_with_ci(m, "rag"))   return 15 + (idx % 6);
-    if (ab_starts_with_ci(m, "jug"))   return 21 + (idx % 3);
-    if (ab_starts_with_ci(m, "dead"))  return 24 + (idx % 4);
-    if (ab_starts_with_ci(m, "ia01"))  return 28;
-    return 2;
-}
 
 /* ---- to the mixer --------------------------------------------------------- */
 
@@ -233,7 +183,7 @@ static void ab_voice(ow_audio_bridge *b, ow_audio_ctx *audio, const ow_sim *sim,
     b->speech[b->to_say++ % AB_SPEECH] = ev->sfx_id | (sim->player.combat.gender != 0 ? 1 << 16 : 0);
 }
 
-static void ab_listen(const ow_audio_bridge *b, ow_audio_ctx *audio)
+static void ab_listen(const ow_audio_bridge *b, ow_audio_ctx *audio, int32_t loud)
 {
     const int32_t *axes = b->listener_axes;
     ow_p3_listener lst;
@@ -247,9 +197,54 @@ static void ab_listen(const ow_audio_bridge *b, ow_audio_ctx *audio)
         lst.basis[3 + k] = -axes[6 + k];
         lst.basis[6 + k] = axes[3 + k];
     }
-    lst.master_vol = b->master_vol;
+    lst.master_vol = loud;
     ow_audio_refresh_listener(audio, &lst);
-    (void)ow_audio_cd_command(audio, OW_CD_CMD_STATUS, 0);
+}
+
+/* ---- the music and the ambience ------------------------------------------- */
+
+static void ab_disc(ow_audio_bridge *b, ow_audio_ctx *audio, const ow_music *m)
+{
+    if (m->disc_on == 0u || b->disc != m->disc_starts) {
+        const uint32_t track = m->disc_from & 0xFFu;
+        const int32_t from = ow_music_disc_frames(m->disc_from);
+        const int32_t to   = (m->disc_to & 0xFFu) == track ? ow_music_disc_frames(m->disc_to) : 0; /* or to its end */
+        if (b->disc_on) (void)ow_audio_cd_command(audio, OW_CD_CMD_STOP, 0);
+        b->disc    = m->disc_starts;
+        b->disc_on = m->disc_on != 0u &&
+                     ow_audio_disc_play(audio, (int32_t)track, (uint32_t)from, to > from ? (uint32_t)(to - from) : 0u) == 0;
+    }
+    ow_audio_disc_loud(audio, (float)(m->disc_loud > 0 ? m->disc_loud : 0) / 65535.0f);
+}
+
+/* One of the two files: the piece of that number, or none (-1) */
+static void ab_file(ow_audio_ctx *audio, ow_audio_file which, uint32_t *begun, uint8_t *on, uint32_t starts, int32_t now,
+                    const ow_music_piece *pieces, int32_t loud)
+{
+    if (now < 0 || *begun != starts) {
+        if (*on) ow_audio_file_stop(audio, which);
+        *begun = starts;
+        *on    = now >= 0 && ow_audio_file_play(audio, which, pieces[now].file, 1) == 0;
+    }
+    ow_audio_file_loud(audio, which, (float)(loud > 0 ? loud : 0) / 127.0f);
+}
+
+static void ab_music(ow_audio_bridge *b, ow_audio_ctx *audio, const ow_sim *sim)
+{
+    const ow_music *m = &sim->music;
+    ab_disc(b, audio, m);
+    ab_file(audio, OW_AUDIO_FILE_MUSIC, &b->file, &b->file_on, m->file_starts, m->file_now, m->piece, m->file_loud);
+    ab_file(audio, OW_AUDIO_FILE_AROUND, &b->around, &b->around_on, m->around_starts, m->around_now, m->around, m->around_loud);
+}
+
+/* A mission begins with nothing. */
+static void ab_music_stops(ow_audio_bridge *b, ow_audio_ctx *audio)
+{
+    (void)ow_audio_cd_command(audio, OW_CD_CMD_STOP, 0);
+    ow_audio_file_stop(audio, OW_AUDIO_FILE_MUSIC);
+    ow_audio_file_stop(audio, OW_AUDIO_FILE_AROUND);
+    b->disc = b->file = b->around = 0u;
+    b->disc_on = b->file_on = b->around_on = 0u;
 }
 
 #endif /* OW_STANDALONE_HAVE_AUDIO */
@@ -337,7 +332,7 @@ static void ab_forget(ow_audio_bridge *b)
     memset(b->web_heard, 0, sizeof b->web_heard);
 }
 
-int ow_audio_bridge_init(ow_audio_bridge **out_bridge, const ow_vfs *vfs)
+int ow_audio_bridge_init(ow_audio_bridge **out_bridge)
 {
     ow_audio_bridge *b;
     if (out_bridge == NULL) return -1;
@@ -346,7 +341,6 @@ int ow_audio_bridge_init(ow_audio_bridge **out_bridge, const ow_vfs *vfs)
     b = (ow_audio_bridge *)calloc(1u, sizeof(ow_audio_bridge));
     if (b == NULL) return -1;
 
-    b->vfs        = vfs;
     b->master_vol = 65534;
     b->speaks     = -1;
     ab_forget(b);
@@ -375,18 +369,61 @@ void ow_audio_bridge_quiet(ow_audio_bridge *bridge, struct ow_audio_ctx *audio)
 #endif
 }
 
+/* What has been asked for in this frame */
+static void ab_events(ow_audio_bridge *bridge, ow_sim *sim, struct ow_audio_ctx *audio, uint32_t dt_ms)
+{
+    ow_sim_audio_event evs[OW_SIM_MAX_AUDIO_EVENTS];
+    const uint32_t n = ow_sim_drain_audio_events(sim, evs, OW_SIM_MAX_AUDIO_EVENTS);
+    uint32_t i;
+    for (i = 0u; i < AB_WEB; i++)
+        if (bridge->web_heard[i].left > 0) bridge->web_heard[i].left -= (int32_t)dt_ms;
+#if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
+    if (audio != NULL) {
+        ab_listen(bridge, audio, bridge->master_vol);
+        ab_sweep(bridge, audio);
+    }
+#else
+    (void)audio;
+#endif
+    for (i = 0u; i < n; i++) {
+        ab_push_web_event(bridge, &evs[i]);
+#if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
+        if (audio == NULL) continue;
+        if (evs[i].voice != 0u) {
+            ab_voice(bridge, audio, sim, &evs[i]);
+        } else if (evs[i].music != 0) { /* 0x4B4B83, 0x4B50F6 */
+            ab_listen(bridge, audio, evs[i].music);
+            ab_request(bridge, audio, &evs[i]);
+            ab_listen(bridge, audio, bridge->master_vol);
+        } else {
+            ab_request(bridge, audio, &evs[i]);
+        }
+#endif
+    }
+}
+
+void ow_audio_bridge_menu(ow_audio_bridge *bridge, ow_sim *sim, struct ow_audio_ctx *audio, uint32_t dt_ms)
+{
+    int first;
+    if (bridge == NULL || sim == NULL) return;
+    first         = bridge->plays != AB_MENU;
+    bridge->plays = AB_MENU;
+    if (first) ow_audio_bridge_quiet(bridge, audio);
+#if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
+    if (audio != NULL && first) ab_music_stops(bridge, audio);
+    if (audio != NULL) ab_music(bridge, audio, sim);
+#endif
+    ab_events(bridge, sim, audio, dt_ms);
+}
+
 int ow_audio_bridge_on_mission_load(ow_audio_bridge *bridge, const ow_sim *sim,
                                     struct ow_audio_ctx *audio)
 {
-    int32_t track;
     if (bridge == NULL || sim == NULL) {
         return -1;
     }
-
-    track = ab_select_music_track(sim);
-    bridge->current_track     = track;
-    bridge->music_cue_pending = 1;
     ow_audio_bridge_quiet(bridge, audio);
+    bridge->web_track = (int32_t)(sim->music.piece[sim->music.on_disc].from & 0xFFu);
 
 #if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
     if (audio != NULL) {
@@ -400,8 +437,7 @@ int ow_audio_bridge_on_mission_load(ow_audio_bridge *bridge, const ow_sim *sim,
             ow_audio_unload_gry_bank(audio, 1u);
         }
         (void)ow_audio_cd_command(audio, OW_CD_CMD_OPEN, 0);
-        (void)ow_audio_cd_command(audio, OW_CD_CMD_SET_LOOP, 1);
-        (void)ow_audio_cd_command(audio, OW_CD_CMD_PLAY_RANGE, track);
+        ab_music_stops(bridge, audio);
     }
 #else
     (void)audio;
@@ -413,39 +449,18 @@ int ow_audio_bridge_on_mission_load(ow_audio_bridge *bridge, const ow_sim *sim,
 int ow_audio_bridge_sync(ow_audio_bridge *bridge, ow_sim *sim,
                          struct ow_audio_ctx *audio, uint32_t dt_ms)
 {
-    ow_sim_audio_event evs[OW_SIM_MAX_AUDIO_EVENTS];
-    uint32_t n, i;
-
     if (bridge == NULL || sim == NULL) {
         return 0;
     }
 
+    bridge->plays = AB_MISSION;
     ow_sim_camera(sim, bridge->listener_pos, bridge->listener_axes);
-    for (i = 0u; i < AB_WEB; i++)
-        if (bridge->web_heard[i].left > 0) bridge->web_heard[i].left -= (int32_t)dt_ms;
-
+    ab_events(bridge, sim, audio, dt_ms);
 #if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
     if (audio != NULL) {
-        ab_listen(bridge, audio);
-        ab_sweep(bridge, audio);
+        ab_speech(bridge, audio);
+        ab_music(bridge, audio, sim);
     }
-#else
-    (void)audio;
-#endif
-
-    n = ow_sim_drain_audio_events(sim, evs, OW_SIM_MAX_AUDIO_EVENTS);
-    for (i = 0u; i < n; i++) {
-        ab_push_web_event(bridge, &evs[i]);
-#if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
-        if (audio == NULL) continue;
-        if (evs[i].voice != 0u)
-            ab_voice(bridge, audio, sim, &evs[i]);
-        else
-            ab_request(bridge, audio, &evs[i]);
-#endif
-    }
-#if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
-    if (audio != NULL) ab_speech(bridge, audio);
 #endif
 
     return 1;
@@ -477,16 +492,16 @@ int ow_audio_bridge_drain_web_events_json(ow_audio_bridge *bridge, ow_sim *sim,
     out_buf[pos++] = '[';
 
     if (bridge != NULL) {
-        if (bridge->music_cue_pending && bridge->current_track >= 2) {
+        if (bridge->web_track >= 2) {
             char tmp[160];
             int w = snprintf(tmp, sizeof(tmp),
                              "{\"kind\":\"music\",\"track\":%d,\"vol\":70,\"pan\":0.00,\"positional\":false}",
-                             (int)bridge->current_track);
+                             (int)bridge->web_track);
             if (w > 0 && pos + (size_t)w + 2u < out_cap) {
                 memcpy(out_buf + pos, tmp, (size_t)w);
                 pos += (size_t)w;
                 first = 0;
-                bridge->music_cue_pending = 0;
+                bridge->web_track = 0;
             }
         }
 

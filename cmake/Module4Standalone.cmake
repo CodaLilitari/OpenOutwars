@@ -104,6 +104,7 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
         src/standalone/ow_anim.c
         src/standalone/ow_picture.c
         src/standalone/ow_script_fx.c
+        src/standalone/ow_music.c
         src/standalone/ow_sounds.c
         src/standalone/ow_structures.c
         src/standalone/ow_hydran.c
@@ -357,6 +358,13 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
             )
             target_link_libraries(test_sounds PRIVATE ow_standalone_core ow_warnings)
             add_test(NAME phase4_sounds COMMAND test_sounds)
+        endif()
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_music.c")
+            add_executable(test_music
+                tests/phase4/test_music.c
+            )
+            target_link_libraries(test_music PRIVATE ow_standalone_core ow_warnings)
+            add_test(NAME phase4_music COMMAND test_music)
         endif()
 
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_player.c")

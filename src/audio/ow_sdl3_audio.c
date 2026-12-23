@@ -1,4 +1,5 @@
 #include "audio/ow_audio.h"
+#include "audio/ow_wav_stream.h"
 
 #include <SDL3/SDL.h>
 #include <stdio.h>
@@ -35,6 +36,13 @@ typedef struct ow_2d_voice {
     ow_sound_buffer buf; /* Stereo float32 @ mix_rate */
 } ow_2d_voice;
 
+/* What plays round and round beside the sounds */
+typedef struct ow_file_voice {
+    ow_wav_stream *stream;
+    float          level; /* as for a voice */
+    float          loud;
+} ow_file_voice;
+
 struct ow_audio_ctx {
     const ow_vfs    *vfs;
     uint32_t         mix_rate;
@@ -44,6 +52,8 @@ struct ow_audio_ctx {
 
     ow_sound_pack   *pack;
     ow_ogg_music    *music;
+    ow_file_voice    files[OW_AUDIO_FILES];
+    float            loud;
 
     ow_loaded_bank   banks[OW_AUDIO_MAX_BANKS];
     ow_qmix_pool     pool;
@@ -179,7 +189,26 @@ static void mix_frames_locked(ow_audio_ctx *ctx, float *out_stereo_f32, uint32_t
         }
     }
 
-    /* 3. Mix streaming OGG CD music */
+    /* 3. The music and the ambience that come from files */
+    for (i = 0; i < (uint32_t)OW_AUDIO_FILES; ++i) {
+        ow_file_voice *fv = &ctx->files[i];
+        float chunk[512 * 2];
+        uint32_t done = 0u;
+        while (fv->stream != NULL && done < num_frames) {
+            const uint32_t step = num_frames - done > 512u ? 512u : num_frames - done;
+            const uint32_t got = ow_wav_stream_read(fv->stream, chunk, step);
+            for (f = 0; f < got * 2u; ++f) {
+                out_stereo_f32[done * 2u + f] += chunk[f] * fv->level * fv->loud;
+            }
+            done += got;
+            if (got < step) {
+                ow_wav_stream_close(fv->stream);
+                fv->stream = NULL;
+            }
+        }
+    }
+
+    /* 4. Mix streaming OGG CD music */
     if (ctx->music && ow_ogg_music_get_status(ctx->music) == OW_CD_STATUS_PLAYING) {
         float music_chunk[512 * 2];
         uint32_t done = 0u;
@@ -201,8 +230,9 @@ static void mix_frames_locked(ow_audio_ctx *ctx, float *out_stereo_f32, uint32_t
         }
     }
 
-    /* 4. Clamp master float32 stereo output to [-1.0, +1.0] */
+    /* 5. Clamp master float32 stereo output to [-1.0, +1.0] */
     for (f = 0; f < num_frames * 2u; ++f) {
+        out_stereo_f32[f] *= ctx->loud;
         if (out_stereo_f32[f] >  1.0f) out_stereo_f32[f] =  1.0f;
         if (out_stereo_f32[f] < -1.0f) out_stereo_f32[f] = -1.0f;
     }
@@ -260,6 +290,7 @@ int ow_audio_create(ow_audio_ctx **out_ctx, const ow_audio_config *cfg)
         return -1;
     }
     ctx->vfs              = c->vfs;
+    ctx->loud             = 1.0f;
     ctx->mix_rate         = (c->mix_rate > 0u) ? c->mix_rate : OW_AUDIO_MIX_RATE;
     ctx->active_voice_idx = -1;
     ow_qmix_pool_init(&ctx->pool);
@@ -348,12 +379,36 @@ void ow_audio_destroy(ow_audio_ctx *ctx)
     for (i = 0; i < OW_QMIX_MAX_2D_SLOTS; ++i) {
         ow_sound_buffer_free(&ctx->voices_2d[i].buf);
     }
+    for (i = 0; i < (uint32_t)OW_AUDIO_FILES; ++i) {
+        ow_wav_stream_close(ctx->files[i].stream);
+        ctx->files[i].stream = NULL;
+    }
     SDL_UnlockMutex(ctx->lock);
 
     ow_ogg_music_destroy(ctx->music);
     ow_sound_pack_destroy(ctx->pack);
     SDL_DestroyMutex(ctx->lock);
     free(ctx);
+}
+
+void ow_audio_set_vfs(ow_audio_ctx *ctx, const ow_vfs *vfs)
+{
+    uint32_t i;
+    if (!ctx) {
+        return;
+    }
+    for (i = 0; i < OW_AUDIO_MAX_BANKS; ++i) {
+        ow_audio_unload_gry_bank(ctx, i);
+    }
+    for (i = 0; i < (uint32_t)OW_AUDIO_FILES; ++i) {
+        ow_audio_file_stop(ctx, (ow_audio_file)i);
+    }
+    ow_audio_flush_channels(ctx, -1);
+    ow_audio_voice_stop(ctx);
+    SDL_LockMutex(ctx->lock);
+    ow_ogg_music_set_vfs(ctx->music, vfs);
+    ctx->vfs = vfs;
+    SDL_UnlockMutex(ctx->lock);
 }
 
 void ow_audio_set_device_paused(ow_audio_ctx *ctx, int paused)
@@ -371,6 +426,16 @@ void ow_audio_set_device_paused(ow_audio_ctx *ctx, int paused)
 int ow_audio_device_is_open(const ow_audio_ctx *ctx)
 {
     return (ctx && ctx->device_stream != NULL) ? 1 : 0;
+}
+
+void ow_audio_set_loud(ow_audio_ctx *ctx, float loud)
+{
+    if (!ctx) {
+        return;
+    }
+    SDL_LockMutex(ctx->lock);
+    ctx->loud = loud < 0.0f ? 0.0f : loud > 1.0f ? 1.0f : loud;
+    SDL_UnlockMutex(ctx->lock);
 }
 
 static int install_loaded_bank(ow_audio_ctx *ctx, uint32_t bank_slot, ow_gry_bank *parsed)
@@ -861,6 +926,90 @@ int32_t ow_audio_cd_command(ow_audio_ctx *ctx, uint32_t cmd, int32_t track_or_ar
     rc = ow_ogg_music_command(ctx->music, cmd, track_or_arg);
     SDL_UnlockMutex(ctx->lock);
     return rc;
+}
+
+int ow_audio_disc_play(ow_audio_ctx *ctx, int32_t track, uint32_t from, uint32_t frames)
+{
+    int rc;
+    if (!ctx || !ctx->music) {
+        return -1;
+    }
+    SDL_LockMutex(ctx->lock);
+    rc = ow_ogg_music_play_from(ctx->music, track, from, frames);
+    SDL_UnlockMutex(ctx->lock);
+    return rc;
+}
+
+void ow_audio_disc_loud(ow_audio_ctx *ctx, float loud)
+{
+    if (!ctx || !ctx->music) {
+        return;
+    }
+    SDL_LockMutex(ctx->lock);
+    ow_ogg_music_set_volume(ctx->music, loud);
+    SDL_UnlockMutex(ctx->lock);
+}
+
+static void swap_file_stream(ow_audio_ctx *ctx, ow_audio_file which, ow_wav_stream *stream)
+{
+    ow_file_voice *fv = &ctx->files[which];
+    ow_wav_stream *before;
+    SDL_LockMutex(ctx->lock);
+    before     = fv->stream;
+    fv->stream = stream;
+    fv->level  = ow_wav_stream_sides(stream) == 1 ? 0.7f : 1.0f;
+    SDL_UnlockMutex(ctx->lock);
+    ow_wav_stream_close(before);
+}
+
+int ow_audio_file_play(ow_audio_ctx *ctx, ow_audio_file which, const char *rel_path, int loops)
+{
+    ow_wav_stream *stream = NULL;
+    uint8_t *read = NULL, *bytes = NULL;
+    size_t size = 0u;
+    if (!ctx || (uint32_t)which >= (uint32_t)OW_AUDIO_FILES) {
+        return -1;
+    }
+    if (rel_path && ctx->vfs && ow_vfs_read_all(ctx->vfs, rel_path, &read, &size) == OW_VFS_OK) {
+        bytes = (uint8_t *)malloc(size > 0u ? size : 1u);
+        if (bytes && size > 0u) {
+            memcpy(bytes, read, size);
+        }
+        ow_vfs_free(read);
+    }
+    if (bytes) {
+        (void)ow_wav_stream_open(&stream, bytes, size, ctx->mix_rate, loops);
+    }
+    swap_file_stream(ctx, which, stream);
+    return stream ? 0 : -1;
+}
+
+void ow_audio_file_stop(ow_audio_ctx *ctx, ow_audio_file which)
+{
+    if (ctx && (uint32_t)which < (uint32_t)OW_AUDIO_FILES) {
+        swap_file_stream(ctx, which, NULL);
+    }
+}
+
+void ow_audio_file_loud(ow_audio_ctx *ctx, ow_audio_file which, float loud)
+{
+    if (ctx && (uint32_t)which < (uint32_t)OW_AUDIO_FILES) {
+        SDL_LockMutex(ctx->lock);
+        ctx->files[which].loud = loud < 0.0f ? 0.0f : loud > 1.0f ? 1.0f : loud;
+        SDL_UnlockMutex(ctx->lock);
+    }
+}
+
+int ow_audio_file_is_playing(const ow_audio_ctx *ctx, ow_audio_file which)
+{
+    int plays;
+    if (!ctx || (uint32_t)which >= (uint32_t)OW_AUDIO_FILES) {
+        return 0;
+    }
+    SDL_LockMutex(ctx->lock);
+    plays = ctx->files[which].stream != NULL;
+    SDL_UnlockMutex(ctx->lock);
+    return plays;
 }
 
 ow_ogg_music *ow_audio_music(ow_audio_ctx *ctx)

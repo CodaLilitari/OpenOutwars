@@ -72,6 +72,7 @@ if(OW_ENABLE_AUDIO)
         src/audio/ow_gry_bank.c
         src/audio/ow_sound_pack.c
         src/audio/ow_ogg_music.c
+        src/audio/ow_wav_stream.c
         src/audio/ow_sdl3_audio.c
     )
     target_include_directories(ow_audio PUBLIC
@@ -117,6 +118,15 @@ if(OW_ENABLE_AUDIO)
         endif()
         add_test(NAME phase3_audio_packs_ogg COMMAND test_audio_packs_ogg)
 
+        add_executable(test_audio_wav_stream
+            tests/phase3/test_audio_wav_stream.c
+        )
+        target_link_libraries(test_audio_wav_stream PRIVATE ow_audio ow_warnings)
+        if(UNIX)
+            target_link_libraries(test_audio_wav_stream PRIVATE m)
+        endif()
+        add_test(NAME phase3_audio_wav_stream COMMAND test_audio_wav_stream)
+
         set(_ow_3c_audio_env
             "OW_TEST_TEMP_DIR=${CMAKE_BINARY_DIR}/test_tmp_3c"
         )
@@ -126,7 +136,7 @@ if(OW_ENABLE_AUDIO)
         if(OW_TEST_GAME_DIR)
             list(APPEND _ow_3c_audio_env "OW_TEST_GAME_DIR=${OW_TEST_GAME_DIR}")
         endif()
-        set_tests_properties(phase3_audio_packs_ogg PROPERTIES
+        set_tests_properties(phase3_audio_packs_ogg phase3_audio_wav_stream PROPERTIES
             ENVIRONMENT "${_ow_3c_audio_env}"
         )
     endif()

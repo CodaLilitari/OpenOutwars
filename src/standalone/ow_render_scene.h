@@ -125,10 +125,10 @@ int  ow_render_scene_get_last_stats(const ow_render_scene *scene, ow_dpc_eval_st
  * 3D Audio & CD/OGG Music Bridge (src/standalone/ow_audio_bridge.c)
  * --------------------------------------------------------------------------- */
 
-int  ow_audio_bridge_init(ow_audio_bridge **out_bridge, const ow_vfs *vfs);
+int  ow_audio_bridge_init(ow_audio_bridge **out_bridge);
 void ow_audio_bridge_shutdown(ow_audio_bridge *bridge);
 
-/* Load the .GRY bank of the mission's level and start its CD/OGG track. */
+/* The sounds of the mission's level. Its music begins with the first frame (ow_music.h). */
 int  ow_audio_bridge_on_mission_load(ow_audio_bridge *bridge, const ow_sim *sim,
                                      struct ow_audio_ctx *audio);
 
@@ -142,6 +142,10 @@ int  ow_audio_bridge_sync(ow_audio_bridge *bridge, ow_sim *sim,
 
 /* Everything that is heard ends, but for the music. */
 void ow_audio_bridge_quiet(ow_audio_bridge *bridge, struct ow_audio_ctx *audio);
+
+/* The same for a menu, which has its music (ow_music_menu) and its clicks. What is left
+ * of a mission ends. */
+void ow_audio_bridge_menu(ow_audio_bridge *bridge, ow_sim *sim, struct ow_audio_ctx *audio, uint32_t dt_ms);
 
 /* What has begun since the last time as a compact JSON array, for the browser's
  * own tones: sfx_id is the game's number of the sound, kind a word for it.

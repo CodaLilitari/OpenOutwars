@@ -37,9 +37,16 @@ void ow_audio_config_defaults(ow_audio_config *cfg);
 int  ow_audio_create(ow_audio_ctx **out_ctx, const ow_audio_config *cfg);
 void ow_audio_destroy(ow_audio_ctx *ctx);
 
+/* The folder that files come from from now on, or NULL. It has to stay for as long. What
+ * plays from the one before ends, and its banks are gone. */
+void ow_audio_set_vfs(ow_audio_ctx *ctx, const ow_vfs *vfs);
+
 /* Control live SDL3 playback device pause state (no-op if offline mixer). */
 void ow_audio_set_device_paused(ow_audio_ctx *ctx, int paused);
 int  ow_audio_device_is_open(const ow_audio_ctx *ctx);
+
+/* How loud all of it is, 0 to 1 */
+void ow_audio_set_loud(ow_audio_ctx *ctx, float loud);
 
 /* .gry SFX bank management (slot 0 = common oc.gry, slot 1 = mission bank). */
 int  ow_audio_load_gry_bank(ow_audio_ctx *ctx, uint32_t bank_slot, const char *rel_or_os_path);
@@ -74,6 +81,18 @@ const ow_sound_buffer *ow_audio_get_voice_buffer(const ow_audio_ctx *ctx, int32_
 
 /* OGG CD music (ow_cd_audio_command 0x4F86C4). */
 int32_t ow_audio_cd_command(ow_audio_ctx *ctx, uint32_t cmd, int32_t track_or_arg);
+/* The same from a place in a track on, in frames, 75 a second, for so many of them
+ * or, with 0, to its end; and how loud it is, 0 to 1. */
+int     ow_audio_disc_play(ow_audio_ctx *ctx, int32_t track, uint32_t from, uint32_t frames);
+void    ow_audio_disc_loud(ow_audio_ctx *ctx, float loud);
+
+/* Two files play beside the sounds, each for itself: one of the music, and what is
+ * to be heard all around. One with a single side is heard straight ahead. */
+typedef enum ow_audio_file { OW_AUDIO_FILE_MUSIC, OW_AUDIO_FILE_AROUND, OW_AUDIO_FILES } ow_audio_file;
+int     ow_audio_file_play(ow_audio_ctx *ctx, ow_audio_file which, const char *rel_path, int loops);
+void    ow_audio_file_stop(ow_audio_ctx *ctx, ow_audio_file which);
+void    ow_audio_file_loud(ow_audio_ctx *ctx, ow_audio_file which, float loud);
+int     ow_audio_file_is_playing(const ow_audio_ctx *ctx, ow_audio_file which);
 ow_ogg_music *ow_audio_music(ow_audio_ctx *ctx);
 
 /* Sound pack stats (dump / replace / fallback counters). */
