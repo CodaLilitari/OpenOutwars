@@ -274,6 +274,20 @@ static int mr_pstr(mis_reader *r, char *out, size_t cap)
     return 0;
 }
 
+const char *ow_mis_suit_file(const ow_mis_mission *mis, int suit, int female)
+{
+    static const char *const FILES[3][5][2] = {
+        {{"inf_ma.dpc", "inf_fa.dpc"}, {"scout_mj.dpc", "scout_fj.dpc"}, {"combat_mj.dpc", "combat_fj.dpc"},
+         {"assault_mj.dpc", "assault_fj.dpc"}, {"dread_mj.dpc", "dread_fj.dpc"}},
+        {{"inf_ma.dpc", "inf_fa.dpc"}, {"scout_md.dpc", "scout_fd.dpc"}, {"combat_md.dpc", "combat_fd.dpc"},
+         {"assault_md.dpc", "assault_fd.dpc"}, {"dread_md.dpc", "dread_fd.dpc"}},
+        {{"inf_ma.dpc", "inf_fa.dpc"}, {"scout_ma.dpc", "scout_fa.dpc"}, {"combat_ma.dpc", "combat_fa.dpc"},
+         {"assault_ma.dpc", "assault_fa.dpc"}, {"dread_ma.dpc", "dread_fa.dpc"}}
+    };
+    const uint32_t climate = mis != NULL ? (uint32_t)mis->climate : 2u;
+    return FILES[climate < 2u ? climate : 2u][suit < 0 ? 0 : suit > 4 ? 4 : suit][female != 0];
+}
+
 int ow_mis_parse(const uint8_t *data, size_t size, ow_mis_mission *out)
 {
     mis_reader r;
@@ -983,6 +997,57 @@ void ow_dpc_set_node_switch_state(ow_dpc_scene *scene, uint32_t node_off, uint8_
     }
 }
 
+/* The offset of its translation, or 0 */
+static uint32_t dpc_node_shift(const ow_dpc_scene *scene, uint32_t node_off)
+{
+    uint32_t at;
+    if (scene == NULL || scene->raw_data == NULL || (size_t)node_off + 0x34u > scene->raw_size) return 0u;
+    at = scene->raw_data[node_off] == 4u ? 4u : scene->raw_data[node_off] == 5u ? 0x28u : 0u;
+    return at != 0u ? node_off + at : 0u;
+}
+
+static void dpc_put32(uint8_t *p, int32_t v)
+{
+    const uint32_t u = (uint32_t)v;
+    p[0] = (uint8_t)u;
+    p[1] = (uint8_t)(u >> 8);
+    p[2] = (uint8_t)(u >> 16);
+    p[3] = (uint8_t)(u >> 24);
+}
+
+/* The picture's copy of such a node, after the image has changed */
+static void dpc_node_refresh(ow_dpc_scene *scene, ow_dpc_sg_node *n)
+{
+    const uint32_t at = dpc_node_shift(scene, n->node_offset);
+    uint32_t k;
+    if (at == 0u) return;
+    for (k = 0u; k < 3u; k++) n->vec3[k] = rd_le32s(scene->raw_data + at + k * 4u);
+    if (scene->raw_data[n->node_offset] == 5u)
+        for (k = 0u; k < 9u; k++)
+            n->mat_fixed[k] = rd_le32s(scene->raw_data + n->node_offset + 4u + k * 4u);
+}
+
+void ow_dpc_move_node(ow_dpc_scene *scene, uint32_t node_off, const int32_t mat[9], const int32_t pos[3])
+{
+    const uint32_t at = dpc_node_shift(scene, node_off);
+    uint32_t i, k;
+    if (at == 0u) return;
+    for (k = 0u; k < 3u; k++) dpc_put32(scene->raw_data + at + k * 4u, pos[k]);
+    if (mat != NULL && scene->raw_data[node_off] == 5u)
+        for (k = 0u; k < 9u; k++) dpc_put32(scene->raw_data + node_off + 4u + k * 4u, mat[k]);
+    for (i = 0u; i < scene->sg_node_count; i++)
+        if (scene->sg_nodes[i].node_offset == node_off) dpc_node_refresh(scene, &scene->sg_nodes[i]);
+}
+
+int ow_dpc_node_place(const ow_dpc_scene *scene, uint32_t node_off, int32_t pos[3])
+{
+    const uint32_t at = dpc_node_shift(scene, node_off);
+    uint32_t k;
+    if (at == 0u) return 0;
+    for (k = 0u; k < 3u; k++) pos[k] = rd_le32s(scene->raw_data + at + k * 4u);
+    return 1;
+}
+
 void ow_dpc_restore_raw(ow_dpc_scene *scene)
 {
     uint32_t i;
@@ -991,6 +1056,7 @@ void ow_dpc_restore_raw(ow_dpc_scene *scene)
     }
     if (scene->raw_data != NULL && scene->raw_pristine != NULL) {
         memcpy(scene->raw_data, scene->raw_pristine, scene->raw_size);
+        for (i = 0u; i < scene->sg_node_count; i++) dpc_node_refresh(scene, &scene->sg_nodes[i]);
     }
     for (i = 0u; i < scene->switch_count; i++) {
         ow_dpc_set_switch_state(scene, i, scene->switches[i].initial_state);
@@ -1010,6 +1076,38 @@ static int dpc_at(uint32_t ptr, uint32_t base, size_t size, uint32_t *out_off)
     }
     *out_off = off;
     return 0;
+}
+
+void ow_dpc_node_command(ow_dpc_scene *scene, uint32_t node_off, uint32_t command)
+{
+    int hops;
+    if (scene == NULL || scene->raw_data == NULL) return;
+    for (hops = 0; hops < 16; hops++) {
+        const uint8_t *n = scene->raw_data + node_off;
+        uint8_t now;
+        uint32_t next;
+        if ((size_t)node_off + 0x10u > scene->raw_size || n[0] != 9u) return;
+        now = n[7];
+        if (command == 0u)
+            now = 0u;
+        else if (command == 1u)
+            now = (uint8_t)(now + 1u) < n[6] ? (uint8_t)(now + 1u) : 0u;
+        else if (command == 2u)
+            now = (uint8_t)(n[6] - 1u);
+        ow_dpc_set_node_switch_state(scene, node_off, now);
+        if (n[9] != now || dpc_at(rd_le32(n + 0xCu), scene->raw_base, scene->raw_size, &next) != 0) return;
+        command = n[8];
+        node_off = next;
+    }
+}
+
+void ow_dpc_zone_command(ow_dpc_scene *scene, uint32_t zone_off)
+{
+    uint32_t to;
+    if (scene == NULL || scene->raw_data == NULL || (size_t)zone_off + 0x10u > scene->raw_size) return;
+    if (scene->raw_data[zone_off] == 13u &&
+        dpc_at(rd_le32(scene->raw_data + zone_off + 8u), scene->raw_base, scene->raw_size, &to) == 0)
+        ow_dpc_node_command(scene, to, scene->raw_data[zone_off + 6u]);
 }
 
 static void mat3_mul(float a[3][3], float b[3][3], float out[3][3])
@@ -2169,37 +2267,25 @@ static void dpc_extract_metadata(const uint8_t *data, size_t size, uint32_t base
             for (i = 0u; i < scene->volume_count; i++) {
                 if (scene->volumes[i].node_offset == o) { dup = 1; break; }
             }
-            if (!dup && (size_t)o + 0x0Cu <= size && scene->volume_count < OW_DPC_MAX_VOLUMES) {
-                uint32_t voff = 0u;
-                if (dpc_at(rd_le32(data + o + 8u), base, size, &voff) == 0 &&
-                    (size_t)voff + 0x34u <= size) {
-                    ow_dpc_volume *vol = &scene->volumes[scene->volume_count++];
-                    uint8_t pc = data[voff];
-                    int pi_idx;
-                    if (pc > 6u) pc = 6u;
-                    vol->node_offset = o;
-                    vol->special_id  = rd_le16(data + o + 2u);
-                    vol->instance    = rd_le16(data + o + 4u);
-                    vol->plane_count = pc;
-                    vol->origin[0]   = (int32_t)cur.move[0];
-                    vol->origin[1]   = (int32_t)cur.move[1];
-                    vol->origin[2]   = (int32_t)cur.move[2];
-                    for (pi_idx = 0; pi_idx < 3 && pi_idx < (int)pc; pi_idx++) {
-                        vol->planes[pi_idx][0] = rd_le32s(data + voff + 0x04u + (uint32_t)pi_idx * 12u + 0u);
-                        vol->planes[pi_idx][1] = rd_le32s(data + voff + 0x04u + (uint32_t)pi_idx * 12u + 4u);
-                        vol->planes[pi_idx][2] = rd_le32s(data + voff + 0x04u + (uint32_t)pi_idx * 12u + 8u);
-                        vol->planes[pi_idx][3] = rd_le32s(data + voff + 0x28u + (uint32_t)pi_idx * 4u);
-                    }
-                    if (pc > 3u && (size_t)voff + 0x64u <= size) {
-                        for (pi_idx = 3; pi_idx < (int)pc; pi_idx++) {
-                            uint32_t k = (uint32_t)(pi_idx - 3);
-                            vol->planes[pi_idx][0] = rd_le32s(data + voff + 0x34u + k * 12u + 0u);
-                            vol->planes[pi_idx][1] = rd_le32s(data + voff + 0x34u + k * 12u + 4u);
-                            vol->planes[pi_idx][2] = rd_le32s(data + voff + 0x34u + k * 12u + 8u);
-                            vol->planes[pi_idx][3] = rd_le32s(data + voff + 0x58u + k * 4u);
-                        }
-                    }
+            if (!dup && (size_t)o + 0x80u <= size && scene->volume_count < OW_DPC_MAX_VOLUMES) {
+                ow_dpc_volume *vol = &scene->volumes[scene->volume_count++];
+                uint32_t k;
+                vol->node_offset = o;
+                vol->special_id  = rd_le16(data + o + 2u);
+                vol->instance    = data[o + 5u];
+                vol->plane_count = data[o + 4u] < 6u ? data[o + 4u] : 6u;
+                for (i = 0u; i < 3u; i++) {
+                    vol->origin[i] = (int32_t)cur.move[i];
+                    vol->place[i]  = rd_le32s(data + o + 0x70u + i * 4u);
                 }
+                /* three planes a block: their normals, then what is added to each */
+                for (k = 0u; k < vol->plane_count; k++) {
+                    const uint32_t block = o + (k < 3u ? 0x10u : 0x40u);
+                    for (i = 0u; i < 3u; i++)
+                        vol->planes[k][i] = rd_le32s(data + block + (k % 3u) * 12u + i * 4u);
+                    vol->planes[k][3] = rd_le32s(data + block + 0x24u + (k % 3u) * 4u);
+                }
+                if (rd_le32(data + o + 8u) != 0u && data[o + 6u] < 3u) scene->zones_tell = 1u;
             }
         } else if (n->opcode == 15u) {
             uint32_t o = n->node_offset;
@@ -2307,6 +2393,41 @@ int32_t ow_dpc_actor_radius(const uint8_t *data, size_t size, int16_t type)
     return radius < 0 ? -radius : radius;
 }
 
+/* voxel_grid_set (0x4DFA10). Older files (0x4209E6) have none. */
+static void dpc_find_grid(const uint8_t *data, size_t size, uint32_t base, ow_dpc_scene *out)
+{
+    uint32_t at = 0u;
+    int k;
+    if (size < 0x20u || (int32_t)out->timestamp <= 0x33847421 || rd_le32(data + 0x1Cu) == 0u ||
+        dpc_at(rd_le32(data + 0x1Cu), base, size, &at) != 0 || size - at < 0x1Cu)
+        return;
+    for (k = 0; k < 3; k++) {
+        out->grid.min[k]  = rd_le32s(data + at + 4u * (uint32_t)k);
+        out->grid.size[k] = rd_le32s(data + at + 0xCu + 4u * (uint32_t)k);
+    }
+    out->grid.cell = rd_le32s(data + at + 0x18u);
+    if (out->grid.cell <= 0) out->grid.cell = 0;
+    out->grid.bits = at + 0x1Cu;
+}
+
+int ow_dpc_cell_empty(const ow_dpc_scene *scene, const int32_t pos[3])
+{
+    const ow_dpc_grid *g = &scene->grid;
+    int64_t cell = 0, step = 1;
+    uint64_t word;
+    int k;
+    if (g->cell <= 0 || scene->raw_data == NULL) return 0;
+    for (k = 0; k < 3; k++) {
+        const int64_t in = (int64_t)(pos[k] >> (scene->root_shift & 31u)) - g->min[k];
+        if (in < 0 || in > g->size[k]) return 0;
+        cell += step * (in / g->cell);
+        step *= g->size[k] / g->cell;
+    }
+    word = g->bits + (uint64_t)(cell / 32) * 4u;
+    if (word + 4u > scene->raw_size) return 0;
+    return ((rd_le32(scene->raw_data + word) >> (cell % 32)) & 1u) == 0u;
+}
+
 int ow_dpc_parse(const uint8_t *data, size_t size,
                  const ow_tpc_bank *tpc, ow_dpc_scene *out)
 {
@@ -2356,6 +2477,7 @@ int ow_dpc_parse(const uint8_t *data, size_t size,
     out->raw_size = size;
     out->raw_base = base;
     dpc_find_collision_roots(data, size, base, roots_off, root_cnt, out);
+    dpc_find_grid(data, size, base, out);
 
     if (root_cnt > 0u) {
         out->sg_roots = (int32_t *)malloc((size_t)root_cnt * sizeof(int32_t));

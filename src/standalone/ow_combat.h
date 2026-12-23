@@ -33,7 +33,7 @@ extern "C" {
 #define OW_COMBAT_WEAPON_COUNT       40u
 #define OW_COMBAT_PLAYER_WEAPONS     20u
 #define OW_COMBAT_SUIT_COUNT         5u
-#define OW_COMBAT_MAX_NAPALM         32u
+#define OW_COMBAT_MAX_NAPALM         16u    /* 0x64A60C */
 
 #define OW_COMBAT_TICKS_PER_SEC      60u
 #define OW_COMBAT_ANGLE_STEPS        4096
@@ -63,7 +63,7 @@ extern "C" {
 #define OW_COMBAT_POWERUP_WARN_TICKS 0x12C  /* 300 ticks (5s) */
 #define OW_COMBAT_ANTI_JUMP_TICKS    0x3C   /* 60 ticks */
 #define OW_COMBAT_NAPALM_RADIUS      0x1E0  /* 480 world units */
-#define OW_COMBAT_NAPALM_TTL_TICKS   1200
+#define OW_COMBAT_NAPALM_TIME        1200.0f /* 60ths of a second */
 #define OW_COMBAT_CTF_PICKUP_RADIUS  0xAFA  /* 2810 world units */
 #define OW_COMBAT_MP_RESPAWN_TICKS   10
 #define OW_COMBAT_MP_RESPAWN_WAIT_MS 2000   /* 0x7D0 */
@@ -172,13 +172,13 @@ typedef struct ow_suit_spec {
     int32_t     has_jets;        /* 0 for Infantry, 1 for Scout..Dreadnaut */
 } ow_suit_spec;
 
+/* A fire that a napalm grenade has lit */
 typedef struct ow_napalm_pool {
     int32_t active;
-    int32_t owner_slot;
+    int32_t owner_slot; /* the player who threw it, or -1 */
     int32_t pos[3];
     int32_t radius;
-    int32_t ttl_ticks;
-    int32_t tick_accum;
+    float   time;       /* left to burn, in 60ths of a second */
 } ow_napalm_pool;
 
 typedef struct ow_combat_state {
@@ -214,13 +214,13 @@ int  ow_combat_init(ow_sim *sim);
 void ow_combat_shutdown(ow_sim *sim);
 void ow_combat_reset(ow_sim *sim);
 
-/* Step Stage 2 combat, suit movement, jetpack/glider, projectiles, mines, napalm,
+/* Step Stage 2 combat, suit movement, jetpack/glider, projectiles, fires,
  * pickups, and MP rules.
  * Returns 1 if Stage 2 combat stepped the simulation, 0 if running in stub/legacy mode. */
 int  ow_combat_step(ow_sim *sim, uint32_t dt_ms);
 int  ow_combat_step_exact(ow_sim *sim, uint32_t dt_ms);
 /* Exact 0x433F70 split phases:
- *   Phase A (pre-player): pickups, projectiles (0x4A9888), mines, napalm
+ *   Phase A (pre-player): pickups (0x46E01C), shots and fires (0x4A9888)
  *   Phase B+C (player):   glider toggle (0x30), player body (0x428980), weapons, MP rules */
 int  ow_combat_step_world_pre(ow_sim *sim, uint32_t dt_ms);
 int  ow_combat_step_players(ow_sim *sim, uint32_t dt_ms);
@@ -265,11 +265,19 @@ int  ow_combat_launch(ow_sim *sim, const ow_combat_shot *shot);
 /* Evaluate pickup collision & powerup application for player_slot. Returns item_id or 0. */
 int  ow_combat_pickup_check(ow_sim *sim, int player_slot);
 
+/* Give a player an item (player_give_item, 0x473B9C). Returns 1 when he can use it. */
+int  ow_combat_give_item(ow_sim *sim, int player_slot, int32_t item);
+
 /* Advance multiplayer mode rules (FFA, Assassin, Smear, Team War, CTF, Rugby) & respawns. */
 void ow_combat_mp_rules_step(ow_sim *sim, uint32_t dt_ms);
 
 /* Force respawn of a dead player slot at a valid spawn point. */
 void ow_combat_respawn_player(ow_sim *sim, int player_slot);
+
+/* Whether somebody at pos stands in a fire (burn_zone_check, 0x433A14), and
+ * who threw it. Every update costs him a point: a player at the end of his own
+ * (0x4706C6), the members of the squads at the end of theirs (0x453E16). */
+int ow_combat_in_fire(const ow_sim *sim, const int32_t pos[3], int *owner_slot);
 
 /* Read-only access to the napalm pools and MP goal locations (for renderer/tests). */
 const ow_combat_state *ow_combat_get_state(const ow_sim *sim);

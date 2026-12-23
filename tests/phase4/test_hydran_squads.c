@@ -409,9 +409,9 @@ static void called(int32_t what, uint32_t h)
     }
 }
 
-static int world_ray(void *user, const int32_t a[3], const int32_t b[3])
+static int world_ray(void *user, const int32_t a[3], const int32_t b[3], int *id)
 {
-    static const int ids[4] = {-1, -1, 4321, 77};
+    static const int ids[4] = {0, 0, 4321, 77};
     int32_t v[7];
     uint32_t h;
     (void)user;
@@ -420,7 +420,8 @@ static int world_ray(void *user, const int32_t a[3], const int32_t b[3])
     v[6] = g_w.s.salt;
     h = mix(v, 7);
     called(1, h);
-    return (int32_t)(h % 8u) < g_w.s.cover ? ids[h >> 4 & 3u] : 0;
+    *id = ids[h >> 4 & 3u];
+    return (int32_t)(h % 8u) < g_w.s.cover;
 }
 
 static void world_probe(void *user, const int32_t a[3], const int32_t b[3], int32_t margin, ow_hy_ray *out)
@@ -531,7 +532,6 @@ static int32_t whom(int32_t kind, int32_t actor)
 {
     switch (kind) {
     case 1: return actor_player();
-    case 2: return actor_mate();
     case 3: return actor;
     case 4: return -10 - actor;
     case 5: return -2;
@@ -732,7 +732,6 @@ static void begin_scene(void)
     memset(g_w.others, 0, sizeof g_w.others);
     w->player_pos = g_w.others[MATES + FOES].pos;
     w->player_ang = g_w.others[MATES + FOES].ang;
-    w->mate_ang = g_w.others[0].ang;
     w->listener_pos = g_w.player;
     w->player_actor = actor_player();
     w->player_gliding = s->glides;

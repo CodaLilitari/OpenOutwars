@@ -192,12 +192,13 @@ static void probe_fn(void *user, const int32_t pos[3], int32_t up, int32_t down,
     out->n[2] = (int16_t)-0x1000;
 }
 
-static int blocked_route(void *user, const int32_t from[3], const int32_t to[3])
+static int blocked_route(void *user, const int32_t from[3], const int32_t to[3], int *id)
 {
     int *calls = (int *)user;
     (void)from;
     (void)to;
     (*calls)++;
+    *id = 0;
     return 1;
 }
 
@@ -206,9 +207,10 @@ typedef struct marine_sight {
     int blocked;
 } marine_sight;
 
-static int sight_ray(void *user, const int32_t from[3], const int32_t to[3])
+static int sight_ray(void *user, const int32_t from[3], const int32_t to[3], int *id)
 {
     marine_sight *sight = (marine_sight *)user;
+    *id = 0;
     if (to[0] > -3000) return 0; /* formation route */
     memcpy(sight->eye, from, sizeof sight->eye);
     return sight->blocked;
@@ -228,8 +230,11 @@ static int shot_is(const ow_hy_shot *shot, int weapon, int x, int y, int z, int 
 static int escort(ow_hy_world *w, const int16_t player_ang[3], probe_ctx *pc, uint32_t *seed,
                   int32_t pos[3], int16_t ang[3])
 {
+    int32_t mat[9];
+    ow_col_angles_to_matrix(player_ang, mat);
     w->order.command = OW_ORD_ESCORT;
     w->player_ang = player_ang;
+    w->player_mat = mat;
     g_ua.squads[0].type = 100;
     g_ua.squads[0].escort = 1;
     return ow_ua_tick(&g_ua, 0, probe_fn, pc, SCALE, w, seed, pos, ang);

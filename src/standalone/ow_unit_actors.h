@@ -112,6 +112,12 @@ typedef struct ow_unit_actors {
     uint32_t     load_draws;
     ow_hy_queens queens[2];              /* 1170's and 1270's */
     int32_t      actors;                        /* the members of all squads; the player comes next */
+    /* A flying berzerker can seize him under that number too, when its squad
+     * is after him as one of the list. Then only what the others see of him
+     * goes with it, and his body stays his own. */
+    uint8_t      player_placed;                 /* his +0x14 */
+    void       (*carry_player)(void *user, const int32_t pos[3], const int16_t ang[3]);
+    void        *carry_user;
     ow_marine_common marines;
     ow_ua_wings  wings[2];                      /* of 1040 and 1060 */
     ow_hy_convoy convoy;
@@ -124,8 +130,7 @@ typedef struct ow_unit_actors {
  * 0x4A1A0C. */
 int ow_ua_member_hits(int32_t type);
 /* Whether a shot that flew from start to end touches a member: an attached
- * one who lives, or a marine who has fallen where he stood. radius is his
- * model's bound, joint a suit's pose or NULL. */
+ * one who lives. radius is his model's bound, joint a suit's pose or NULL. */
 int ow_ua_member_contact(const ow_ua_member *mb, int32_t radius, int32_t extra, const ow_dpc_scene *model,
                          const ow_col_joint *joint, const int32_t start[3], const int32_t end[3]);
 /* The damage slot (vtable +0x08) of member m of squad s: a hit takes damage

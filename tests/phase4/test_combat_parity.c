@@ -484,14 +484,14 @@ static void test_armor_absorption_and_respawns(void)
 
     /* Case E: SP lethal hit sets 500-tick death timer, fails mission when timer expires */
     eff = ow_combat_apply_player_hit(&sim, 0, 50, 40, -1, 0.0f, 0.0f, 0.0f);
-    OW_ASSERT(eff >= 40);
-    OW_ASSERT_EQ_INT(sim.player.hp, 0);
+    OW_ASSERT_EQ_INT(eff, 40);
+    OW_ASSERT_EQ_INT(sim.player.hp, 8 - 40); /* it goes below 0 and stays there (0x471EE2) */
     OW_ASSERT_EQ_INT(sim.player.combat.respawn_ticks, OW_COMBAT_SP_RESPAWN_TICKS);
     {
         int f;
         for (f = 0; f < 260; f++) ow_sim_step(&sim, 33u); /* 520 ticks > 500 */
     }
-    OW_ASSERT_EQ_INT(sim.mission_result, OW_MISSION_FAILED);
+    OW_ASSERT_EQ_INT(sim.mission_result, OW_MISSION_PLAYER_DEAD);
     ow_sim_destroy(&sim);
 
     /* Case F: MP lethal hit sets 10t + 2000ms timer, auto-respawns cleanly after wait */
@@ -499,7 +499,7 @@ static void test_armor_absorption_and_respawns(void)
     ow_sim_init(&sim);
     OW_ASSERT_EQ_INT(ow_sim_load(&sim, "mp_respawn", &mis, NULL, NULL, 8u), 0);
     (void)ow_combat_apply_player_hit(&sim, 0, 100, 100, -1, 0.0f, 0.0f, 0.0f);
-    OW_ASSERT_EQ_INT(sim.player.hp, 0);
+    OW_ASSERT_EQ_INT(sim.player.hp, 50 - 100);
     OW_ASSERT_EQ_INT(sim.player.combat.respawn_ticks, OW_COMBAT_MP_RESPAWN_TICKS);
     OW_ASSERT_EQ_INT(sim.player.combat.respawn_wait_ms, OW_COMBAT_MP_RESPAWN_WAIT_MS);
     {
@@ -752,7 +752,7 @@ static void test_player_posture_clock(void)
         OW_ASSERT_EQ_INT(b.idle_time, 0);
         OW_ASSERT_EQ_INT(b.idle_limit, 600);
         {
-            const ow_body_control_context script = {NULL, NULL, 0, 1, NULL};
+            const ow_body_control_context script = {.scripted = 1};
             ow_body_control_tick(&b, pos, NULL, 340, 0, 0, OW_SIM_ACT_FORWARD, 0, 0, 1,
                                  &clk, NULL, NULL, posture_rand15, &seed, &script, &ev);
             OW_ASSERT_EQ_INT(b.idle_time, 2);
@@ -926,6 +926,15 @@ static void test_weapons_ballistics_mines_and_napalm(void)
     ow_sim_set_input(&sim, &in);
     ow_sim_step(&sim, 33u);
     OW_ASSERT_EQ_INT(sim.player.combat.active_weapon_slot, 1);
+    /* The two share one latch (+0x55E): as long as one of them is down, the
+     * other does nothing. */
+    in.actions = OW_SIM_ACT_WEAP_PREV;
+    ow_sim_set_input(&sim, &in);
+    ow_sim_step(&sim, 33u);
+    OW_ASSERT_EQ_INT(sim.player.combat.active_weapon_slot, 1);
+    in.actions = 0u;
+    ow_sim_set_input(&sim, &in);
+    ow_sim_step(&sim, 33u);
     in.actions = OW_SIM_ACT_WEAP_PREV;
     ow_sim_set_input(&sim, &in);
     ow_sim_step(&sim, 33u);
@@ -986,6 +995,7 @@ static void test_weapons_ballistics_mines_and_napalm(void)
         sim.players[0].combat.weapon_ammo[2]     = 25;
         sim.players[0].combat.weapon_max_ammo[2] = 25;
         sim.players[0].combat.weapon_cd_ticks[2] = 0;
+        sim.players[0].combat.active_weapon_slot = 2; /* the rest leave from what he has in his hand */
         OW_ASSERT_EQ_INT(ow_combat_fire_slot(&sim, 0, 2), 1);
         for (f = 1; f <= 8; f++) {
             OW_ASSERT_EQ_INT(sim.players[0].combat.weapon_ammo[2], f < 5 ? 25 - f : 20);
@@ -1102,6 +1112,8 @@ static void test_pickups(void)
     sim.players[0].pos[0] = 2000;
     OW_ASSERT_EQ_INT(ow_combat_pickup_check(&sim, 0), OW_ITEM_CLOAK);
     OW_ASSERT_EQ_INT(sim.player.combat.cloak_ticks, OW_COMBAT_CLOAK_TICKS);
+    OW_ASSERT(sim.player.combat.radar_sig > 0);
+    ow_sim_step(&sim, 33u); /* from his next update on nobody senses him */
     OW_ASSERT_EQ_INT(sim.player.combat.radar_sig, 0);
 
     /* Sensor Shield 2640 -> 10800t */
@@ -1109,11 +1121,33 @@ static void test_pickups(void)
     OW_ASSERT_EQ_INT(ow_combat_pickup_check(&sim, 0), OW_ITEM_SENSOR_SHIELD);
     OW_ASSERT_EQ_INT(sim.player.combat.sensor_shield_ticks, OW_COMBAT_SHIELD_TICKS);
 
-    /* Rifle Ammo 2520 -> refills Auto-Rifle slot 1 */
+    /* Rifle ammunition 2520 (0x4739F8): the one weapon that it fits is filled up. */
     sim.players[0].pos[0] = 4000;
+    sim.players[0].pos[2] = 0;
     sim.players[0].combat.weapon_ammo[1] = 10;
     OW_ASSERT_EQ_INT(ow_combat_pickup_check(&sim, 0), OW_ITEM_RIFLE_AMMO);
-    OW_ASSERT_EQ_INT(sim.player.combat.weapon_ammo[1], 100); /* 10 + 180/2 = 100 */
+    OW_ASSERT_EQ_INT(sim.player.combat.weapon_ammo[1], 180);
+    OW_ASSERT_EQ_INT(ow_combat_pickup_check(&sim, 0), 0); /* it is gone */
+
+    /* Of three that are not full, the first two get half of what they hold. */
+    {
+        int s;
+        for (s = 1; s <= 3; s++) {
+            sim.players[0].combat.weapon_ids[s] = OW_WEAP_AUTO_RIFLE;
+            sim.players[0].combat.weapon_max_ammo[s] = 180;
+            sim.players[0].combat.weapon_ammo[s] = 100 * (s - 1);
+        }
+        OW_ASSERT_EQ_INT(ow_combat_give_item(&sim, 0, OW_ITEM_RIFLE_AMMO), 1);
+        OW_ASSERT_EQ_INT(sim.player.combat.weapon_ammo[1], 90);
+        OW_ASSERT_EQ_INT(sim.player.combat.weapon_ammo[2], 180); /* 190 is too much */
+        sim.players[0].combat.weapon_ammo[3] = 170;
+        sim.players[0].combat.weapon_ammo[2] = 60;
+        OW_ASSERT_EQ_INT(ow_combat_give_item(&sim, 0, OW_ITEM_RIFLE_AMMO), 1);
+        OW_ASSERT_EQ_INT(sim.player.combat.weapon_ammo[1], 180);
+        OW_ASSERT_EQ_INT(sim.player.combat.weapon_ammo[2], 150);
+        OW_ASSERT_EQ_INT(sim.player.combat.weapon_ammo[3], 170);
+        OW_ASSERT_EQ_INT(ow_combat_give_item(&sim, 0, OW_ITEM_GRENADES), 0); /* he has no use for these */
+    }
 
     ow_sim_destroy(&sim);
 }
@@ -1574,53 +1608,6 @@ static void test_adversarial_and_audit_regressions(void)
         ow_sim_step(&sim, 33u);
         OW_ASSERT_EQ_INT(sim.players[0].hp, 40);
         OW_ASSERT_EQ_INT(sim.players[0].combat.suit_class, OW_SUIT_COMBAT);
-        ow_sim_destroy(&sim);
-    }
-
-    /* 8. OW_SIM_ACT_USE_SWITCH must not toggle distant doors outside player's volume */
-    {
-        build_test_mission(&mis, 0, 0, OW_SUIT_SCOUT);
-        build_flat_dpc(&dpc, 0, 0);
-        dpc.switch_count = 1u;
-        dpc.switches[0].special_id  = OW_SW_DOOR_C;
-        dpc.switches[0].instance    = 1u;
-        dpc.switches[0].child_count = 2u;
-        dpc.switches[0].state       = 0u;
-        dpc.volume_count = 1u;
-        dpc.volumes[0].special_id  = OW_SW_DOOR_C;
-        dpc.volumes[0].instance    = 1u;
-        dpc.volumes[0].origin[0]   = 50000;
-        dpc.volumes[0].origin[1]   = 50000;
-        dpc.volumes[0].origin[2]   = 0;
-        dpc.volumes[0].plane_count = 6u;
-        dpc.volumes[0].planes[0][0] =  4096; dpc.volumes[0].planes[0][3] = 512;
-        dpc.volumes[0].planes[1][0] = -4096; dpc.volumes[0].planes[1][3] = 512;
-        dpc.volumes[0].planes[2][1] =  4096; dpc.volumes[0].planes[2][3] = 512;
-        dpc.volumes[0].planes[3][1] = -4096; dpc.volumes[0].planes[3][3] = 512;
-        dpc.volumes[0].planes[4][2] =  4096; dpc.volumes[0].planes[4][3] = 512;
-        dpc.volumes[0].planes[5][2] = -4096; dpc.volumes[0].planes[5][3] = 512;
-
-        ow_sim_init(&sim);
-        OW_ASSERT_EQ_INT(ow_sim_load(&sim, "adv_door", &mis, &dpc, NULL, 84u), 0);
-        /* Far away at (0,0,96): pressing USE_SWITCH must NOT toggle distant door */
-        memset(&in, 0, sizeof(in));
-        in.actions = OW_SIM_ACT_USE_SWITCH;
-        ow_sim_set_input(&sim, &in);
-        ow_sim_step(&sim, 33u);
-        OW_ASSERT_EQ_INT(sim.dpc.switches[0].state, 0);
-
-        /* Release USE_SWITCH, move inside door volume, then press USE_SWITCH -> toggles! */
-        in.actions = 0u;
-        ow_sim_set_input(&sim, &in);
-        ow_sim_step(&sim, 33u);
-        sim.players[0].pos[0] = 50000;
-        sim.players[0].pos[1] = 50000;
-        sim.players[0].pos[2] = 96;
-        ow_sim_sync_slot_to_local_player(&sim);
-        in.actions = OW_SIM_ACT_USE_SWITCH;
-        ow_sim_set_input(&sim, &in);
-        ow_sim_step(&sim, 33u);
-        OW_ASSERT_EQ_INT(sim.dpc.switches[0].state, 1);
         ow_sim_destroy(&sim);
     }
 }

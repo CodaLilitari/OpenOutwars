@@ -266,44 +266,13 @@ static void sim_run_action(ow_sim *sim, uint32_t act_idx, int depth)
     switch (a->kind) {
     case 0u: /* Multi-Media */
         if (p1 == 2) {
-            /* Effect 0..18 */
-            switch (p0) {
-            case 0: sim->active_effects |= OW_EFF_NUKE; break;
-            case 1: ow_struct_destroy_all(sim); break; /* destroy_all_structures 0x427FF8 */
-            case 6: sim->active_effects |= OW_EFF_BOMBS; break;
-            case 7:
-                sim->active_effects |= OW_EFF_LIGHTNING;
-                sim->active_effects &= ~(uint32_t)OW_EFF_FORCE_FIELDS;
-                break;
-            case 8:
-                sim->active_effects |= OW_EFF_FORCE_FIELDS;
-                sim->active_effects &= ~(uint32_t)OW_EFF_LIGHTNING;
-                break;
-            case 10:
-                sim->player.ammo[2] = 0; /* take mines */
-                break;
-            case 11: sim->active_effects |= OW_EFF_COMETS; break;
-            case 12:
-                sim->active_effects |= OW_EFF_JETS_DISABLED;
-                sim->player.jets_enabled = 0;
-                break;
-            default:
-                break;
-            }
+            ow_script_effect(sim, p0);
         } else if (p1 == 1) {
             sim_push_audio(sim, p0);
         } else if (p0 >= 0 && p0 < (int32_t)OW_MIS_TEXT_LINE_COUNT) {
             sim_push_text(sim, sim->mission.text_lines[p0]);
         } else if (p0 >= (int32_t)OW_MIS_TEXT_LINE_COUNT) {
-            uint32_t res_id = (uint32_t)(29990 + p0);
-            const char *resolved = ow_pe_string_table_get(sim->res_strings, res_id);
-            if (resolved != NULL && resolved[0] != '\0') {
-                sim_push_text(sim, resolved);
-            } else {
-                char res_msg[64];
-                snprintf(res_msg, sizeof(res_msg), "[RES#%u]", (unsigned)res_id);
-                sim_push_text(sim, res_msg);
-            }
+            ow_sim_push_text_resource(sim, (uint32_t)(29990 + p0));
         }
         break;
 
@@ -333,16 +302,12 @@ static void sim_run_action(ow_sim *sim, uint32_t act_idx, int depth)
                 if (p2 == 1) u->invulnerable = 1;
                 else if (p2 == 2) u->unarmed = 1;
                 break;
-            case 5: /* Issue supplies */
-                if (u->is_player || p0 == sim->player.unit_index) {
-                    if (p2 == 2600) sim->player.hp = sim->player.max_hp;
-                    else if (p2 == 2610) sim->player.armor = sim->player.max_armor;
-                    else if (p2 == 2500) sim->player.ammo[1] += 10;
-                    else if (p2 == 2510) sim->player.ammo[2] += 10;
-                    else if (p2 == 2520) sim->player.ammo[0] += 100;
-                    else if (p2 == 2530) sim->player.ammo[3] += 10;
-                }
+            case 5: { /* Issue supplies: to every player, whichever unit it names (0x474830) */
+                int slot;
+                for (slot = 0; slot < (int)OW_SIM_MAX_PLAYERS; slot++)
+                    if (sim->players[slot].active) (void)ow_combat_give_item(sim, slot, p2);
                 break;
+            }
             case 6: /* Unit joins player */
                 ow_ai_join_player(sim, (uint32_t)p0);
                 break;
@@ -491,7 +456,6 @@ uint32_t ow_sim_resolve_actions(const ow_sim_input *in)
         if (in->dik_keys[OW_DIK_R] & 0x80u) acts |= OW_SIM_ACT_RELOAD;
         if (in->dik_keys[OW_DIK_E] & 0x80u) acts |= OW_SIM_ACT_WEAP_NEXT;
         if (in->dik_keys[OW_DIK_Q] & 0x80u) acts |= OW_SIM_ACT_WEAP_PREV;
-        if (in->dik_keys[OW_DIK_F] & 0x80u) acts |= OW_SIM_ACT_USE_SWITCH;
         if (in->dik_keys[OW_DIK_X] & 0x80u) acts |= OW_SIM_ACT_REMOTE_DET;
         if (in->dik_keys[OW_DIK_C] & 0x80u) acts |= OW_SIM_ACT_SQUAD_MENU;
         if (in->dik_keys[OW_DIK_RETURN] & 0x80u) acts |= OW_SIM_ACT_LOCK;
@@ -700,6 +664,9 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
     if (sim->has_dpc) {
         ow_dpc_restore_raw(&sim->dpc);
     }
+    memset(&sim->script_fx, 0, sizeof sim->script_fx);
+    memset(&sim->ramp_query, 0, sizeof sim->ramp_query);
+    ow_doors_level_setup(sim);
     ow_struct_reset(&sim->structures);
     (void)ow_struct_level_setup(sim);
 
@@ -778,9 +745,9 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
                                   sim->player.combat.suit_class,
                                   sim->player.pos, spawn_ang,
                                   ow_mis_has_wings(&sim->mission));
-            sim->player.yaw_deg   = (float)spawn_ang[2] * (360.0f / 4096.0f);
-            sim->player.pitch_deg = -(float)spawn_ang[0] * (360.0f / 4096.0f);
-            sim->player.roll_deg  = (float)spawn_ang[1] * (360.0f / 4096.0f);
+            sim->player.yaw_deg   = (float)sim->player.combat.body.angles[2] * (360.0f / 4096.0f);
+            sim->player.pitch_deg = -(float)sim->player.combat.body.angles[0] * (360.0f / 4096.0f);
+            sim->player.roll_deg  = (float)sim->player.combat.body.angles[1] * (360.0f / 4096.0f);
             /* Exact mission.c:1304-1363 SP player wingman squad (s[0xA5]=1) */
             if (sim->has_dpc && sim->dpc.raw_data != NULL && !sim->mission.multiplayer) {
                 int32_t wc = 0, sk;
@@ -1016,7 +983,7 @@ static int32_t sim_abs_wrap(int32_t v)
  * against each listed nav point's acceptance radius (stored << 5 at load,
  * mission.c:1087), one-shot only when the radius is positive. Every match posts
  * "the player's unit reaches nav point n" to all triggers. */
-static void sim_player_area_tick(ow_sim *sim, const int32_t pos[3])
+void ow_sim_player_area_tick(ow_sim *sim, const int32_t pos[3])
 {
     uint32_t i;
     for (i = 0u; i < sim->player_area_count; i++) {
@@ -1071,7 +1038,7 @@ static void sim_eval_spatial_triggers(ow_sim *sim, int only_player)
         if (only_player ? !is_pl : is_pl) continue;
 
         if (tr->params[1] == 4) {
-            /* the player's nav arrivals: sim_player_area_tick (0x485EB8);
+            /* the player's nav arrivals: ow_sim_player_area_tick (0x485EB8);
              * the squads' post "reaches nav point" from their waypoint tick
              * (squad_waypoint_tick 0x411808, in ow_ai.c) */
             continue;
@@ -1119,25 +1086,28 @@ static void sim_eval_world_triggers(ow_sim *sim, uint64_t clock_us,
     /* 1-second mission timer (exact retail 0x4843FC: first pulse at 1.0s, never tick 0) */
     sec_tick = ow_mission_timer_advance(&sim->mission_timer, clock_us,
                                         clamp_load_spike, &t_mins, &t_secs);
+
+    ow_script_fx_step(sim);
+
+    /* The countdown ends once it has run past its time, with an event of its own */
+    if (sim->countdown_active) {
+        sim->countdown_remaining_us -= (int64_t)clock_us;
+        if (sim->countdown_remaining_us < 0) {
+            sim->countdown_remaining_us = 0;
+            sim->countdown_active       = 0;
+            sim_broadcast_event(sim, 5u, 0, 0, 1, 0, 0);
+        }
+    }
     if (sec_tick) {
         sim_broadcast_event(sim, 5u, t_mins, t_secs, 0, 0, 0);
     }
 
-    /* Countdown expiry triggers (kind=5, params[2]==1) and random triggers (kind=6) */
+    /* Random triggers (kind=6), which no shipped mission has */
     for (i = 0u; i < sim->mission.trigger_count; i++) {
         const ow_mis_trigger *tr = &sim->mission.triggers[i];
-        if (tr->kind == 5u && tr->params[2] == 1) {
-            int64_t target_us = ((int64_t)tr->params[0] * 60 + (int64_t)tr->params[1]) * 1000000;
-            if (!sim->trigger_fired[i] && sim->countdown_active &&
-                sim->countdown_remaining_us <= target_us) {
-                sim_fire_trigger(sim, i, 0);
-            }
-        } else if (tr->kind == 6u) {
-            if (!sim->trigger_fired[i] && tr->params[0] > 0) {
-                if ((int32_t)(ow_sim_next_rand(sim) % 100u) < tr->params[0]) {
-                    sim_fire_trigger(sim, i, 0);
-                }
-            }
+        if (tr->kind == 6u && !sim->trigger_fired[i] && tr->params[0] > 0 &&
+            (int32_t)(ow_sim_next_rand(sim) % 100u) < tr->params[0]) {
+            sim_fire_trigger(sim, i, 0);
         }
     }
 
@@ -1173,13 +1143,6 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
     /* Advance deterministic mission clock */
     sim->tick++;
     sim->sim_time_us += advance_us;
-    if (sim->countdown_active) {
-        sim->countdown_remaining_us -= (int64_t)clock_us;
-        if (sim->countdown_remaining_us < 0) {
-            sim->countdown_remaining_us = 0;
-        }
-    }
-
     sim_squad_letters(sim);
     acts = ow_sim_resolve_actions(&sim->input);
 
@@ -1188,7 +1151,7 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
     sim->prev_actions = acts;
 
     /* Exact 0x433F70 per-tick execution order:
-     *   Phase A: Pickups (0x46E01C), Projectiles (0x4A9888), Mines (0x438B88), Napalm (0x427D84)
+     *   Phase A: Pickups (0x46E01C), Shots and fires (0x4A9888), Doors (0x4235A0), the machine of OASIS2 (0x427D84)
      *   Phase B+C: Glider toggle (0x30) + Player sim (0x47117C -> 0x428980 + 0x46E974)
      *   Phase D: World & Trigger tick (0x4843FC -> 0x485B98 / 0x485E2C)
      *   Phase E: Units & AI tick (0x411E78 -> 0x411808 waypoint tail) */
@@ -1200,6 +1163,8 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
 
         /* Phase A: Pre-player world objects & projectiles (0x4A9888) */
         combat_handled = ow_combat_step_world_pre(sim, dt_ms);
+        ow_doors_step(sim);
+        ow_struct_mover_step(sim);
 
         /* Phase B+C: Player sim (0x47117C -> 0x428980 + 0x46E974) */
         if (combat_handled) {
@@ -1228,7 +1193,7 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
                                      340,
                                      sim->player.jets_enabled,
                                      0,
-                                     sim->player.combat.body.held ? 0u : acts,
+                                     acts,
                                      sim->player.combat.body.held ? 0.0f : sim->input.mouse_dx,
                                      sim->player.combat.body.held ? 0.0f : sim->input.mouse_dy,
                                      1,
@@ -1264,6 +1229,7 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
                 end_res = ow_body_death_timers_tick(&sim->player.combat.body,
                                                     sim->clock.dt_ticks,
                                                     sim->mission.multiplayer,
+                                                    sim_body_rand15, sim, NULL,
                                                     &mp_resp, &mp_oob);
                 if (end_res != 0 && sim->mission_result == OW_MISSION_RUNNING) {
                     sim->mission_result = end_res;
@@ -1296,16 +1262,9 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
         sim_squad_commands(sim, acts, before);
 
         /* 0x47117C runs trigger_player_area_tick (0x485EB8) for every active
-         * player after its body tick, alive or dead (mission.c:26361). */
-        sim_player_area_tick(sim, sim->player.pos);
-        {
-            uint32_t ps;
-            for (ps = 0u; ps < OW_SIM_MAX_PLAYERS; ps++) {
-                if ((int32_t)ps != sim->local_player_slot && sim->players[ps].active) {
-                    sim_player_area_tick(sim, sim->players[ps].pos);
-                }
-            }
-        }
+         * player after its body tick, alive or dead (mission.c:26361). The
+         * combat's step does it in its place. */
+        if (!combat_handled) ow_sim_player_area_tick(sim, sim->player.pos);
 
     /* Phase D: World & Trigger tick (0x4843FC) BEFORE Units/AI (0x411E78) */
     sim_eval_world_triggers(sim, clock_us, clamp_load_spike);
@@ -1367,6 +1326,8 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
         }
     }
     } /* !ai_handled */
+
+    ow_struct_towers_step(sim);
 
     ow_body_camera_step(&sim->camera, sim->player.pos, &sim->player.combat.body, sim->has_dpc ? &sim->dpc : NULL,
                         &sim->clock);
@@ -1605,6 +1566,25 @@ void ow_sim_broadcast_trigger_event(ow_sim *sim, uint8_t kind,
 {
     if (sim == NULL || !sim->loaded) return;
     sim_broadcast_event(sim, kind, ea, eb, ec, ed, sim->trigger_depth);
+}
+
+void ow_sim_push_voice(ow_sim *sim, int32_t voice)
+{
+    if (sim != NULL) sim_push_audio(sim, voice);
+}
+
+void ow_sim_push_text_resource(ow_sim *sim, uint32_t id)
+{
+    const char *resolved;
+    if (sim == NULL) return;
+    resolved = ow_pe_string_table_get(sim->res_strings, id);
+    if (resolved != NULL && resolved[0] != '\0') {
+        sim_push_text(sim, resolved);
+    } else {
+        char res_msg[64];
+        snprintf(res_msg, sizeof(res_msg), "[RES#%u]", (unsigned)id);
+        sim_push_text(sim, res_msg);
+    }
 }
 
 void ow_sim_push_text_message(ow_sim *sim, const char *msg)

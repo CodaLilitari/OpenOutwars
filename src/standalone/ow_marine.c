@@ -486,10 +486,8 @@ static void marine_order(marine_ctx *c)
         if (sq->escort) {
             /* 0x49F378: his place in the formation behind the player, who
              * has the first. Only x and y are turned with him. */
-            if (w->player_pos != NULL && w->player_ang != NULL) {
-                int32_t mat[9];
-                ow_col_angles_to_matrix(w->player_ang, mat);
-                ow_ua_formation_world(sq->formation, c->mb->rank + 1, 640, mat, goal);
+            if (w->player_pos != NULL && w->player_mat != NULL) {
+                ow_ua_formation_world(sq->formation, c->mb->rank + 1, 640, w->player_mat, goal);
                 goal[0] = mr_add(goal[0], w->player_pos[0]);
                 goal[1] = mr_add(goal[1], w->player_pos[1]);
                 goal[2] = w->player_pos[2];
@@ -556,7 +554,8 @@ static int marine_can_walk(const marine_ctx *c, const int32_t to[3])
 
 static int marine_blocked(const marine_ctx *c, const int32_t from[3], const int32_t to[3])
 {
-    return c->w->ray_hit != NULL && c->w->ray_hit(c->w->ray_user, from, to) != 0;
+    int id;
+    return c->w->ray_hit != NULL && c->w->ray_hit(c->w->ray_user, from, to, &id) != 0;
 }
 
 static void marine_new_search(ow_marine *m, int detour)
@@ -664,6 +663,8 @@ static int marine_falls(marine_ctx *c)
     const ow_mis_bound *bottom = c->w->bottom;
     ow_hy_actor *a = &c->mb->hy;
     int32_t z;
+    if (c->w->stands != NULL)
+        c->w->stands(c->w->ray_user, a->model.pos);
     if (bottom == NULL)
         return 0;
     z = mr_mul(bottom->value, 32);
@@ -857,7 +858,15 @@ static void marine_fire(marine_ctx *c, int32_t pitch)
     m->shots++;
 }
 
-/* marine_weapon_tick (0x49EB14) */
+/* A draw of the weapons' leaves an address for the next marine (0x4C65DA) */
+static int32_t marine_draw(marine_ctx *c)
+{
+    c->common->left = OW_MARINE_LEFT_ADDRESS;
+    return ow_unit_rand(c->seed);
+}
+
+/* marine_weapon_tick (0x49EB14). The cooldowns and the distance leave the
+ * frame's ticks (0x475809, 0x4C68B9). */
 static void marine_weapons(marine_ctx *c)
 {
     ow_marine *m = c->m;
@@ -872,25 +881,27 @@ static void marine_weapons(marine_ctx *c)
             ow_proj_weapon_cooldown_tick(&g->cooldown, &g->ammo, spec->max_ammo, spec->regen_ticks,
                                          &g->recharge, c->dt);
     }
+    c->common->left = c->dt;
     if (m->burst_wait > 0)
         m->burst_wait -= c->dt;
     if (!marine_marked(c, at))
         return;
-    if (!(ow_unit_rand(c->seed) & 3) && m->in_use != 1)
+    if (!(marine_draw(c) & 3) && m->in_use != 1)
         return;
     if (m->blind || (c->sq->escort && c->w->cease_fire))
         return;
     dist = ow_proj_dist_approx(c->mb->hy.pos, at);
+    c->common->left = c->dt;
     for (i = 0; i < OW_MARINE_GUNS; i++) {
         gun = &m->gun[i];
         spec = ow_weapon_get(gun->weapon);
         if (spec != NULL && gun->ammo > 0 && gun->cooldown < 1 && dist < spec->range * 7 / 8 &&
-            (ow_unit_rand(c->seed) & 1)) {
+            (marine_draw(c) & 1)) {
             m->in_use = i;
             break;
         }
     }
-    if (m->burst_wait > 0 && (m->in_use > 1 || (ow_unit_rand(c->seed) & 1)))
+    if (m->burst_wait > 0 && (m->in_use > 1 || (marine_draw(c) & 1)))
         return;
     gun = &m->gun[m->in_use];
     spec = ow_weapon_get(gun->weapon);
@@ -914,7 +925,7 @@ static void marine_weapons(marine_ctx *c)
     marine_fire(c, pitch);
     if (m->in_use == 0)
         m->fired = 1;
-    m->burst_wait = spec->ttl_ticks + ow_unit_rand(c->seed) % (spec->ttl_ticks / 2 + 1);
+    m->burst_wait = spec->ttl_ticks + marine_draw(c) % (spec->ttl_ticks / 2 + 1);
 }
 
 /* ---- his motion (0x49E708) ------------------------------------------------ */
@@ -1074,13 +1085,18 @@ static void marine_tick(marine_ctx *c)
         a->model.dirty = 1;
         mr_copy(a->model.pos, a->pos);
         marine_weapons(c);
-        common->left = m->shots ? OW_MARINE_LEFT_ADDRESS : dt; /* 0x49F195, 0x475809 */
         ow_ua_member_signature(c->ua, mb, dt);
+        if (c->w->burns != NULL) {
+            c->w->member = (int32_t)(mb - c->sq->m);
+            (void)c->w->burns(c->w);
+        }
     } else {
         if (c->turned)
             common->left = OW_MARINE_LEFT_ADDRESS;
         mb->signature = 0;
     }
+    if (c->sq->escort)
+        common->left = OW_MARINE_LEFT_ADDRESS; /* 0x441385: the name over his head */
     marine_motion(c, was, yaw);
 }
 

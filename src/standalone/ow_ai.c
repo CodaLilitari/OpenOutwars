@@ -1,5 +1,5 @@
 /* OpenOutwars Stage 2: Full Enemy/Squad AI, 36-Unit Stats, 13 Orders,
- * 8 Formations, LOD-9 Materialization, DPC Special Volumes.
+ * 8 Formations, LOD-9 Materialization.
  *
  * Pure C11, deterministic (uses ow_sim_next_rand), zero OS dependencies,
  * 32-bit WASM safe.
@@ -11,7 +11,6 @@
  *   - ow_units_lod_materialize (LOD-9, 0x5A cooldown, mission.c:18681-18763)
  *   - ow_squad_acquire_target (sig - max(1,oct/32) + 20 + 200, mission.c:18765-18831)
  *   - ow_squad_abstract_move / ow_squad_abstract_combat (0x3E80, (rand&0xFF)+0xB4)
- *   - DPC special volumes (0x1644..0x164F, 0x15E1, 0x1B63..0x1B6B, mission.c:22234-22460)
  */
 
 #include "standalone/ow_ai.h"
@@ -46,7 +45,6 @@ typedef struct ow_ai_unit_rt {
     uint32_t shots_fired;
 } ow_ai_unit_rt;
 
-#define OW_AI_MAX_DOOR_TOUCHES 16u
 
 typedef struct ai_root_pose {
     int16_t pos[3], angles[3];
@@ -75,12 +73,6 @@ typedef struct ow_ai_ctx {
     uint32_t              rng_at_load;
     uint32_t              rng_after_load;
     int32_t               actors_own[OW_MIS_MAX_UNITS];
-    uint8_t               area_trig0_fired[OW_SIM_MAX_PLAYERS];
-    uint8_t               area_trig1_fired[OW_SIM_MAX_PLAYERS];
-    uint32_t              door_touch_ids[OW_SIM_MAX_PLAYERS][OW_AI_MAX_DOOR_TOUCHES];
-    uint32_t              door_touch_count[OW_SIM_MAX_PLAYERS];
-    int32_t               saved_fog_state[OW_SIM_MAX_PLAYERS];
-    uint32_t              in_water_ticks[OW_SIM_MAX_PLAYERS];
     ow_hy_captive         captive;    /* the player, for the assassins of one step */
     ow_hy_order_view      players_order; /* what the player wants of his squad (world +0x30BC) */
     int                   cease_fire;    /* +0x30C8 */
@@ -577,12 +569,26 @@ static void ai_member_hit(void *user, int32_t lost)
     ow_sim_unit_hit(who->sim, who->ui, lost);
 }
 
+/* Whoever dies is in nobody's way from that moment on (0x45451D): a shot comes
+ * before the player's step in an update. */
+static void ai_crowd_leaves(ow_col_crowd *crowd, int32_t squad, int32_t member)
+{
+    int i, n = 0;
+    for (i = 0; i < crowd->count; i++) {
+        if (crowd->visuals[i].squad == squad && crowd->visuals[i].member == member) continue;
+        if (n != i) crowd->visuals[n] = crowd->visuals[i];
+        n++;
+    }
+    crowd->count = n;
+}
+
 static void ai_member_died(void *user)
 {
     const ai_member_ref *who = (const ai_member_ref *)user;
     ow_ai_ctx *ctx = who->sim->ai_ctx;
     ow_ua_squad *sq = &ctx->actors.squads[ctx->actors.by_mis[who->ui]];
     ow_hy_laborer *l = &sq->m[who->member].lab;
+    ai_crowd_leaves(&who->sim->crowd, ctx->actors.by_mis[who->ui], who->member);
     if (l->holding) {
         /* 0x41A624, the assassins' vtable +0x30. The flying berzerker has no
          * such thing: in the original, whoever it had would never move of his
@@ -910,303 +916,6 @@ static void ai_apply_damage_to_player(ow_sim *sim, int player_slot,
         }
     }
 #endif
-}
-
-static void ai_toggle_door_switch(ow_sim *sim, uint16_t special_id, uint16_t instance,
-                                  const int32_t pos[3])
-{
-    uint32_t si;
-    int toggled = 0;
-
-    if (!sim->has_dpc) return;
-    for (si = 0u; si < sim->dpc.switch_count; si++) {
-        ow_dpc_switch *sw = &sim->dpc.switches[si];
-        if (sw->destroyed || sw->child_count <= 1u) continue;
-        if (sw->special_id == special_id && (instance == 0u || sw->instance == instance)) {
-            ow_dpc_set_switch_state(&sim->dpc, si,
-                                    (uint8_t)((sw->state + 1u) % sw->child_count));
-            toggled = 1;
-        }
-    }
-    if (toggled) {
-        ow_sim_audio_event ev;
-        memset(&ev, 0, sizeof(ev));
-        ev.kind        = OW_SFX_EVT_UI;
-        ev.sfx_id      = 0x5A;
-        ev.param       = (int32_t)special_id;
-        ev.positional  = 1;
-        ev.pos[0]      = pos[0];
-        ev.pos[1]      = pos[1];
-        ev.pos[2]      = pos[2];
-        ev.vol_pct     = 100;
-        ev.source_slot = -1;
-        ow_sim_push_audio_event(sim, &ev);
-    }
-}
-
-int ow_ai_check_player_volumes(ow_sim *sim, int player_slot, uint32_t dt_ms)
-{
-    ow_ai_ctx *ctx;
-    int32_t *pos;
-    float *vel;
-    ow_player_combat_ext *combat;
-    uint32_t actions = 0u;
-    int32_t hp = 0;
-    int32_t dt_ticks;
-    float dt_s;
-    uint32_t vi;
-    int active_vol = 0;
-    int in_water_or_acid = 0;
-    uint32_t cur_door_ids[OW_AI_MAX_DOOR_TOUCHES];
-    uint32_t cur_door_count = 0u;
-
-    if (sim == NULL || !sim->loaded || !sim->has_dpc) {
-        return 0;
-    }
-    if (player_slot < 0 || (uint32_t)player_slot >= OW_SIM_MAX_PLAYERS) {
-        return 0;
-    }
-    if (sim->ai_ctx == NULL) {
-        if (ow_ai_init(sim) != 0) return 0;
-    }
-    ctx = (ow_ai_ctx *)sim->ai_ctx;
-
-    if (player_slot == sim->local_player_slot) {
-        pos     = sim->player.pos;
-        vel     = sim->player.vel;
-        combat  = &sim->player.combat;
-        hp      = sim->player.hp;
-        actions = sim->prev_actions | sim->input.actions;
-    } else {
-        ow_sim_remote_player *rp = &sim->players[player_slot];
-        if (!rp->active || !rp->alive) return 0;
-        pos     = rp->pos;
-        vel     = rp->vel;
-        combat  = &rp->combat;
-        hp      = rp->hp;
-        actions = rp->last_input.actions;
-    }
-    if (hp <= 0) {
-        combat->in_hazard_volume = 0;
-        return 0;
-    }
-
-    if (dt_ms == 0u) dt_ms = OW_SIM_DEFAULT_DT_MS;
-    dt_ticks = (int32_t)((dt_ms * 60u + 500u) / 1000u);
-    if (dt_ticks < 1) dt_ticks = 1;
-    dt_s = (float)dt_ms * 0.001f;
-
-    {
-        ow_col_point_query_result pq;
-        uint32_t hit_count = 0u;
-        uint16_t hit_sids[OW_DPC_MAX_VOLUMES];
-        uint16_t hit_insts[OW_DPC_MAX_VOLUMES];
-        uint32_t hit_ids[OW_DPC_MAX_VOLUMES];
-
-        if (sim->dpc.raw_data != NULL) {
-            ow_col_world_point_query(&sim->dpc, pos, &pq);
-            for (vi = 0u; vi < pq.count && hit_count < OW_DPC_MAX_VOLUMES; vi++) {
-                hit_sids[hit_count]  = (uint16_t)pq.tags[vi];
-                hit_insts[hit_count] = (uint16_t)pq.subs[vi];
-                hit_ids[hit_count]   = pq.node_offsets[vi];
-                hit_count++;
-            }
-        } else {
-            for (vi = 0u; vi < sim->dpc.volume_count && vi < OW_DPC_MAX_VOLUMES; vi++) {
-                const ow_dpc_volume *vol = &sim->dpc.volumes[vi];
-                if (ow_dpc_volume_contains(vol, pos)) {
-                    hit_sids[hit_count]  = vol->special_id;
-                    hit_insts[hit_count] = vol->instance;
-                    hit_ids[hit_count]   = vi + 1u;
-                    hit_count++;
-                }
-            }
-        }
-
-        for (vi = 0u; vi < hit_count; vi++) {
-            uint16_t sid  = hit_sids[vi];
-            uint16_t inst = hit_insts[vi];
-            uint32_t vol_id = hit_ids[vi];
-
-            if (active_vol == 0) {
-                active_vol = (int)sid;
-            }
-
-            switch (sid) {
-            case OW_VOL_WATER: /* 0x1644 (real DPC vel handled by 0x42F8E0/ow_body_core.c) */
-                in_water_or_acid = 1;
-                ctx->in_water_ticks[player_slot]++;
-                if (sim->dpc.raw_data == NULL) {
-                    vel[0] *= 0.88f;
-                    vel[1] *= 0.88f;
-                    vel[2] *= 0.85f;
-                }
-                active_vol = (int)sid;
-                break;
-
-            case OW_VOL_ACID: /* 0x1648 (real DPC vel handled by 0x42F8E0/ow_body_core.c) */
-                in_water_or_acid = 1;
-                ctx->in_water_ticks[player_slot]++;
-                if (sim->dpc.raw_data == NULL) {
-                    vel[0] *= 0.88f;
-                    vel[1] *= 0.88f;
-                    vel[2] *= 0.85f;
-                }
-                /* Retail mission.c:22249: rand15() < 0x800 (1/16 per tick) deals 1 dmg */
-                if ((ow_sim_next_rand(sim) & 0x7FFFu) < 0x800u) {
-                    ai_apply_damage_to_player(sim, player_slot, 1, 1, 0.0f, 0.0f, 1.0f);
-                }
-                active_vol = (int)sid;
-                break;
-
-            case OW_VOL_FOG: /* 0x1645 */
-                ctx->saved_fog_state[player_slot] = 1;
-                active_vol = (int)sid;
-                break;
-
-            case OW_VOL_LAVA: /* 0x1647 */ {
-                int32_t raw_d = (dt_ticks / 2) + 1;
-                int32_t min_d = (dt_ticks / 4) + 1;
-                ai_apply_damage_to_player(sim, player_slot, raw_d, min_d, 0.0f, 0.0f, 1.0f);
-                active_vol = (int)sid;
-                break;
-            }
-
-            case OW_VOL_CURRENT_0: /* 0x1649 (real DPC vel handled by 0x42F8E0/ow_body_core.c) */
-                if (sim->dpc.raw_data == NULL) vel[2] -= (float)(0x10 * dt_ticks);
-                active_vol = (int)sid;
-                break;
-
-            case OW_VOL_CURRENT_1: /* 0x164A */
-                if (sim->dpc.raw_data == NULL) vel[2] -= (float)(0x20 * dt_ticks);
-                active_vol = (int)sid;
-                break;
-
-            case OW_VOL_CURRENT_2: /* 0x164B */
-                if (sim->dpc.raw_data == NULL) vel[2] -= (float)(0x30 * dt_ticks);
-                active_vol = (int)sid;
-                break;
-
-            case OW_VOL_UPDRAFT:   /* 0x164C (glider-only; real DPC vel handled by 0x42F8E0/ow_body_core.c) */
-                if (sim->dpc.raw_data == NULL && combat->glider_active) {
-                    vel[2] += 240.0f * dt_s;
-                    if (vel[2] > 640.0f) vel[2] = 640.0f;
-                }
-                active_vol = (int)sid;
-                break;
-
-            case OW_VOL_AREA_TRIG_0: /* 0x164E one-shot */
-                if (!ctx->area_trig0_fired[player_slot]) {
-                    int32_t puid = (player_slot == sim->local_player_slot && sim->player.unit_index >= 0)
-                                 ? sim->player.unit_index : 0;
-                    ctx->area_trig0_fired[player_slot] = 1u;
-                    ow_sim_broadcast_trigger_event(sim, 1u, puid, 5, (int32_t)sid, (int32_t)inst);
-                }
-                active_vol = (int)sid;
-                break;
-
-            case OW_VOL_AREA_TRIG_1: /* 0x164F one-shot */
-                if (!ctx->area_trig1_fired[player_slot]) {
-                    int32_t puid = (player_slot == sim->local_player_slot && sim->player.unit_index >= 0)
-                                 ? sim->player.unit_index : 0;
-                    ctx->area_trig1_fired[player_slot] = 1u;
-                    ow_sim_broadcast_trigger_event(sim, 1u, puid, 5, (int32_t)sid, (int32_t)inst);
-                }
-                active_vol = (int)sid;
-                break;
-
-            case OW_VOL_KILLZONE: /* 0x15E1: 500 dmg (instant mission failure in SP, matches ow_combat bounds kill) */
-                ai_apply_damage_to_player(sim, player_slot, 500, 500, 0.0f, 0.0f, 1.0f);
-                if (player_slot == sim->local_player_slot && sim->player.hp <= 0 &&
-                    !sim->mission.multiplayer && sim->mission_result == OW_MISSION_RUNNING) {
-                    sim->mission_result = OW_MISSION_FAILED;
-                }
-                active_vol = (int)sid;
-                break;
-
-            case OW_SW_DOOR_A: /* 0x1B63 */
-            case OW_SW_DOOR_B: /* 0x1B68 */
-            case OW_SW_DOOR_D: /* 0x1B6B */ {
-                uint32_t di;
-                int was_touching = 0;
-                int already_cur = 0;
-                for (di = 0u; di < ctx->door_touch_count[player_slot] && di < OW_AI_MAX_DOOR_TOUCHES; di++) {
-                    if (ctx->door_touch_ids[player_slot][di] == vol_id) {
-                        was_touching = 1;
-                        break;
-                    }
-                }
-                for (di = 0u; di < cur_door_count; di++) {
-                    if (cur_door_ids[di] == vol_id) {
-                        already_cur = 1;
-                        break;
-                    }
-                }
-                if (!already_cur && cur_door_count < OW_AI_MAX_DOOR_TOUCHES) {
-                    cur_door_ids[cur_door_count++] = vol_id;
-                }
-                if (!was_touching && !already_cur) {
-                    ai_toggle_door_switch(sim, sid, inst, pos);
-                }
-                active_vol = (int)sid;
-                break;
-            }
-
-            case OW_SW_DOOR_C: /* 0x1B69: interactive switch/door */ {
-                if ((actions & (OW_SIM_ACT_USE | OW_SIM_ACT_USE_SWITCH)) != 0u) {
-                    uint32_t di;
-                    int was_touching = 0;
-                    int already_cur = 0;
-                    for (di = 0u; di < ctx->door_touch_count[player_slot] && di < OW_AI_MAX_DOOR_TOUCHES; di++) {
-                        if (ctx->door_touch_ids[player_slot][di] == vol_id) {
-                            was_touching = 1;
-                            break;
-                        }
-                    }
-                    for (di = 0u; di < cur_door_count; di++) {
-                        if (cur_door_ids[di] == vol_id) {
-                            already_cur = 1;
-                            break;
-                        }
-                    }
-                    if (!already_cur && cur_door_count < OW_AI_MAX_DOOR_TOUCHES) {
-                        cur_door_ids[cur_door_count++] = vol_id;
-                    }
-                    if (!was_touching && !already_cur) {
-                        ai_toggle_door_switch(sim, sid, inst, pos);
-                    }
-                }
-                active_vol = (int)sid;
-                break;
-            }
-
-            case OW_VOL_CTF_BASE_0:
-            case OW_VOL_CTF_BASE_1:
-            case OW_VOL_RUGBY_GOAL_0:
-            case OW_VOL_RUGBY_GOAL_1:
-                active_vol = (int)sid;
-                break;
-
-            default:
-                break;
-            }
-        }
-    }
-
-    if (!in_water_or_acid) {
-        ctx->in_water_ticks[player_slot] = 0u;
-    }
-    ctx->door_touch_count[player_slot] = cur_door_count;
-    if (cur_door_count > 0u) {
-        memcpy(ctx->door_touch_ids[player_slot], cur_door_ids,
-               (size_t)cur_door_count * sizeof(uint32_t));
-    }
-    combat->in_hazard_volume = active_vol;
-
-    if (player_slot == sim->local_player_slot) {
-        ow_sim_sync_local_player_to_slot(sim);
-    }
-    return active_vol;
 }
 
 /* ---------------------------------------------------------------------------
@@ -1603,48 +1312,43 @@ static const int32_t *ai_squad_from(const ow_sim *sim, const ow_ai_ctx *ctx, uin
 }
 
 /* squad_abstract_combat (0x4119C4). It does not ask whether the squad is
- * unarmed. */
+ * unarmed. A target that has died since is forgotten first, even by a squad
+ * that is near and does not fight here; the player is no target for this. */
 static void ai_abstract_combat(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui)
 {
     ow_sim_unit *u = &sim->units[ui];
-    ow_sim_unit *tu;
-    int32_t shooters, dmg_total = 0, hits = 0, next_cd = 0;
-    int32_t from, to, m;
+    const ow_sim_unit *tu;
+    const int32_t from = ctx->actors.by_mis[ui];
+    int32_t shooters = (u->squad_size > 0u) ? (int32_t)u->squad_size : 1;
+    int32_t dmg_total = 0, hits = 0, next_cd = 0;
     ai_member_ref target = {sim, 0u, -1};
 
     if (ctx->units[ui].abstract_cd_ticks > 0) return;
+    if (from >= 0) {
+        ow_ua_squad *sq = &ctx->actors.squads[from];
+        uint32_t whose = 0u;
+        const ow_ua_member *aim =
+            sq->target_kind == 1u ? ow_ua_actor(&ctx->actors, sq->target_index, &whose) : NULL;
+        if (aim == NULL) return;
+        if (!aim->alive) { /* 0x411A31 */
+            sq->target_kind = 0u;
+            u->target_unit = -1;
+            return;
+        }
+        shooters = sq->living;
+        u->target_unit = ctx->actors.squads[whose].mis_index;
+        target.ui = (uint32_t)u->target_unit;
+        if (ow_ua_member_hits(ctx->actors.squads[whose].type))
+            target.member = (int32_t)(aim - ctx->actors.squads[whose].m);
+    }
     if (u->target_unit < 0 || (uint32_t)u->target_unit >= sim->unit_count) return;
-
     tu = &sim->units[u->target_unit];
-    if (!tu->active || !tu->alive) {
+    if (from < 0 && (!tu->active || !tu->alive)) {
         u->target_unit = -1;
         return;
     }
     /* Retail mission.c:18487: abstract combat only when at least one squad is unmaterialized */
-    if (tu->lod_materialized && u->lod_materialized) {
-        return;
-    }
-
-    shooters = (u->squad_size > 0u) ? (int32_t)u->squad_size : 1;
-    from = ctx->actors.by_mis[ui];
-    to = ctx->actors.by_mis[u->target_unit];
-    if (from >= 0 && to >= 0) {
-        ow_ua_squad *attacker = &ctx->actors.squads[from];
-        const ow_ua_squad *victim = &ctx->actors.squads[to];
-        for (shooters = 0, m = 0; m < attacker->members && m < OW_UA_MAX_MEMBERS; m++)
-            shooters += attacker->m[m].alive != 0;
-        m = attacker->target_index - victim->first_actor;
-        if (attacker->target_kind == 1u && m >= 0 && m < victim->members && m < OW_UA_MAX_MEMBERS &&
-            ow_ua_member_hits(victim->type)) {
-            if (!victim->m[m].alive) { /* 0x411A31 */
-                attacker->target_kind = 0u;
-                u->target_unit = -1;
-                return;
-            }
-            target.ui = (uint32_t)u->target_unit;
-            target.member = m;
-        }
-    }
+    if (tu->lod_materialized && u->lod_materialized) return;
     if (!ow_units_core_abstract_exchange(shooters, ai_squad_from(sim, ctx, ui),
                                          ai_squad_from(sim, ctx, (uint32_t)u->target_unit), ai_rand15_cb, sim,
                                          target.member >= 0 ? ai_abstract_hit : NULL, &target,
@@ -1859,17 +1563,19 @@ static int ai_order_stands(uint8_t cmd)
 
 static void ai_order_record(const ow_mis_unit *mu, int32_t oi, ow_hy_order_view *v);
 
-/* world_raycast (0x4C8F38) for the members' rules: 1 when the level is in
- * the way */
-static int ai_ray_hit(void *user, const int32_t a[3], const int32_t b[3])
+/* world_raycast (0x4C8F38) for the members' rules: what of the level is in the
+ * way */
+static int ai_ray_hit(void *user, const int32_t a[3], const int32_t b[3], int *id)
 {
     const ow_sim *sim = (const ow_sim *)user;
     ow_col_ray_result ray;
+    *id = 0;
     if (sim == NULL || !sim->has_dpc)
         return 0;
     memset(&ray, 0, sizeof ray);
-    (void)ow_col_hierarchy_raycast(&sim->dpc, a, b, 0, &ray);
-    return ray.hit == 0 ? 0 : ray.special_id != 0u ? (int)ray.special_id : -1;
+    (void)ow_col_hierarchy_raycast(&sim->dpc, a, b, 1, &ray); /* the first thing met, not the nearest */
+    *id = (int)ray.special_id;
+    return (int)ray.hit;
 }
 
 static int ai_turned(void *user, const int32_t pos[3])
@@ -1880,6 +1586,16 @@ static int ai_turned(void *user, const int32_t pos[3])
         return 0;
     ow_col_world_point_query(&sim->dpc, pos, &q);
     return q.turned != 0u;
+}
+
+static void ai_stands(void *user, const int32_t pos[3])
+{
+    ow_sim *sim = (ow_sim *)user;
+    ow_col_point_query_result q;
+    uint32_t i;
+    ow_col_world_point_query(&sim->dpc, pos, &q);
+    for (i = 0u; i < q.count; i++)
+        if (q.tells >> i & 1u) ow_dpc_zone_command(&sim->dpc, q.node_offsets[i]);
 }
 
 /* 0x4C8F64 stops at the first hit of a widened probe. */
@@ -1923,10 +1639,6 @@ static int ai_launch(const ow_hy_world *w, const ow_hy_shot *shot)
     case 1:
         s.aim.kind = OW_AIM_PLAYER;
         s.aim.index = sim->local_player_slot;
-        break;
-    case 2:
-        s.aim.kind = OW_AIM_ACTOR;
-        s.aim.index = w->mate_actor;
         break;
     case 3:
         s.aim.kind = OW_AIM_ACTOR;
@@ -2006,6 +1718,37 @@ static void ai_last_died(ow_hy_world *w)
     ai_member_order(eu->sim, eu->ui, w);
 }
 
+/* 0x453E16, for ow_hy_world.burns: flames come off whoever stands in a fire,
+ * and each update takes a point of him. */
+static int32_t ai_burns(ow_hy_world *w)
+{
+    ai_event_user *eu = (ai_event_user *)w->event_user;
+    ow_sim *sim = eu->sim;
+    ow_ai_ctx *ctx = (ow_ai_ctx *)sim->ai_ctx;
+    const ow_ua_squad *sq = &ctx->actors.squads[ctx->actors.by_mis[eu->ui]];
+    const int32_t *pos = sq->m[w->member].hy.pos;
+    ow_sim_fx_event fx;
+    ow_ai_hit hit;
+    int32_t lost;
+    int k;
+    if (!ow_combat_in_fire(sim, pos, NULL)) return 0;
+    memset(&fx, 0, sizeof fx);
+    fx.kind      = OW_FX_EVT_SPARK_HIT;
+    for (k = 0; k < 3; k++)
+        fx.pos[k] = fx.end_pos[k] = (int32_t)((uint32_t)pos[k] + (ow_unit_rand(&sim->rng_state) & 63u) - 32u);
+    fx.radius    = 96.0f;
+    fx.ttl_ms    = 250u;
+    fx.weapon_id = -1;
+    fx.rgba[0]   = 255u; fx.rgba[1] = 150u; fx.rgba[2] = 40u; fx.rgba[3] = 230u;
+    ow_sim_push_fx_event(sim, &fx);
+    memset(&hit, 0, sizeof hit);
+    hit.damage = hit.least = 1;
+    hit.weapon = -1;
+    lost = ai_hurt_member(sim, eu->ui, (int)w->member, &hit);
+    ai_member_order(sim, eu->ui, w);
+    return lost;
+}
+
 /* A bite or a claw's stroke, for ow_hy_world.strike */
 static void ai_strike(ow_hy_world *w, int32_t actor, int32_t damage, int32_t least)
 {
@@ -2077,6 +1820,21 @@ static void ai_captive_begin(ow_sim *sim, ow_ai_ctx *ctx)
     p->user  = sim;
 }
 
+/* 0x41CEAC for the player as one of the actors: his +0x24 and +0x30 go with the
+ * captor, and his next update takes them back from his body. */
+static void ai_carry_player(void *user, const int32_t pos[3], const int16_t ang[3])
+{
+    ow_sim *sim = (ow_sim *)user;
+    ow_body_state *b = &sim->player.combat.body;
+    if (!b->carried) {
+        b->carried = 1u;
+        memcpy(b->carried_to, sim->player.pos, sizeof b->carried_to);
+        memcpy(b->carried_ang, b->angles, sizeof b->carried_ang);
+    }
+    memcpy(sim->player.pos, pos, sizeof sim->player.pos);
+    memcpy(b->angles, ang, sizeof b->angles);
+}
+
 static void ai_captive_end(ow_sim *sim, ow_ai_ctx *ctx)
 {
     const ow_hy_captive *p = &ctx->captive;
@@ -2103,8 +1861,9 @@ static void ai_captive_end(ow_sim *sim, ow_ai_ctx *ctx)
         }
     }
     b->held = p->held;
-    memcpy(sim->player.pos, p->pos, sizeof p->pos);
-    memcpy(b->angles, p->ang, sizeof p->ang);
+    b->carried = 1u; /* 0x41CE3E */
+    memcpy(b->carried_to, p->pos, sizeof p->pos);
+    memcpy(b->carried_ang, p->ang, sizeof p->ang);
     memcpy(b->vel, p->vel, sizeof p->vel);
     memcpy(b->ang_vel, p->ang_vel, sizeof p->ang_vel);
 }
@@ -2120,7 +1879,6 @@ static void ai_first_mate(const ow_ai_ctx *ctx, ow_hy_world *w)
         for (m = 0; sq->escort && m < sq->members && m < OW_UA_MAX_MEMBERS; m++) {
             if (!sq->m[m].alive) continue;
             memcpy(w->mate_pos, sq->m[m].hy.pos, sizeof w->mate_pos);
-            w->mate_ang = sq->m[m].hy.ang;
             w->mate_actor = sq->first_actor + m;
             w->mate_side = sq->side;
             w->has_mate = 1;
@@ -2200,6 +1958,7 @@ static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, int32_t dt_
     memset(&gctx, 0, sizeof gctx);
     gctx.scene = &sim->dpc;
     gctx.ramps = &sim->ramps;
+    gctx.asked = &sim->ramp_query;
     if (rules) {
         uint32_t i, n = sim->mission.nav_count;
         int k;
@@ -2218,6 +1977,7 @@ static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, int32_t dt_
         if (!sim->mission.multiplayer) w.captive = &ctx->captive;
         w.listener_pos = sim->ear;
         w.player_ang = sim->player.combat.body.angles;
+        w.player_mat = sim->player.combat.body.obj_rot;
         w.player_gliding = sim->player.combat.body.glider_active;
         w.player_side = 0; /* 0x472C21; his squad's can change (0x414804) */
         w.player_actor = ctx->actors.actors;
@@ -2249,6 +2009,7 @@ static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, int32_t dt_
         w.ray_hit = ai_ray_hit;
         w.ray_user = sim;
         w.turned = ai_turned;
+        if (sim->has_dpc && sim->dpc.zones_tell) w.stands = ai_stands;
         w.probe = ai_probe;
         w.probe_user = sim;
         eu.sim = sim;
@@ -2257,6 +2018,7 @@ static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, int32_t dt_
         w.last_died = ai_last_died;
         w.strike = ai_strike;
         w.launch = ai_launch;
+        w.burns = ai_burns;
         w.event_user = &eu;
         w.unit_id = (int32_t)ui;
         wp = &w;
@@ -2371,8 +2133,11 @@ static void ai_unmat_order_tick(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
     ow_sim_unit *u = &sim->units[ui];
     const int32_t *dst = NULL;
     const ow_mis_nav_point *np;
-    /* +0xDA: squad_acquire_target (0x413FE0) sets 1 for any actor it picks */
-    int has_target = (u->target_unit >= 0 || u->target_player >= 0);
+    /* +0xDA: squad_acquire_target (0x413FE0) sets 1 for any actor it picks,
+     * and its members' rules 2 for the player */
+    const int32_t own = ctx->actors.by_mis[ui];
+    const int has_target = own >= 0 ? ctx->actors.squads[own].target_kind != 0u
+                                    : (u->target_unit >= 0 || u->target_player >= 0);
     int fights = 1;
 
     switch (ov->command) {
@@ -2422,7 +2187,7 @@ static void ai_unmat_order_tick(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
         to[2] = dst[2];
         ow_units_core_abstract_move(u->pos, to, (uint16_t)u->type_id, dt);
     }
-    if (fights && ctx->units[ui].abstract_cd_ticks < 1 && u->target_unit >= 0)
+    if (fights && (own >= 0 || u->target_unit >= 0))
         ai_abstract_combat(sim, ctx, ui);
 }
 
@@ -2581,8 +2346,7 @@ static void ai_step_unit(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
      * the abstract when the cooldown has run out and the target is a unit.
      * Hold marines already submitted individual shots in ai_step_members. */
     if (members_own) {
-        if (cmd >= OW_ORD_PATROL_DEFEND && cmd <= OW_ORD_HOLD &&
-            ctx->units[ui].abstract_cd_ticks < 1 && u->target_unit >= 0)
+        if (cmd >= OW_ORD_PATROL_DEFEND && cmd <= OW_ORD_HOLD)
             ai_abstract_combat(sim, ctx, ui);
         return;
     }
@@ -2846,16 +2610,21 @@ static int ai_wrap_angle(int angle)
 }
 
 static void ai_sample_root(ai_root_pose *pose, const ow_mc_motion *motion,
-                           int clip, int32_t time)
+                           int clip, int32_t time, int32_t rate)
 {
     const ow_mc_frame *a, *b;
-    int loop = clip != 3 && clip != 10 && clip != 12 && clip < 15;
-    int period = (int)motion->frame_count * 2 - 1;
+    const int loop = ow_body_motion_loops(clip), frames = (int)motion->frame_count;
+    const int period = (frames * 2 - 1) * 8 / rate, ticks = 16 / rate;
     if (time >= period) time = loop ? time % period : period;
     pose->time = time;
-    int index = time > 0 ? time / 2 : 0;
+    int index = time > 0 ? time / ticks : 0;
+    if (index >= frames) index = frames - 1;
     a = &motion->frames[index];
-    b = index + 1 < (int)motion->frame_count ? a + 1 : loop ? motion->frames : a;
+    b = index + 1 < frames ? a + 1 : loop ? motion->frames : a;
+    const float part = time > 0 ? (float)(time % ticks) / (float)ticks : 0.0f;
+    /* the root's way back to the first frame takes what the period leaves */
+    const int back = period - ticks;
+    const float root = index + 1 < frames || back < 1 ? part : (float)(time % ticks) / (float)back;
     for (int k = 0; k < 3; ++k) {
         int angle = a->bone_angles[0][k];
         if (time < 0) {
@@ -2864,16 +2633,18 @@ static void ai_sample_root(ai_root_pose *pose, const ow_mc_motion *motion,
             pose->angles[k] += (int16_t)((float)d * 0.35f);
             pose->pos[k] = (int16_t)((pose->pos[k] + a->root_pos[k]) / 2);
         } else {
-            int d = ai_wrap_angle(b->bone_angles[0][k] - angle);
-            pose->angles[k] = (int16_t)ai_wrap_angle(angle + ((time & 1) ? d / 2 : 0));
-            pose->pos[k] = (time & 1) ? (int16_t)((a->root_pos[k] + b->root_pos[k]) / 2)
-                                     : a->root_pos[k];
+            const int d = ai_wrap_angle(b->bone_angles[0][k] - angle);
+            const int from = a->root_pos[k], to = index + 1 < frames ? b->root_pos[k] : motion->frames[0].root_pos[k];
+            pose->angles[k] = (int16_t)ai_wrap_angle(angle + (int)((float)d * part));
+            pose->pos[k] = (int16_t)(from == to ? from : (int)((float)to * root + (float)from * (1.0f - root)));
         }
     }
 }
 
-/* motion_apply (0x4159AC) for one who is drawn: his pose stays in the model */
-static void ai_wear_suit(ow_ai_ctx *ctx, const ow_dpc_scene *model, const ai_root_pose *pose)
+/* motion_apply (0x4159AC) for one who is drawn: his pose stays in the model.
+ * tilt: how far he leans forward besides (+0x130), which his motion does not
+ * know of */
+static void ai_wear_suit(ow_ai_ctx *ctx, const ow_dpc_scene *model, const ai_root_pose *pose, int32_t tilt)
 {
     int i;
     for (i = 0; i < OW_AI_SUIT_MODELS; i++) {
@@ -2882,70 +2653,20 @@ static void ai_wear_suit(ow_ai_ctx *ctx, const ow_dpc_scene *model, const ai_roo
         suit->model = model;
         memcpy(suit->joint.pos, pose->pos, sizeof suit->joint.pos);
         memcpy(suit->joint.angles, pose->angles, sizeof suit->joint.angles);
+        suit->joint.angles[0] = (int16_t)(suit->joint.angles[0] + tilt);
         return;
     }
 }
 
-/* The marines' poses, for whatever meets them in the next frame: a player's
- * body (0x4EAFF0) and the shots (0x477AA0). Both find a model's joint 1 as the
- * last draw left it, for everyone who wears that suit. The player is drawn
- * after the marines and can write the same one. One in a glider writes none
- * (0x49E1CB). The poses are kept even when the renderer is disabled. */
-static void ai_marine_poses(ow_sim *sim, ow_ai_ctx *ctx)
+/* Whose visuals are to be seen, by their numbers: the squad, and which of it */
+_Static_assert(OW_UA_VISUALS <= OW_COL_MAX_VISUALS, "there is room for everybody");
+static void ai_visuals(const ow_sim *sim, const ow_ai_ctx *ctx, const ow_ua_squad *owner[OW_UA_VISUALS],
+                       int32_t who[OW_UA_VISUALS])
 {
-    const int32_t dt = sim->clock.dt_ticks > 0 ? sim->clock.dt_ticks : 2;
-    const ow_body_state *body = &sim->player.combat.body;
-    const int female = sim->player.combat.gender != 0;
-    const ow_mc_motion *motions;
     uint32_t s;
     int32_t m;
-    for (s = 0; s < ctx->actors.squad_count; s++) {
-        const ow_ua_squad *sq = &ctx->actors.squads[s];
-        if (!ow_marine_type(sq->type) || !sq->materialized || sq->mis_index < 0 ||
-            (uint32_t)sq->mis_index >= sim->unit_count || !sim->units[sq->mis_index].active)
-            continue;
-        for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; m++) {
-            const ow_ua_member *mb = &sq->m[m];
-            const int clip = mb->alive ? mb->marine.clip : OW_MARINE_CLIP_DEAD; /* 0x49E232 */
-            ai_root_pose *pose = &ctx->marine_pose[s][m];
-            const ow_dpc_scene *model;
-            (void)ai_member_model(sim, sq, m, &model);
-            motions = sim->suit_motion[mb->marine.female];
-            if (!motions || !model || clip >= 30 || !motions[clip].frame_count || !ai_shown(sq, mb))
-                continue;
-            if (!pose->valid || pose->clip != clip) {
-                /* 0x49E9DD starts the new clip instead of advancing it. */
-                pose->valid = 1;
-                pose->clip = clip;
-                pose->time = -ow_body_motion_delay(clip);
-            } else {
-                ai_sample_root(pose, &motions[clip], clip, pose->time);
-                pose->time += dt;
-            }
-            if (mb->marine.mode != OW_MARINE_GLIDE)
-                ai_wear_suit(ctx, model, pose);
-        }
-    }
-    motions = sim->suit_motion[female];
-    if (motions && sim->suit_model[female] && !body->dead && !body->glider_active &&
-        sim->player.combat.suit_class == sim->mission.suit && body->posture < 30 &&
-        motions[body->posture].frame_count) {
-        ai_sample_root(&ctx->player_pose, &motions[body->posture], body->posture,
-                       body->posture_time - dt);
-        ai_wear_suit(ctx, sim->suit_model[female], &ctx->player_pose);
-    }
-}
-
-/* Who will be in the way of the players' bodies in the next frame: everybody
- * who is to be seen, where his visual is now. */
-_Static_assert(OW_UA_VISUALS <= OW_COL_MAX_VISUALS, "there is room for everybody");
-static void ai_crowd(ow_sim *sim, ow_ai_ctx *ctx)
-{
-    const ow_ua_squad *owner[OW_UA_VISUALS] = {NULL};
-    int32_t who[OW_UA_VISUALS] = {0}, m;
-    uint32_t s;
-    int k;
-    sim->crowd.count = 0;
+    memset(owner, 0, OW_UA_VISUALS * sizeof *owner);
+    memset(who, 0, OW_UA_VISUALS * sizeof *who);
     for (s = 0; s < ctx->actors.squad_count; s++) {
         const ow_ua_squad *sq = &ctx->actors.squads[s];
         if (!sq->materialized || sq->mis_index < 0 || (uint32_t)sq->mis_index >= sim->unit_count ||
@@ -2957,16 +2678,80 @@ static void ai_crowd(ow_sim *sim, ow_ai_ctx *ctx)
             who[sq->m[m].visual] = m;
         }
     }
+}
+
+/* The poses of the marines and of the player, for whatever meets them in the
+ * next frame: a player's body (0x4EAFF0) and the shots (0x477AA0). Both find a
+ * model's joint 1 as the last draw left it, for everyone who wears that suit.
+ * The visual that was made last is drawn first, and the player's comes at the
+ * end. One in a glider leaves his model as it is (0x49E1CB). The poses are kept
+ * even when the renderer is disabled. */
+static void ai_marine_poses(ow_sim *sim, ow_ai_ctx *ctx)
+{
+    const int32_t dt = sim->clock.dt_ticks > 0 ? sim->clock.dt_ticks : 2;
+    const ow_body_state *body = &sim->player.combat.body;
+    const int female = sim->player.combat.gender != 0;
+    const ow_ua_squad *owner[OW_UA_VISUALS];
+    int32_t who[OW_UA_VISUALS];
+    const ow_mc_motion *motions;
+    int k;
+    ai_visuals(sim, ctx, owner, who);
+    for (k = OW_UA_VISUALS - 1; k >= 0; k--) {
+        const ow_dpc_scene *model;
+        const ow_ua_member *mb;
+        ai_root_pose *pose;
+        int clip;
+        if (owner[k] == NULL || !ow_marine_type(owner[k]->type)) continue;
+        mb = &owner[k]->m[who[k]];
+        pose = &ctx->marine_pose[owner[k] - ctx->actors.squads][who[k]];
+        clip = mb->alive ? mb->marine.clip : OW_MARINE_CLIP_DEAD; /* 0x49E232 */
+        (void)ai_member_model(sim, owner[k], who[k], &model);
+        motions = sim->suit_motion[mb->marine.female];
+        if (!motions || !model || clip >= 30 || !motions[clip].frame_count)
+            continue;
+        if (!pose->valid || pose->clip != clip) {
+            /* 0x49E9DD starts the new clip instead of advancing it. */
+            pose->valid = 1;
+            pose->clip = clip;
+            pose->time = -ow_body_motion_delay(clip);
+        } else {
+            ai_sample_root(pose, &motions[clip], clip, pose->time, 8);
+            pose->time += dt;
+        }
+        if (mb->marine.mode != OW_MARINE_GLIDE)
+            ai_wear_suit(ctx, model, pose, 0);
+    }
+    motions = sim->suit_motion[female];
+    if (motions && sim->suit_model[female] &&
+        sim->player.combat.suit_class == sim->mission.suit && body->posture < 30 &&
+        motions[body->posture].frame_count && body->posture_rate > 0) {
+        ai_sample_root(&ctx->player_pose, &motions[body->posture], body->posture,
+                       body->posture_time - dt, body->posture_rate);
+        ai_wear_suit(ctx, sim->suit_model[female], &ctx->player_pose, body->pitch_tilt);
+    }
+}
+
+/* Who will be in the way of the players' bodies in the next frame: everybody
+ * who is to be seen and lives, where his visual is now. */
+static void ai_crowd(ow_sim *sim, ow_ai_ctx *ctx)
+{
+    const ow_ua_squad *owner[OW_UA_VISUALS];
+    int32_t who[OW_UA_VISUALS];
+    int k;
+    ai_visuals(sim, ctx, owner, who);
+    sim->crowd.count = 0;
     for (k = OW_UA_VISUALS - 1; k >= 0; k--) {
         ow_col_visual *v = &sim->crowd.visuals[sim->crowd.count];
         const ow_ua_member *mb;
         const ow_dpc_scene *model;
         if (owner[k] == NULL) continue;
         (void)ai_member_model(sim, owner[k], who[k], &model);
-        if (model == NULL) continue;
         mb = &owner[k]->m[who[k]];
+        if (model == NULL || !mb->alive) continue; /* 0x4EB22C, 0x45451D: the dead are not solid */
         memset(v, 0, sizeof *v);
-        v->model = model;
+        v->model  = model;
+        v->squad  = (int32_t)(owner[k] - ctx->actors.squads);
+        v->member = who[k];
         memcpy(v->pos, mb->hy.model.pos, sizeof v->pos);
         memcpy(v->mat, mb->hy.model.mat, sizeof v->mat);
         if (ow_marine_type(owner[k]->type)) {
@@ -3053,28 +2838,16 @@ int ow_ai_step(ow_sim *sim, uint32_t dt_ms)
     if (dt_ticks < 1) dt_ticks = 1;
     dt_s = (float)dt_ms * 0.001f;
 
-    ow_ua_impact_step(&ctx->actors, sim->clock_exact ? sim->clock.dt_ticks : dt_ticks);
+    ctx->actors.marines.left = sim->script_fx.left;
+    ctx->actors.carry_player = ai_carry_player;
+    ctx->actors.carry_user = sim;
 
-    /* 1. Evaluate DPC special volumes (hazards, currents, updrafts, switches, triggers) */
-    if (sim->has_dpc && (sim->dpc.volume_count > 0u || sim->dpc.volume_root_count > 0u)) {
-        for (i = 0u; i < OW_SIM_MAX_PLAYERS; i++) {
-            if ((int32_t)i == sim->local_player_slot) {
-                if (sim->player.hp > 0) {
-                    (void)ow_ai_check_player_volumes(sim, (int)i, dt_ms);
-                }
-            } else if (sim->players[i].active && sim->players[i].alive) {
-                (void)ow_ai_check_player_volumes(sim, (int)i, dt_ms);
-            }
-        }
-    }
-
-    /* 2. LOD-9 squad materialization */
+    /* 1. LOD-9 squad materialization */
     /* units_update_tick takes the frame's 70 Hz ticks (0x4CC53C) */
     ai_step_lod9(sim, ctx, sim->clock_exact ? sim->clock.dt_ticks : dt_ticks);
 
-    /* 3. Step every active alive AI squad (including SP player wingman squad) */
+    /* 2. Step every active alive AI squad (including SP player wingman squad) */
     ai_captive_begin(sim, ctx);
-    ctx->actors.marines.left = 0;
     for (i = 0u; i < sim->unit_count && i < OW_MIS_MAX_UNITS; i++) {
         ow_sim_unit *u = &sim->units[i];
         if (!u->active || !u->alive) {
@@ -3100,6 +2873,8 @@ int ow_ai_step(ow_sim *sim, uint32_t dt_ms)
 
     ow_marine_voice_tick(&ctx->actors.marines.voice, sim->clock.dt_ticks > 0 ? sim->clock.dt_ticks : dt_ticks);
     ow_ua_wings_step(&ctx->actors, sim->clock.dt_ticks > 0 ? sim->clock.dt_ticks : dt_ticks);
+    /* what flies about ages with the picture (0x4E409C, 0x433BE8), after everything that could need its place */
+    ow_ua_impact_step(&ctx->actors, sim->clock_exact ? sim->clock.dt_ticks : dt_ticks);
     ai_actor_noises(sim, ctx);
     return 1;
 }

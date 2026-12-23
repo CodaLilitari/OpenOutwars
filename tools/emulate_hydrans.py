@@ -392,11 +392,17 @@ class Hydrans:
         self.calls += [3, mix(*p, up, down)]
         h = mix(p[0] >> 9, p[1] >> 9, self.s["salt"])
         z = self.s["level"] + ((h >> 8) % 5 - 2) * self.s["rise"]
+        # it looks with a ray, whose answer goes where the probe's was, and the
+        # steering reads that again (0x418E9E)
         if h % 16 < self.s["holes"] or not p[2] - 32 * down <= z <= p[2] + 32 * up:
             self.put(self.ground, "<i i 3h xx i", 0, NO_GROUND, 0, 0, -4096, 0)
+            self.put(self.hit, "<I", 0)
             return self.ground
         steep = 700 if (h >> 12) % 16 < self.s["slopes"] else 3900
         n = ((h >> 16) % 1201 - 600, (h >> 20) % 1201 - 600, -steep)
+        self.put(self.hit, "<I", 5 if h >> 28 & 1 else 1)
+        self.put(self.hit + 0x14, "<3i", *n)
+        self.put(self.hit + 0x24, "<3i", p[0], p[1], z)
         self.put(self.ground, "<i i 3h xx i", 0, z, *n, h >> 28 & 1)
         return self.ground
 

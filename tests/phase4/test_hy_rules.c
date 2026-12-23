@@ -283,13 +283,16 @@ static void count_event(ow_hy_world *w, int32_t kind, int32_t a, int32_t b, int3
     g_event_args[4] = d;
 }
 
-static int g_ray_blocked;
-static int block_ray(void *user, const int32_t a[3], const int32_t b[3])
+/* What stands in the way of every look: a solid of that id (-1: of none), or
+ * with 5 the ground */
+static int g_ray_blocked, g_ray_kind = 1;
+static int block_ray(void *user, const int32_t a[3], const int32_t b[3], int *id)
 {
     (void)user;
     (void)a;
     (void)b;
-    return g_ray_blocked;
+    *id = g_ray_blocked > 0 ? g_ray_blocked : 0;
+    return g_ray_blocked != 0 ? g_ray_kind : 0;
 }
 
 /* ---- Hold (0x44523C) and the look (hydran_actor_tick 0x44893D) ---------- */
@@ -2148,11 +2151,13 @@ static void test_dropship_hold(void)
 }
 
 /* What takes a flyer longer than the scenes of test_hydran_squads.c */
-static int hidden(void *user, const int32_t a[3], const int32_t b[3])
+/* What is met on the way: 1 a solid, 5 the ground */
+static int hidden(void *user, const int32_t a[3], const int32_t b[3], int *id)
 {
     (void)a;
     (void)b;
-    return *(const int *)user ? -1 : 0;
+    *id = 0;
+    return *(const int *)user;
 }
 
 static void flyer_ready(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w, int32_t type, int32_t hp)
@@ -2185,6 +2190,10 @@ static void test_a_flyer_forgets(void)
     for (; !l.threatened && w.frame_count < 20u; w.frame_count++)
         ow_hy_flyer_tick(&l, &a, &w, &seed, NULL, NULL, 20);
     CHECK(l.threatened && l.sight && l.threat_frames == 0, "a flyer that sees its target is threatened");
+    behind = 5; /* 0x433278 asks for a solid */
+    for (i = 0; i < 50; i++, w.frame_count++)
+        ow_hy_flyer_tick(&l, &a, &w, &seed, NULL, NULL, 20);
+    CHECK(l.threatened && l.sight && l.threat_frames == 0, "the ground hides nobody from it");
     behind = 1;
     for (i = 0; i < 1504; i++, w.frame_count++) /* it looks in every fifth frame */
         ow_hy_flyer_tick(&l, &a, &w, &seed, NULL, NULL, 20);
@@ -2366,9 +2375,9 @@ static int count_shot(const ow_hy_world *w, const ow_hy_shot *shot)
 static void test_shots_at_cover(void)
 {
     static const struct {
-        int id, assassin, fires;
-    } cases[] = {{0, 0, 1},  {-1, 0, 0},   {1, 0, 0},    {3999, 0, 0}, {4000, 0, 1},
-                 {4999, 0, 1}, {5000, 0, 0}, {4000, 1, 0}, {0, 1, 1}};
+        int id, assassin, fires, ground;
+    } cases[] = {{0, 0, 1, 0},    {-1, 0, 0, 0},   {1, 0, 0, 0},    {3999, 0, 0, 0}, {4000, 0, 1, 0},
+                 {4999, 0, 1, 0}, {5000, 0, 0, 0}, {4000, 1, 0, 0}, {0, 1, 1, 0},    {-1, 0, 0, 1}};
     size_t i;
     for (i = 0; i < sizeof cases / sizeof cases[0]; i++) {
         ow_hy_laborer l;
@@ -2396,6 +2405,7 @@ static void test_shots_at_cover(void)
         w.ray_hit = block_ray;
         w.launch = count_shot;
         g_ray_blocked = cases[i].id;
+        g_ray_kind = cases[i].ground ? 5 : 1;
         g_cover_shots = 0;
         for (t = 0; t < 120; t++) {
             w.frame_count = (uint32_t)t;
@@ -2407,6 +2417,7 @@ static void test_shots_at_cover(void)
         CHECK(l.sight == (cases[i].id == 0) && l.target_in_cover == (cases[i].id >= 4000 && cases[i].id < 5000), what);
     }
     g_ray_blocked = 0;
+    g_ray_kind = 1;
 }
 
 static int some_actor(void *user, int32_t index, int32_t out[3])
@@ -2423,7 +2434,7 @@ static int some_actor(void *user, int32_t index, int32_t out[3])
  * whose. The squad's index is the target when its target is a unit. */
 static void test_guided_shots(void)
 {
-    enum { PLAYER_ACTOR = 50 };
+    enum { PLAYER_ACTOR = 50, MATE = 60 };
     static const struct {
         int weapon, kind, index;       /* the squad's target */
         int target, actor;             /* the member's own */
@@ -2432,9 +2443,9 @@ static void test_guided_shots(void)
     } cases[] = {
         {22, 2, 7, 1, 0, 1, 0, "a guided shot follows the player"},
         {22, 1, 7, 3, 7, 3, 7, "or the actor that is the squad's target"},
-        {33, 1, PLAYER_ACTOR, 2, 0, 1, PLAYER_ACTOR, "with a squadmate for a target it follows the one before him"},
-        {23, 1, 7, 2, 0, 3, 7, "whoever that was"},
-        {25, 2, 7, 2, 0, 2, 0, "unless another member has turned the squad to the player"},
+        {33, 1, PLAYER_ACTOR, 3, MATE, 1, PLAYER_ACTOR, "with a squadmate for a target it follows the one before him"},
+        {23, 1, 7, 3, MATE, 3, 7, "whoever that was"},
+        {25, 2, 7, 3, MATE, 3, MATE, "unless another member has turned the squad to the player"},
         {28, 1, 7, 5, 4, 3, 7, "a scripted target is the squad's too"},
         {34, 2, 7, 1, 0, 1, 0, "all six weapons do"},
         {27, 1, 7, 3, 7, 0, 0, "a mortar's shell follows nobody"},
@@ -2460,6 +2471,7 @@ static void test_guided_shots(void)
         w.player_actor = PLAYER_ACTOR;
         w.player_pos = there;
         w.has_mate = 1;
+        w.mate_actor = MATE;
         w.mate_pos[1] = 1100;
         w.order.nav[0] = 4;
         w.order_unit_pos = there;

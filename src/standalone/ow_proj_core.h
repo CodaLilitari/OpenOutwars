@@ -46,6 +46,7 @@ extern "C" {
 #define OW_PROJ_SEEKERS       20  /* 0xF8969C */
 #define OW_PROJ_BOLTS          3  /* 0xF8991C */
 
+#define OW_PROJ_COMET         40  /* thrown by the scripts (0x486F60), by no weapon */
 #define OW_PROJ_BOMBLET       41  /* what 11 and 29 burst into (0x4AD57C), eight at a time */
 #define OW_PROJ_BOMBLETS       8
 
@@ -62,6 +63,7 @@ typedef struct ow_proj_world_hit {
     int32_t normal[3];
     int32_t oid;  /* special_id (e.g. 0xFA0..0x1193 destructible, 0xC1E/0xC20 goal) */
     int32_t sid;  /* instance/sub-id */
+    ow_col_left left; /* by the last solid that it asked, hit or not */
 } ow_proj_world_hit;
 
 /* 0x4C68B8: exact Outwars fast 3D distance approximation */
@@ -184,7 +186,7 @@ int ow_proj_actor_segment_hit(const int32_t p0[3],
 /* 0x438070: the ground at most 320 units below pos, whatever its slope up to
  * 75 degrees, or a ramp's. 0 without any. */
 int ow_proj_ground_below(const ow_dpc_scene *scene, const ow_ramps_world *ramps,
-                         const int32_t pos[3], int32_t *z);
+                         ow_col_ramp_query *asked, const int32_t pos[3], int32_t *z);
 
 /* 0x4A8C4C: 1..8 steps from the new position p1 back toward p0 */
 int ow_proj_world_ray_test(const ow_dpc_scene *scene,

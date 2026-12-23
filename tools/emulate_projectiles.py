@@ -515,6 +515,7 @@ def camera_records(exe: Path) -> list[list[int]]:
 
 WALK_NAMED, PROBE_INIT, GROUND_BELOW, LEVEL_CONTACT, VIEW = 0x4DFCE4, 0x438244, 0x438070, 0x4A8C4C, 0x4C8F38
 SOLID = 1                      # the id of the level's solid part (0x420BE0)
+GRID_SET, GRID_SINCE = 0x4DFA10, 0x33847421   # the table of empty cells, and the levels that have one
 
 
 def level_emu(exe: Path, dpc: bytes) -> eul.Emu:
@@ -546,6 +547,8 @@ def level_emu(exe: Path, dpc: bytes) -> eul.Emu:
     emu.w32(0xF90018, world)
     emu.mu.mem_write(0x1353850, struct.pack("<9i", 4095, 0, 0, 0, 4095, 0, 0, 0, 4095))  # the shot's own part
     emu.call(PROBE_INIT)
+    stamp, grid = struct.unpack_from("<i", dpc, 8)[0], struct.unpack_from("<I", dpc, 0x1C)[0]
+    emu.call(GRID_SET, eax=grid if stamp > GRID_SINCE else 0)    # as environment_dpc_setup does (0x4209A0)
     stub(emu, 0x4EBFB4, 0)     # the ramps: none
     return emu
 

@@ -657,19 +657,6 @@ static void rs_upload_unit_textures(ow_render_scene *s, ow_renderer *ren)
     s->unit_textures_uploaded = 1;
 }
 
-static const char *rs_suit_dpc_name(int32_t suit_class, int32_t gender)
-{
-    static const char *const k_male[5] = {
-        "inf_ma.dpc", "scout_ma.dpc", "combat_ma.dpc", "assault_ma.dpc", "dread_ma.dpc"
-    };
-    static const char *const k_female[5] = {
-        "inf_fa.dpc", "scout_fa.dpc", "combat_fa.dpc", "assault_fa.dpc", "dread_fa.dpc"
-    };
-    if (suit_class < 0) suit_class = 0;
-    if (suit_class > 4) suit_class = 4;
-    return gender ? k_female[suit_class] : k_male[suit_class];
-}
-
 /* ---------------------------------------------------------------------------
  * 3D Primitive Drawing Helpers (Skybox, Spheres, Boxes, Cones, Ribbons, Flags)
  * --------------------------------------------------------------------------- */
@@ -1145,7 +1132,7 @@ static void rs_draw_squad(ow_render_scene *scene, ow_renderer *ren, const ow_sim
         ow_rs_stance at;
         if (!ow_ai_member_get(sim, ui, i, &v) || !v.shown) continue;
         rs_stand_at(&at, v.visual_pos, v.visual_ang);
-        sk = rs_get_or_load_skel(scene, mates ? rs_suit_dpc_name(sim->mission.suit, v.female)
+        sk = rs_get_or_load_skel(scene, mates ? ow_mis_suit_file(&sim->mission, sim->mission.suit, v.female)
                                               : sim->mission.units[ui].unit_file);
         if (sk == NULL) {
             rs_draw_fallback_unit(ren, at.pos, atan2f(at.axis[1][0], at.axis[1][1]) * (180.0f / OW_PI_F),
@@ -1361,7 +1348,7 @@ int ow_render_scene_load_mission(ow_render_scene *scene, const ow_sim *sim,
 
     /* Pre-warm suit & mission unit skeletons from units.ff */
     if (archives != NULL && archives->units_ff != NULL) {
-        (void)rs_get_or_load_skel(scene, rs_suit_dpc_name(sim->player.combat.suit_class,
+        (void)rs_get_or_load_skel(scene, ow_mis_suit_file(&sim->mission, sim->player.combat.suit_class,
                                                           sim->player.combat.gender));
         for (i = 0u; i < sim->mission.unit_count && i < OW_MIS_MAX_UNITS; i++) {
             if (sim->mission.units[i].unit_file[0] != '\0') {
@@ -1472,7 +1459,7 @@ int ow_render_scene_draw_frame(ow_render_scene *scene, const ow_sim *sim,
                       ((ow_sim_resolve_actions(&sim->input) & OW_SIM_ACT_JUMP) != 0u || sim->player.vel[2] > 60.0f));
         int cloaked = (sim->player.cloak_ms > 0 || sim->player.combat.cloak_ticks > 0);
         ow_rs_skel_entry *sk = rs_get_or_load_skel(scene,
-            rs_suit_dpc_name(sim->player.combat.suit_class, gender));
+            ow_mis_suit_file(&sim->mission, sim->player.combat.suit_class, gender));
         uint8_t white[4] = { 255u, 255u, 255u, 255u };
         uint8_t fb_col[4] = { 64u, 220u, 255u, 255u };
 
@@ -1538,7 +1525,7 @@ int ow_render_scene_draw_frame(ow_render_scene *scene, const ow_sim *sim,
         } else {
             tint[0] = 255u; tint[1] = 175u; tint[2] = 170u; tint[3] = 255u;
         }
-        sk = rs_get_or_load_skel(scene, rs_suit_dpc_name(rp->combat.suit_class, gender));
+        sk = rs_get_or_load_skel(scene, ow_mis_suit_file(&sim->mission, rp->combat.suit_class, gender));
         if (sk != NULL) {
             const ow_mc_motion *mc = scene->clip_loaded[gender][clip_id]
                                    ? &scene->clips[gender][clip_id] : NULL;

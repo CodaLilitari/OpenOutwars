@@ -8,7 +8,7 @@
  *   - ow_col_part_collide_world  <- part_collide_world     (0x4EAFF0)
  *   - ow_col_hierarchy_raycast   <- hierarchy_raycast      (0x4C8FD0 / 0x4C8F38)
  *   - ow_col_world_point_query   <- world_point_query      (0x4E32A0)
- *   - ow_col_ramps_ground_at     <- world_ground_at        (0x4EBFEC / 0x4EBFB4)
+ *   - ow_col_ramps_query         <- terrain_height_at      (0x4EBFB4, 0x4EBFEC)
  *   - ow_col_player_physics_step <- player_physics_collide (0x42F8E0)
  */
 
@@ -778,12 +778,12 @@ static int32_t col_hierarchy(const ow_dpc_scene *scene, const ow_col_visual *vis
                 if (radius > 0xB504) {
                     vis = 1;
                 } else {
-                    int64_t d0 = (int64_t)rd32_s(node + 4u) - (int64_t)work.pos[0];
-                    int64_t d1 = (int64_t)rd32_s(node + 8u) - (int64_t)work.pos[1];
-                    int64_t d2 = (int64_t)rd32_s(node + 0xCu) - (int64_t)work.pos[2];
-                    int64_t dist2 = d0 * d0 + d1 * d1 + d2 * d2;
-                    int64_t rlim = (int64_t)radius * (int64_t)radius + (int64_t)extra_r_sq;
-                    vis = (dist2 < rlim) ? 1 : 0;
+                    /* In 32 bits: some of what is far away passes as well. */
+                    int32_t d0 = wsub(rd32_s(node + 4u), work.pos[0]);
+                    int32_t d1 = wsub(rd32_s(node + 8u), work.pos[1]);
+                    int32_t d2 = wsub(rd32_s(node + 0xCu), work.pos[2]);
+                    int32_t dist2 = wadd(wadd(wmul(d0, d0), wmul(d1, d1)), wmul(d2, d2));
+                    vis = dist2 >= 0 && dist2 < wadd(wmul(radius, radius), extra_r_sq);
                 }
             }
             if (!vis) break;
@@ -812,15 +812,13 @@ static int32_t col_hierarchy(const ow_dpc_scene *scene, const ow_col_visual *vis
         case 2u: { /* LOD branch node */
             uint32_t cl = (uint32_t)work.shift & 31u;
             int32_t t0, t1, t2;
-            uint64_t dist64;
             uint32_t dist;
             int32_t bcnt, bi;
             if (!dpc_check_range(scene, work.node_off, 0x14u)) break;
             t0 = ashr32(wsub(rd32_s(node + 4u), work.pos[0]), cl);
             t1 = ashr32(wsub(rd32_s(node + 8u), work.pos[1]), cl);
             t2 = ashr32(wsub(rd32_s(node + 0xCu), work.pos[2]), cl);
-            dist64 = (uint64_t)((int64_t)t0 * t0 + (int64_t)t1 * t1 + (int64_t)t2 * t2);
-            dist = (dist64 > 0xFFFFFFFFu) ? 0xFFFFFFFFu : (uint32_t)dist64;
+            dist = (uint32_t)t0 * (uint32_t)t0 + (uint32_t)t1 * (uint32_t)t1 + (uint32_t)t2 * (uint32_t)t2;
             bcnt = rd32_s(node + 0x10u);
             if (bcnt <= 0 || bcnt > 64) break;
             if (!dpc_check_range(scene, work.node_off, 0x14u + (size_t)bcnt * 4u)) break;
@@ -1122,6 +1120,10 @@ static int32_t col_hierarchy(const ow_dpc_scene *scene, const ow_col_visual *vis
 
                 memset(cur_d, 0, sizeof(cur_d));
                 ow_col_mat3_mul_vec(m0, lpt, v0);
+                if (part->left != NULL) {
+                    part->left->set  = 1;
+                    part->left->side = v0[1];
+                }
                 cur_d[0] = wadd(rd32_s(node + 0x34u), v0[0]);
                 if (cur_d[0] > 0) {
                     cur_d[1] = wadd(rd32_s(node + 0x38u), v0[1]);
@@ -1494,10 +1496,17 @@ void ow_col_part_collide_world(const ow_dpc_scene *scene,
     r_sq = rad * rad;
 
     if (scene && test_terrain) {
+        for (i = 0; i < nprobes; i++) {
+            int32_t at[3];
+            int k;
+            ow_col_mat3_mul_vec_i16(part->rot, part->probes[i], at);
+            for (k = 0; k < 3; k++) at[k] = wadd(at[k], part->pos[k]);
+            if (ow_dpc_cell_empty(scene, at)) hits[i].hit = 2; /* 0x4EB0E0 */
+        }
         (void)ow_col_hierarchy_collide(scene, part, prev_rot, prev_pos, r_sq, hits);
     }
 
-    /* Reset CSG cutout markers (hit == 2) back to 0 (part_collide_world 0x4EAFF0) */
+    /* Reset those and the CSG cutout markers (hit == 2) back to 0 (part_collide_world 0x4EAFF0) */
     for (i = 0; i < nprobes; i++) {
         if (hits[i].hit == 2) {
             hits[i].hit = 0;
@@ -2081,10 +2090,11 @@ static int col_ray(const ow_dpc_scene *scene, const ow_col_joint *joint, const o
                     int32_t gy = rd32_s(grid + 0x10u);
                     int32_t gw = rd32_s(grid + 4u);
                     int32_t gh = rd32_s(grid + 8u);
-                    if (gw > 0 && gh > 0 &&
-                        col_clip_grid_segment(cstart, cend, gx, wadd(gx, gw),
-                                              gy, wadd(gy, gh)) &&
-                        col_ray_grid_walk(scene, grid_off, &rs, cstart, cend, qe.shift) &&
+                    const int inside = gw > 0 && gh > 0 &&
+                        col_clip_grid_segment(cstart, cend, gx, wadd(gx, gw), gy, wadd(gy, gh));
+                    if (inside)
+                        out->rows = (int32_t)((uint32_t)gh >> (((uint32_t)qe.shift + grid[0x1Au]) & 31u));
+                    if (inside && col_ray_grid_walk(scene, grid_off, &rs, cstart, cend, qe.shift) &&
                         rs.hit_tri != NULL) {
                         int32_t normal[3];
                         normal[0] = (int32_t)rd16_s(rs.hit_tri + 0u);
@@ -2161,20 +2171,22 @@ static int col_ray(const ow_dpc_scene *scene, const ow_col_joint *joint, const o
                 break;
 
             case 2u: {
-                uint64_t a64 = 0u, b64 = 0u, d64;
-                uint32_t dist;
+                /* The nearer end's distance picks the level of detail, in 32
+                 * bits. For the far end the original adds the start where it
+                 * should take it away, so a ray from far off misses what
+                 * stands at its end. */
+                uint32_t from = 0u, to = 0u, dist;
                 int32_t bcnt, bi;
                 if (!dpc_check_range(scene, qe.node_off, 0x14u)) break;
                 for (i = 0; i < 3; i++) {
                     int32_t c = rd32_s(rec + 4u + (size_t)i * 4u);
-                    int32_t x = ashr32(wsub(c, qe.pos[i]), (uint32_t)qe.shift);
-                    int32_t y = ashr32(wsub(c, wadd(qe.pos[i], ray_step(qe.dir[i], local_len))),
-                                       (uint32_t)qe.shift);
-                    a64 += (uint64_t)((int64_t)x * x);
-                    b64 += (uint64_t)((int64_t)y * y);
+                    int32_t x = ashr32(wsub(c, qe.pos[i]), (uint32_t)qe.shift & 31u);
+                    int32_t y = ashr32(wadd(wsub(c, ray_step(qe.dir[i], local_len)), qe.pos[i]),
+                                       (uint32_t)qe.shift & 31u);
+                    from += (uint32_t)x * (uint32_t)x;
+                    to += (uint32_t)y * (uint32_t)y;
                 }
-                d64 = (b64 < a64) ? b64 : a64;
-                dist = (d64 > 0xFFFFFFFFu) ? 0xFFFFFFFFu : (uint32_t)d64;
+                dist = (int32_t)to < (int32_t)from ? to : from;
                 bcnt = rd32_s(rec + 0x10u);
                 if (bcnt <= 0 || bcnt > 64) break;
                 if (!dpc_check_range(scene, qe.node_off, 0x14u + (size_t)bcnt * 4u)) break;
@@ -2608,6 +2620,8 @@ static void col_wpq_walk_root(const ow_dpc_scene *scene, size_t root_off,
                         out->subs[out->count] = (int16_t)(uint16_t)n[5u];
                     }
                     out->node_offsets[out->count] = (uint32_t)fr.node_off;
+                    /* 3 and more, as the doors' zones have it, do nothing */
+                    if (rd32_u(n + 8u) != 0u && n[6u] < 3u) out->tells |= 1u << out->count;
                     out->count++;
                 }
             }
@@ -2778,32 +2792,30 @@ static void col_ramp_local_uv(const uint8_t *ramp, int32_t dx, int32_t dy,
     *v = ashr32(wadd(wmul(dy, dir1), wmul(dir0, dx)), 12u);
 }
 
-int ow_col_ramps_ground_at(const ow_ramps_world *rw,
-                           const int32_t pos[3],
-                           const int32_t prev_pos[3],
-                           ow_col_ramp_ground *out)
+/* How high an annular ramp is at a place, whether the ramp reaches it or not */
+static int32_t col_ramp_height_there(const uint8_t *ramp, const int32_t at[2])
 {
-    int32_t gi, first, last, i;
-    int32_t ground, hit_ramp = -1;
-    const uint8_t *group;
-    int found = 0;
-    int32_t prev[3];
+    const int32_t dx = wsub(at[0], rd32_s(ramp + 0x18u)), dy = wsub(at[1], rd32_s(ramp + 0x1Cu));
+    const int32_t radius = col_isqrt32(wadd(wmul(dx, dx), wmul(dy, dy)));
+    return col_ramp_height_annular(ramp, radius, col_atan2_fixed(dx, dy));
+}
+
+int ow_col_ramps_query(const ow_ramps_world *rw, ow_col_ramp_query *q,
+                       const int32_t pos[3], ow_col_ramp_ground *out)
+{
+    int32_t gi, first, last, i, k;
+    int32_t ground, above, hit_ramp = -1;
+    const uint8_t *group, *known;
+    int32_t ahead[3];
 
     if (!out) return 0;
     memset(out, 0, sizeof(*out));
-    if (!rw || !rw->loaded || rw->group_count == 0u || rw->ramp_count == 0u || !pos) {
-        return 0;
-    }
+    if (!q || !pos) return 0;
 
-    if (prev_pos) {
-        prev[0] = prev_pos[0];
-        prev[1] = prev_pos[1];
-        prev[2] = prev_pos[2];
-    } else {
-        prev[0] = pos[0];
-        prev[1] = pos[1];
-        prev[2] = pos[2];
-    }
+    /* 0x4EBFB7: after a query that looked ahead, the height is an older one's */
+    for (k = 0; k < (q->ahead != 0u ? 2 : 3); k++) q->before[k] = q->at[k];
+    for (k = 0; k < 3; k++) q->at[k] = pos[k];
+    if (!rw || !rw->loaded || rw->group_count == 0u || rw->ramp_count == 0u) return 0;
 
     gi = col_world_group_at(rw, pos);
     if (gi < 0 || (uint32_t)gi >= rw->group_count) return 0;
@@ -2815,11 +2827,16 @@ int ow_col_ramps_ground_at(const ow_ramps_world *rw,
     if (first < 0) first = 0;
     if (last >= (int32_t)rw->ramp_count) last = (int32_t)rw->ramp_count - 1;
 
+    /* where he is after another step like the last one */
+    for (k = 0; k < 2; k++) ahead[k] = wsub(pos[k], wsub(q->before[k], pos[k]));
+    above = wadd(pos[2], 0xA0);
+    known = q->found != 0u && q->ramp < rw->ramp_count ? rw->ramps + (size_t)q->ramp * 40u : NULL;
+
     for (i = first; i <= last; i++) {
         const uint8_t *ramp = rw->ramps + (size_t)i * 40u;
         int hit = 0;
         if (ramp[0] == 2u) {
-            /* Annular ramp */
+            /* Annular ramp (0x4EC6B4) */
             int32_t dx = wsub(pos[0], rd32_s(ramp + 0x18u));
             int32_t dy = wsub(pos[1], rd32_s(ramp + 0x1Cu));
             int32_t ang = col_atan2_fixed(dx, dy);
@@ -2830,25 +2847,22 @@ int ow_col_ramps_ground_at(const ow_ramps_world *rw,
                 if (radius >= ramp_sxw(ramp, 0u) && radius <= ramp_sxw(ramp, 2u)) {
                     h = col_ramp_height_annular(ramp, radius, ang);
                     if (h > ground) {
-                        if (h < wadd(pos[2], 0xA0)) {
-                            ground = h;
+                        if (h < above) {
+                            q->ahead = 0u;
                             hit = 1;
                         } else {
-                            int32_t relx = wsub(dx, wsub(prev[0], pos[0]));
-                            int32_t rely = wsub(dy, wsub(prev[1], pos[1]));
-                            int32_t ang2 = col_atan2_fixed(relx, rely);
-                            int32_t rad2 = col_isqrt32(wadd(wmul(relx, relx), wmul(rely, rely)));
-                            int32_t h2 = col_ramp_height_annular(ramp, rad2, ang2);
-                            if (h2 < wadd(pos[2], 0xA0) || h2 < wadd(prev[2], 0xA0)) {
-                                ground = h;
+                            const int32_t h2 = col_ramp_height_there(ramp, ahead);
+                            if (h2 < above || h2 < wadd(q->before[2], 0xA0)) {
+                                q->ahead = 1u;
                                 hit = 1;
                             }
                         }
+                        if (hit) ground = h;
                     }
                 }
             }
         } else {
-            /* Rectangular (0) or Triangular (1) ramp */
+            /* Rectangular (0) or Triangular (1) ramp (0x4EC378) */
             int32_t dx = wsub(pos[0], rd32_s(ramp + 0x20u));
             int32_t dy = wsub(pos[1], rd32_s(ramp + 0x24u));
             int32_t u = 0, v = 0, h;
@@ -2863,41 +2877,56 @@ int ow_col_ramps_ground_at(const ow_ramps_world *rw,
                 if (tri_ok) {
                     h = col_ramp_height_rect(ramp, u, v);
                     if (h > ground) {
-                        if (wadd(pos[2], 0xA0) > h) {
-                            ground = h;
+                        if (above > h) {
+                            q->ahead = 0u;
                             hit = 1;
                         } else {
-                            int32_t dx2 = wsub(dx, wsub(prev[0], pos[0]));
-                            int32_t dy2 = wsub(dy, wsub(prev[1], pos[1]));
                             int32_t u2 = 0, v2 = 0, h2;
-                            col_ramp_local_uv(ramp, dx2, dy2, &u2, &v2);
+                            col_ramp_local_uv(ramp, wsub(ahead[0], rd32_s(ramp + 0x20u)),
+                                              wsub(ahead[1], rd32_s(ramp + 0x24u)), &u2, &v2);
                             h2 = col_ramp_height_rect(ramp, u2, v2);
-                            if (h2 < wadd(pos[2], 0xA0) || h2 < wadd(prev[2], 0xA0)) {
-                                ground = h;
+                            if (h2 < above || h2 < wadd(q->before[2], 0xA0)) {
+                                q->ahead = 1u;
                                 hit = 1;
+                            } else if (known != NULL && known[0] == 2u) {
+                                if (col_ramp_height_there(known, ahead) < above) {
+                                    q->ahead = 1u;
+                                    hit = 1;
+                                }
+                            } else if (known != NULL) {
+                                /* 0x4EC54E: the ramp of the last query, with the place on this one */
+                                hit = col_ramp_height_rect(known, u2, v2) < above;
                             }
                         }
+                        if (hit) ground = h;
                     }
                 }
             }
         }
-        if (hit) {
-            found = 1;
-            hit_ramp = i;
-        }
+        if (hit) hit_ramp = i;
     }
 
-    out->found       = found;
+    q->found         = hit_ramp >= 0;
+    out->found       = hit_ramp >= 0;
     out->ground_z    = ground;
     out->group_index = (uint16_t)gi;
-    if (found && hit_ramp >= 0) {
+    if (hit_ramp >= 0) {
         const uint8_t *ramp = rw->ramps + (size_t)hit_ramp * 40u;
+        q->ramp         = (uint16_t)hit_ramp;
         out->ramp_index = (uint16_t)hit_ramp;
         out->normal[0]  = (int16_t)(-rd16_s(ramp + 0xAu));
         out->normal[1]  = (int16_t)(-rd16_s(ramp + 0xCu));
         out->normal[2]  = (int16_t)(-rd16_s(ramp + 0xEu));
     }
-    return found;
+    return out->found;
+}
+
+int ow_col_ramps_ground_at(const ow_ramps_world *rw, const int32_t pos[3],
+                           const int32_t prev_pos[3], ow_col_ramp_ground *out)
+{
+    ow_col_ramp_query q = {0};
+    if (pos != NULL) memcpy(q.at, prev_pos != NULL ? prev_pos : pos, sizeof q.at);
+    return ow_col_ramps_query(rw, &q, pos, out);
 }
 
 /* ---------------------------------------------------------------------------

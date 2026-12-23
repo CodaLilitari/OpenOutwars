@@ -278,6 +278,12 @@ void ow_body_camera_spawn(ow_body_camera *cam, const int32_t pos[3])
 void ow_body_camera_step(ow_body_camera *cam, const int32_t pos[3], ow_body_state *b,
                          const ow_dpc_scene *level, const ow_body_clock *clk)
 {
+    int16_t own[3];
+    memcpy(own, b->angles, sizeof own);
+    if (b->carried) { /* it follows the body, wherever somebody has taken that */
+        pos = b->carried_to;
+        memcpy(b->angles, b->carried_ang, sizeof b->angles);
+    }
     if (cam->view == OW_VIEW_FIRST) {
         cam->pos[0] = pos[0];
         cam->pos[1] = pos[1];
@@ -290,6 +296,7 @@ void ow_body_camera_step(ow_body_camera *cam, const int32_t pos[3], ow_body_stat
             camera_follow(cam, pos, b, level, clk);
         ow_body_angles_wrap_i16(b->view);
     }
+    memcpy(b->angles, own, sizeof b->angles);
     if (b->view_jolt) {
         b->view[0] = (int16_t)(b->view[0] + b->view_jolt);
         b->view_jolt = -(b->view_jolt * 2 / 3);
@@ -402,7 +409,7 @@ int16_t ow_body_mis_deg_to_ow(int32_t deg)
     int32_t a;
     if (d < 0) d += 360;
     a = (int32_t)(((int64_t)d << 12) / 360);
-    return ow_body_angle_wrap_16(a);
+    return (int16_t)a;
 }
 
 /* ---------------------------------------------------------------------------
@@ -510,40 +517,37 @@ void ow_body_init_for_suit(ow_body_state *b, int suit_cls,
     /* 0x42EE5A starts wait7 directly via 0x414E5C, with no delay.
      * Both idle counters start at zero. */
     b->posture      = 24u;
+    b->posture_rate = 8;
     b->ground_z     = OW_COL_NO_GROUND_Z;
     b->clearance    = 0;
     body_set_suit_params(b, suit_cls);
 
-    if (pos != NULL) {
-        for (k = 0; k < 3; k++) {
-            b->prev_pos[k]      = pos[k];
-            b->last_safe_pos[k] = pos[k];
-        }
-    }
+    /* prev_pos stays (0, 0, 0): what he meets in his first step, he meets on the
+     * way from there. */
+    if (pos != NULL)
+        for (k = 0; k < 3; k++) b->last_safe_pos[k] = pos[k];
     if (angles_ow != NULL) {
         for (k = 0; k < 3; k++) {
-            b->angles[k]      = ow_body_angle_wrap_16((int32_t)angles_ow[k]);
-            b->move_angles[k] = b->angles[k];
-            b->prev_angles[k] = b->angles[k];
-            b->view[k]        = b->angles[k];
+            /* 0 to 4095 as the mission has it: his first step still goes by that,
+             * and one in the air goes on by it until he comes down */
+            b->angles[k]      = angles_ow[k];
+            b->move_angles[k] = angles_ow[k];
+            b->view[k]        = ow_body_angle_wrap_16((int32_t)angles_ow[k]);
         }
     }
     b->view_rate = 2;
     ow_col_angles_to_matrix(b->angles, b->rot);
     ow_col_angles_to_matrix(b->move_angles, b->move_rot);
-    memcpy(b->obj_rot, b->rot, sizeof(b->obj_rot));
+    /* Whatever way he faces, his first tick's probes come from angles of zero,
+     * and to a visual that stands as it was made: not turned, 0xFFF for one. */
+    b->obj_rot[0] = b->obj_rot[4] = b->obj_rot[8] = 0xFFF;
 
     if (start_glider) {
-        /* 0x42EDAC / 0x472D09: ANUB03 glider start: wings deployed, vy = 0x2F0 (752), airborne = 1 */
+        /* 0x42EDAC / 0x472D09: ANUB03 glider start: wings deployed, vy = 0x2F0 (752).
+         * That he is in the air is found out in the first step. */
         b->glider_active   = 1u;
         b->glider_anim_cnt = 8;
-        b->airborne        = 1u;
-        b->prev_airborne   = 1u;
         b->vel[1]          = 0x2F0;
-    } else {
-        b->glider_active = 0u;
-        b->airborne      = 0u;
-        b->prev_airborne = 0u;
     }
 }
 
@@ -599,13 +603,12 @@ static void body_glider_flip_angles(ow_body_state *b, int sub_roll_262)
 /* 0x42F568: player_dead_body_tick (from outwars.exe disassembly) */
 static void body_dead_tick(ow_body_state *b, const int32_t pos[3], int32_t scale)
 {
-    if (b->glider_active != 0u && b->killzone_hit == 0u) {
+    if (b->killzone_hit != 0u) b->hidden = 1u;
+    if (b->hidden != 0u) return;
+    if (b->glider_active != 0u) {
         int32_t vy = b_wadd(b->vel[1], b->dead_glider_accel * 2);
         int32_t lim = b->glider_max * 2;
         b->vel[1] = (vy > lim) ? lim : vy;
-        return;
-    }
-    if (b->killzone_hit != 0u) {
         return;
     }
 
@@ -625,6 +628,7 @@ static void body_dead_tick(ow_body_state *b, const int32_t pos[3], int32_t scale
     } else {
         b->vel[2] = 0;
     }
+    b->jet_active = 0u;
 }
 
 /* 0x42B9D4: player_angles_integrate (mission.c:22017-22057) */
@@ -722,14 +726,25 @@ static void body_slide_push_turn(ow_body_state *b, const ow_col_hit *hit,
     }
 }
 
+static void body_hurt(const ow_body_control_context *ctx, ow_body_hurt source, int raw, int minimum)
+{
+    if (ctx != NULL && ctx->hurt != NULL)
+        ctx->hurt(ctx->user, ctx->slot, (int)source, raw, minimum);
+}
+
+static void body_place(const ow_body_control_context *ctx, ow_body_place what, int32_t number)
+{
+    if (ctx != NULL && ctx->place != NULL) ctx->place(ctx->user, ctx->slot, (int)what, number);
+}
+
 /* 0x42F8E0: player_physics_collide (mission.c:22204-22855) */
 static void body_physics_collide(ow_body_state *b, int32_t pos[3],
                                  int turn_l_key, int turn_r_key,
-                                 int32_t scale,
+                                 int32_t scale, int32_t dt_ticks,
                                  const ow_dpc_scene *scene,
                                  const ow_ramps_world *ramps,
                                  ow_body_rand15_fn rng_fn, void *rng_user,
-                                 const ow_col_crowd *crowd, ow_body_tick_events *ev)
+                                 const ow_body_control_context *ctx, ow_body_tick_events *ev)
 {
     ow_col_part part;
     ow_col_hit hits[OW_COL_MAX_PROBES];
@@ -737,7 +752,7 @@ static void body_physics_collide(ow_body_state *b, int32_t pos[3],
     int32_t prev_rot[9];
     int32_t prev_pos_lifted[3];
     int32_t acc_vec[3] = { 0, 0, 0 };
-    int32_t pinch_vec[3] = { 0, 0, 0 };
+    int32_t *pinch_vec = b->squeeze;
     int pinch_fl = 0;
     int k;
 
@@ -749,7 +764,10 @@ static void body_physics_collide(ow_body_state *b, int32_t pos[3],
     /* Stage 1: world_point_query zone triggers (mission.c:22227-22469) */
     if (scene != NULL) {
         if (scene->raw_data != NULL) {
+            uint32_t z;
             ow_col_world_point_query(scene, pos, &pq);
+            for (z = 0u; z < pq.count; z++)
+                if (pq.tells >> z & 1u) body_place(ctx, OW_BODY_PLACE_TELLS, (int32_t)pq.node_offsets[z]);
         } else if (scene->volume_count > 0u) {
             uint32_t vi;
             for (vi = 0u; vi < scene->volume_count && pq.count < OW_COL_MAX_VOL_HITS; vi++) {
@@ -769,13 +787,16 @@ static void body_physics_collide(ow_body_state *b, int32_t pos[3],
                 b->in_water = 1u;
                 b->water_frames = (int16_t)(b->water_frames + 1);
                 ev->in_water = 1;
+                if ((uint16_t)b->water_frames == 1u) body_place(ctx, OW_BODY_PLACE_SPLASH, 0);
                 if (t0 == 0x1648 || t1 == 0x1648) {
                     ev->in_acid = 1;
                     if (b_rand15(rng_fn, rng_user) < 0x800) {
                         ev->acid_dmg = 1;
+                        body_hurt(ctx, OW_BODY_HURT_ACID, 1, 1);
                     }
                 }
             } else {
+                if (b->in_water != 0u) body_place(ctx, OW_BODY_PLACE_SPLASH, 0);
                 b->in_water = 0u;
                 b->water_frames = 0;
             }
@@ -797,12 +818,24 @@ static void body_physics_collide(ow_body_state *b, int32_t pos[3],
             if (t0 == 0x1645 || t1 == 0x1645) ev->close_view = 1;
 
             /* Lava (0x1647) & Killzone (0x15E1) */
-            if (t0 == 0x1647 || t1 == 0x1647) ev->in_lava = 1;
+            if (t0 == 0x1647 || t1 == 0x1647) {
+                ev->in_lava = 1;
+                body_hurt(ctx, OW_BODY_HURT_OTHER, dt_ticks / 2 + 1, dt_ticks / 4 + 1);
+            }
+            if (t0 == 0x164E || t1 == 0x164E) body_place(ctx, OW_BODY_PLACE_AREA, 0x164E);
+            if (t0 == 0x164F || t1 == 0x164F) body_place(ctx, OW_BODY_PLACE_AREA, 0x164F);
             if (t0 == 0x15E1 || t1 == 0x15E1) {
                 b->killzone_hit = 1u;
                 ev->in_killzone = 1;
+                body_hurt(ctx, OW_BODY_HURT_OTHER, 500, 500);
             }
+            /* whichever of the two places it is, the number is the first one's */
+            if (t0 == 0x1B63 || t1 == 0x1B63) body_place(ctx, OW_BODY_PLACE_DOOR, pq.subs[0]);
+            if (t0 == 0x1B69 || t1 == 0x1B69) body_place(ctx, OW_BODY_PLACE_LOCK, pq.subs[0]);
+            if (t0 == 0x1B6B || t1 == 0x1B6B) body_place(ctx, OW_BODY_PLACE_SHUT, 3);
+            if (t0 == 0x1B68 || t1 == 0x1B68) body_place(ctx, OW_BODY_PLACE_LIFT, 0);
         } else {
+            if (b->in_water != 0u) body_place(ctx, OW_BODY_PLACE_SPLASH, 0);
             b->in_water     = 0u;
             b->water_frames = 0;
             b->in_updraft   = 0u;
@@ -824,17 +857,25 @@ static void body_physics_collide(ow_body_state *b, int32_t pos[3],
     prev_pos_lifted[2] = b_wadd(b->prev_pos[2], b->airborne != 0u ? 0x40 : 0x20);
     ow_col_part_collide_world(scene, &part, prev_rot, prev_pos_lifted, 1, hits);
 
-    ow_col_collide_crowd(crowd, &part, prev_rot, prev_pos_lifted, hits);
+    ow_col_collide_crowd(ctx != NULL ? ctx->crowd : NULL, &part, prev_rot, prev_pos_lifted, hits);
 
-    /* Stage 3: dead glider impact check (mission.c:22538-22559) */
-    if (b->dead != 0u && b->glider_active != 0u) {
-        for (k = 0; k < 6; k++) {
-            if (hits[k].hit != 0) {
-                body_slide_push_turn(b, &hits[k], turn_l_key, turn_r_key, scale, acc_vec);
-                b->vel[0] = b->vel[1] = b->vel[2] = 0;
-                b->ang_vel[0] = b->ang_vel[1] = b->ang_vel[2] = 0;
-                return;
+    /* Stage 3: what he has walked into, and the end of a dead glider (mission.c:22525-22559) */
+    for (k = 0; k < 6; k++) {
+        if (hits[k].hit == 0) continue;
+        if (hits[k].special_id >= 2500 && hits[k].special_id < 3000) {
+            body_place(ctx, OW_BODY_PLACE_ITEM, hits[k].special_id);
+            return;
+        }
+        if (hits[k].special_id == 0x1B65) body_place(ctx, OW_BODY_PLACE_KEY, 0);
+        if (b->dead != 0u && b->glider_active != 0u) {
+            body_slide_push_turn(b, &hits[k], turn_l_key, turn_r_key, scale, acc_vec);
+            b->vel[0] = b->vel[1] = b->vel[2] = 0;
+            b->ang_vel[0] = b->ang_vel[1] = b->ang_vel[2] = 0;
+            if (b_rand15(rng_fn, rng_user) < 0x1F40) { /* a burst: its size and two places */
+                int n;
+                for (n = 0; n < 13; n++) (void)b_rand15(rng_fn, rng_user);
             }
+            return;
         }
     }
 
@@ -994,7 +1035,7 @@ static void body_physics_collide(ow_body_state *b, int32_t pos[3],
 
         memset(&rg, 0, sizeof(rg));
         if (ramps != NULL && ramps->loaded) {
-            (void)ow_col_ramps_ground_at(ramps, pos, b->prev_pos, &rg);
+            (void)ow_col_ramps_query(ramps, &b->ramp_query, pos, &rg);
         }
 
         if (lift != 0) {
@@ -1044,9 +1085,10 @@ static void body_physics_collide(ow_body_state *b, int32_t pos[3],
                 pos[k] = b_wadd(pos[k], push4[k]);
             }
         }
-        /* Original quirk at 0x43134A: reads hits[3].nz for glider pitch */
+        /* Original quirk at 0x43134A: reads the front probe's normal, whether
+         * that has met anything or not (0x4EB05C clears the rest of it) */
         if (b->glider_active != 0u) {
-            int32_t nz3 = hits[3].normal[2];
+            int32_t nz3 = hits[3].hit != 0 || ctx == NULL ? hits[3].normal[2] : ctx->left;
             if (nz3 < -0x71)     b->ang_vel[0] = -0xB40;
             else if (nz3 > 0x71) b->ang_vel[0] = 0xB40;
         }
@@ -1068,6 +1110,7 @@ static void body_physics_collide(ow_body_state *b, int32_t pos[3],
     /* Glider crash (mission.c:22826-22851) */
     if (b->glider_crash != 0u && b->glider_active != 0u) {
         ev->glider_crashed  = 1;
+        body_hurt(ctx, OW_BODY_HURT_CRASH, 20, 1);
         b->angles[0]        = 0;
         b->angles[1]        = 0;
         b->ang_vel[0]       = 0;
@@ -1079,7 +1122,7 @@ static void body_physics_collide(ow_body_state *b, int32_t pos[3],
         b->roll_l           = 0u;
         b->roll_r           = 0u;
         b->glider_active    = 0u;
-        b->glider_stalled   = 0u;
+        /* if they had stalled (+0x22), the next ones begin that way */
     }
 
     if (b->any_collision == 0u) {
@@ -1089,20 +1132,32 @@ static void body_physics_collide(ow_body_state *b, int32_t pos[3],
     }
 }
 
+/* The suits' motions, a man's and a woman's (motion.ff, slot maps at 0x5278E0
+ * and 0x527958): how many frames, two ticks each at a rate of 8. */
+static const uint16_t BODY_MOTION_FRAMES[2][30] = {
+    {221, 14, 14, 14, 33, 35, 18, 19, 17, 20, 61, 66, 39, 77, 26,
+     36, 65, 124, 90, 55, 141, 233, 114, 89, 136, 136, 133, 131, 93, 233},
+    {326, 17, 17, 17, 28, 20, 17, 17, 18, 20, 45, 115, 28, 81, 42,
+     36, 49, 241, 111, 61, 189, 262, 61, 43, 60, 360, 240, 490, 311, 306}
+};
+
+int ow_body_motion_loops(int clip) /* what motion_load (0x414F30) leaves at +0x17C */
+{
+    return clip != 3 && clip != 10 && clip != 12 && clip < 15;
+}
+
+static int32_t body_posture_period(const ow_body_state *b)
+{
+    const int32_t rate = b->posture_rate > 0 ? b->posture_rate : 8;
+    return (BODY_MOTION_FRAMES[b->motion_female != 0u][b->posture] * 2 - 1) * 8 / rate;
+}
+
 /* The player checks 0x415B0C on the incoming motion before starting a
- * new one. Looping clips always qualify, one-shots must reach their end.
- * Periods are 2 * frames - 1 at speed 8. Only the one-shots need lengths
- * here (motion.ff, male/female slot maps at 0x5278E0 and 0x527958). */
+ * new one. Looping clips always qualify, one-shots must reach their end. */
 static int body_posture_ready(const ow_body_state *b)
 {
-    static const uint16_t frames[2][30] = {
-        {[3] = 14, [10] = 61, [12] = 39, [21] = 233, 114, 89, 136, 136, 133, 131, 93, 233},
-        {[3] = 17, [10] = 45, [12] = 28, [21] = 262, 61, 43, 60, 360, 240, 490, 311, 306}
-    };
-    int n;
-    if (b->posture >= 30u) return 0;
-    n = frames[b->motion_female != 0u][b->posture];
-    return n == 0 || b->posture_time >= n * 2 - 1;
+    return b->posture < 30u &&
+           (ow_body_motion_loops(b->posture) || b->posture_time >= body_posture_period(b));
 }
 
 int32_t ow_body_motion_delay(int clip)
@@ -1115,29 +1170,29 @@ int32_t ow_body_motion_delay(int clip)
 }
 
 /* 0x416434. Posture selection participates in the gameplay random stream
- * even in a headless simulation. The player motion advances at 0x47117C
- * after selection, unlike the independent marine idle clock. */
-static void body_posture_step(ow_body_state *b, int input, int32_t dt, int landing,
-                              ow_body_rand15_fn rng_fn, void *rng_user, ow_body_tick_events *ev)
+ * even in a headless simulation. */
+static uint8_t body_posture_pick(ow_body_state *b, int32_t dt, int landing,
+                                 ow_body_rand15_fn rng_fn, void *rng_user, ow_body_tick_events *ev)
 {
-    uint8_t next = b->posture;
-    int ready;
-    if (b->dead) return;
-    if (input) {
-        b->idle_time = 0;
-        b->idle_limit = 600;
-    } else {
-        b->idle_time = (uint16_t)(b->idle_time + (uint16_t)dt);
+    const uint8_t was = b->posture;
+    uint8_t next = was;
+    if (b->dead != 0u) {
+        if (b->dead_init != 0u) {
+            b->dead_init = 0u;
+            next = b->death_posture;
+        }
+        if (b->clearance <= 0x60 && was == 14u) next = 15; /* he has come down */
+        return next;
     }
-    ready = body_posture_ready(b);
     if (!b->airborne) {
         if (b->walk_flag) next = b->back_flag ? 5u : 4u;
         if (b->run_flag) next = b->back_flag ? 9u : 8u;
         if (b->strafe_l) next = 6u;
         else if (b->strafe_r) next = 7u;
+        if (b->strafe_l || b->strafe_r) b->posture_rate = 11;
         if (!b->walk_flag && !b->run_flag && !b->back_flag && !b->turn_l && !b->turn_r &&
             !b->strafe_l && !b->strafe_r && !b->quickturn &&
-            (ready || (b->crouch_flag && b->vel[1] == 0))) next = 0;
+            (body_posture_ready(b) || (b->crouch_flag && b->vel[1] == 0))) next = 0;
         if (b->stop_anim_flag && !b->quickturn && b->vel[1] > 0) {
             next = 10;
             b->stop_anim_flag = 0;
@@ -1146,14 +1201,14 @@ static void body_posture_step(ow_body_state *b, int input, int32_t dt, int landi
     }
     if (b->jet_active || (b->airborne && b->clearance > 160)) next = 11;
     if (!b->airborne && (b->turn_l || b->turn_r)) {
-        if (b->posture == 0 || b->posture >= 21) next = 1;
-        if (b->posture == 10 && ready) next = b->turn_r ? 2u : 1u;
+        if (was == 0 || was >= 21) next = 1;
+        if (was == 10 && body_posture_ready(b)) next = b->turn_r ? 2u : 1u;
     }
     if (landing) next = (uint8_t)landing;
     if (b->glider_active) next = 13;
-    if (b->fall_death_timer_4612) next = 14;
+    if (b->fall_death_timer_4612 || b->held) next = 14;
 
-    if (!b->glider_active && b->idle_time >= b->idle_limit && ready) {
+    if (!b->glider_active && b->idle_time >= b->idle_limit && body_posture_ready(b)) {
         int pick = b_rand15(rng_fn, rng_user) & 3;
         if (b->idle_time >= 7200u) {
             pick += b->fidget_index + 1;
@@ -1174,9 +1229,36 @@ static void body_posture_step(ow_body_state *b, int input, int32_t dt, int landi
         }
         b->idle_limit = (uint16_t)(b->idle_time + 300 + (b_rand15(rng_fn, rng_user) >> 6));
     }
-    if (next != b->posture) {
+    return next;
+}
+
+/* That choice, and then the motion itself, which advances at 0x47117C (0x41580C)
+ * after it, unlike the independent marine idle clock. */
+static void body_posture_step(ow_body_state *b, int input, int32_t dt, int landing,
+                              ow_body_rand15_fn rng_fn, void *rng_user, ow_body_tick_events *ev)
+{
+    uint8_t next;
+    if (input) {
+        b->idle_time = 0;
+        b->idle_limit = 600;
+    } else {
+        b->idle_time = (uint16_t)(b->idle_time + (uint16_t)dt);
+    }
+    b->posture_rate = 8;
+    next = body_posture_pick(b, dt, landing, rng_fn, rng_user, ev);
+    if (next != b->posture)
+        b->posture_new = 1u;
+    else if (next != 0u || !b->crouch_flag) /* one who stands and fires begins again and again */
+        b->posture_new = 0u;
+    if (b->posture_new) {
         b->posture = next;
         b->posture_time = -ow_body_motion_delay(next);
+    }
+    if (b->in_water && !b->dead) b->posture_rate >>= 1;
+    {
+        const int32_t period = body_posture_period(b);
+        if (b->posture_time >= period)
+            b->posture_time = ow_body_motion_loops(b->posture) ? b->posture_time - period : period;
     }
     b->posture_time = b_wadd(b->posture_time, dt);
 }
@@ -1223,8 +1305,27 @@ void ow_body_control_tick(ow_body_state *b,
     int k_strf_r = ((actions & OW_SIM_ACT_STRAFE_RIGHT) != 0u) ? 1 : 0;
     int k_fire   = ((actions & OW_SIM_ACT_FIRE_PRIMARY) != 0u) ? 1 : 0;
 
+    int gliding, adrift, n;
+
     memset(ev, 0, sizeof(*ev));
     if (b == NULL || pos == NULL) return;
+    gliding = b->glider_active != 0u;
+    /* 0x47117C ticks somebody who is held on input slot 1, which is a player
+     * on the network and in single player nobody: no key is down, but what
+     * the last ones have set in motion goes on, his fuel stands still
+     * (0x429C8E, 0x42A8F8), and he does not look around. */
+    adrift = b->held != 0u;
+    if (adrift) {
+        k_turn_l = b->turn_l;
+        k_turn_r = b->turn_r;
+        k_strf_l = gliding ? b->roll_l : b->strafe_l;
+        k_strf_r = gliding ? b->roll_r : b->strafe_r;
+        k_fwd    = gliding ? b->pitch_u : (b->walk_flag || b->run_flag) && !b->back_flag;
+        k_back   = gliding ? b->pitch_d : b->back_flag;
+        k_walk   = !gliding && b->walk_flag;
+        k_jet    = b->jet_active;
+        k_fire   = 0;
+    }
     if (b->glider_active) b->roll_keys = (uint8_t)(k_strf_l || k_strf_r);
 
     /* Standalone mouse delta support (preserves exact mouse_dx * 0.25f, mouse_dy * 0.20f) */
@@ -1245,7 +1346,9 @@ void ow_body_control_tick(ow_body_state *b,
         }
     }
 
-    /* Movement control: Glider (body[0x05] != 0) vs Walking/Jumpjet (body[0x05] == 0) */
+    /* Movement control: Glider (body[0x05] != 0) vs Walking/Jumpjet (body[0x05] == 0).
+     * What reads a pair of opposite keys (0x42C314, 0x42CAE4, 0x42D094 and
+     * 0x42DD84) takes both of them, but it is called for each that is down. */
     if (b->glider_active != 0u) {
         if (b->glider_anim_cnt < 8) {
             b->glider_anim_cnt = (int16_t)(b->glider_anim_cnt + 1);
@@ -1258,26 +1361,16 @@ void ow_body_control_tick(ow_body_state *b,
                 ((b->air_yaw_rate * b->vel[1]) / b->glider_max) / 3;
             int16_t tr16 = (int16_t)turn_rate;
 
-            if (k_turn_l && b->glider_inverted == 0u) {
-                b->turn_l = 1u;
-                b->ang_vel[2] = ow_body_approach_i32(b->ang_vel[2], -(int32_t)tr16, 10, scale);
-                if (b->glider_roll_lock == 0u && b->glider_flip == 0u) {
+            b->turn_l = k_turn_l && b->glider_inverted == 0u;
+            b->turn_r = k_turn_r && b->glider_inverted == 0u;
+            for (n = 0; n < (adrift ? 1 : b->turn_l + b->turn_r); n++) {
+                for (int right = 0; right < 2; right++) {
+                    if (!(right ? k_turn_r : k_turn_l)) continue;
+                    b->ang_vel[2] = ow_body_approach_i32(b->ang_vel[2], right ? tr16 : -(int32_t)tr16, 10, scale);
+                    if (b->glider_roll_lock != 0u || b->glider_flip != 0u) continue;
                     b->ang_vel[1] = 0;
-                    b->angles[1]  = (int16_t)ow_body_approach_i32((int32_t)b->angles[1], 0x31C, 10, scale);
+                    b->angles[1]  = (int16_t)ow_body_approach_i32((int32_t)b->angles[1], right ? -0x31C : 0x31C, 10, scale);
                 }
-            } else {
-                b->turn_l = 0u;
-            }
-
-            if (k_turn_r && b->glider_inverted == 0u) {
-                b->turn_r = 1u;
-                b->ang_vel[2] = ow_body_approach_i32(b->ang_vel[2], (int32_t)tr16, 10, scale);
-                if (b->glider_roll_lock == 0u && b->glider_flip == 0u) {
-                    b->ang_vel[1] = 0;
-                    b->angles[1]  = (int16_t)ow_body_approach_i32((int32_t)b->angles[1], -0x31C, 10, scale);
-                }
-            } else {
-                b->turn_r = 0u;
             }
 
             if (!k_turn_l && !k_turn_r) {
@@ -1292,20 +1385,13 @@ void ow_body_control_tick(ow_body_state *b,
             /* Glider pitch (0x42CAE4, mission.c:21897-21918 & 24169-24252)
              * Note: k_fwd -> 0x29 (body[0x47] pull nose up), k_back -> 0x28 (body[0x48] nose down) */
             if (b->glider_inverted == 0u) {
-                if (k_fwd && !k_walk) {
-                    b->pitch_u = 1u;
-                    b->ang_vel[0] = ow_body_approach_i32(b->ang_vel[0], -b->glider_pitch_rate, 10, scale);
-                } else {
-                    b->pitch_u = 0u;
-                }
-                if (k_back) {
-                    b->pitch_d = 1u;
-                    /* 0x42CAE4: only runs else-if when !(k_fwd && !k_walk) */
-                    if (!(k_fwd && !k_walk)) {
-                        b->ang_vel[0] = ow_body_approach_i32(b->ang_vel[0], b->glider_pitch_rate, 10, scale);
-                    }
-                } else {
-                    b->pitch_d = 0u;
+                b->pitch_u = k_fwd && !k_walk;
+                b->pitch_d = k_back != 0;
+                /* with both keys down his nose goes up, and that twice as fast */
+                for (n = 0; n < b->pitch_u + b->pitch_d; n++) {
+                    const int up = b->pitch_u != 0u && (n == 0 || !adrift);
+                    b->ang_vel[0] = ow_body_approach_i32(b->ang_vel[0], up ? -b->glider_pitch_rate : b->glider_pitch_rate,
+                                                         10, scale);
                 }
                 /* Exact 0x428980 line 24228: damps vpitch when neither yaw key is held! */
                 if (!k_turn_l && !k_turn_r && b->ang_vel[0] != 0 &&
@@ -1314,7 +1400,9 @@ void ow_body_control_tick(ow_body_state *b,
                 }
             } else {
                 b->ang_vel[0] = ow_body_approach_i32(b->ang_vel[0], -b->glider_pitch_rate, 2, scale);
-                if (k_strf_l || k_back) {
+                if (adrift) {
+                    /* 0x429FD1 leaves that out */
+                } else if (k_strf_l || k_back) {
                     body_glider_flip_angles(b, 0);
                 } else if (k_strf_r) {
                     body_glider_flip_angles(b, 1);
@@ -1324,20 +1412,18 @@ void ow_body_control_tick(ow_body_state *b,
             /* Glider roll (0x42D094, mission.c:21921-21944 & 24255-24325) */
             if (b->glider_inverted == 0u && b->glider_roll_lock == 0u &&
                 b->glider_stalled == 0u && !k_turn_l && !k_turn_r) {
-                if (k_strf_l) {
-                    int32_t r = b_wadd(b->ang_vel[1], b->roll_accel);
-                    b->roll_l = 1u;
-                    b->ang_vel[1] = (r > b->glider_roll_rate) ? b->glider_roll_rate : r;
-                } else {
-                    b->roll_l = 0u;
-                }
-                if (k_strf_r) {
-                    int32_t r = b_wsub(b->ang_vel[1], b->roll_accel);
-                    int32_t lim = b_wneg(b->glider_roll_rate);
-                    b->roll_r = 1u;
-                    b->ang_vel[1] = (r < lim) ? lim : r;
-                } else {
-                    b->roll_r = 0u;
+                b->roll_l = k_strf_l != 0;
+                b->roll_r = k_strf_r != 0;
+                for (n = 0; n < (adrift ? 1 : b->roll_l + b->roll_r); n++) {
+                    const int32_t lim = b_wneg(b->glider_roll_rate);
+                    if (k_strf_l) {
+                        const int32_t r = b_wadd(b->ang_vel[1], b->roll_accel);
+                        b->ang_vel[1] = (r > b->glider_roll_rate) ? b->glider_roll_rate : r;
+                    }
+                    if (k_strf_r) {
+                        const int32_t r = b_wsub(b->ang_vel[1], b->roll_accel);
+                        b->ang_vel[1] = (r < lim) ? lim : r;
+                    }
                 }
             }
 
@@ -1352,7 +1438,7 @@ void ow_body_control_tick(ow_body_state *b,
             }
 
             /* Glider thrust / brake / stall / energy (mission.c:24327-24428) */
-            if (k_jet && (fuel > 0 || b->infinite_fuel != 0u)) {
+            if (k_jet && (fuel > 0 || b->infinite_fuel != 0u || adrift)) {
                 int32_t f_new = fuel - b_ashr32(dt_ticks, 1u);
                 fuel = (f_new < 0) ? 0 : f_new;
                 b->jet_active = 1u;
@@ -1421,31 +1507,19 @@ void ow_body_control_tick(ow_body_state *b,
 
             /* Turn left / right (0x42DD84, mission.c:21947-22014 & 24596-24652). He
              * leans to that side, but not in the view from his eyes (0x42DDEC). */
-            const int leans = !b->own_eyes && (b->airborne != 0u || b->vel[1] > b->walk_speed);
-            if (k_turn_l) {
-                b->turn_r = 0u;
-                b->turn_l = 1u;
-                if (b->airborne != 0u) {
-                    b->ang_vel[2] = ow_body_approach_i32(b->ang_vel[2], -b->air_yaw_rate, 10, scale);
-                } else {
-                    b->ang_vel[2] = ow_body_approach_i32(b->ang_vel[2], -b->ground_yaw_rate, 6, scale);
+            const int leans = (!b->own_eyes || adrift) && (b->airborne != 0u || b->vel[1] > b->walk_speed);
+            b->turn_r = k_turn_r != 0;
+            b->turn_l = k_turn_l && !k_turn_r;
+            for (n = 0; n < (adrift ? 1 : (k_turn_l != 0) + (k_turn_r != 0)); n++) {
+                for (int right = 0; right < 2; right++) {
+                    const int32_t rate = b->airborne != 0u ? b->air_yaw_rate : b->ground_yaw_rate;
+                    if (!(right ? k_turn_r : k_turn_l)) continue;
+                    b->ang_vel[2] = ow_body_approach_i32(b->ang_vel[2], right ? rate : -rate,
+                                                         b->airborne != 0u ? 10 : 6, scale);
+                    if (leans) b->angles[1] = (int16_t)ow_body_approach_i32(
+                        (int32_t)b->angles[1], right ? -0x1DD : 0x1DD,
+                        adrift && right && b->airborne != 0u ? 6 : 10, scale); /* 0x42ACD7 */
                 }
-                if (leans) b->angles[1] = (int16_t)ow_body_approach_i32((int32_t)b->angles[1], 0x1DD, 10, scale);
-            } else {
-                b->turn_l = 0u;
-            }
-
-            if (k_turn_r) {
-                b->turn_l = 0u;
-                b->turn_r = 1u;
-                if (b->airborne != 0u) {
-                    b->ang_vel[2] = ow_body_approach_i32(b->ang_vel[2], b->air_yaw_rate, 10, scale);
-                } else {
-                    b->ang_vel[2] = ow_body_approach_i32(b->ang_vel[2], b->ground_yaw_rate, 6, scale);
-                }
-                if (leans) b->angles[1] = (int16_t)ow_body_approach_i32((int32_t)b->angles[1], -0x1DD, 10, scale);
-            } else {
-                b->turn_r = 0u;
             }
 
             if ((!k_turn_l && !k_turn_r) ||
@@ -1511,7 +1585,7 @@ void ow_body_control_tick(ow_body_state *b,
                 b->stop_anim_flag = 0u;
                 if (b->airborne != 0u && b->clearance > 0x140) {
                     b->vel[1] = ow_body_approach_i32(b->vel[1], b->air_speed, 6, scale);
-                    if (b->crouch_flag == 0u) {
+                    if (b->crouch_flag == 0u && !adrift) {
                         b->pitch_tilt = (int32_t)(int16_t)ow_body_approach_i32(b->pitch_tilt, -0x155, 6, scale);
                     }
                 } else if (k_walk) {
@@ -1528,7 +1602,7 @@ void ow_body_control_tick(ow_body_state *b,
                 b->stop_anim_flag = 0u;
                 if (b->airborne != 0u && b->clearance > 0x140) {
                     b->vel[1] = ow_body_approach_i32(b->vel[1], -b->air_speed, 6, scale);
-                    if (b->crouch_flag == 0u) {
+                    if (b->crouch_flag == 0u && !adrift) {
                         b->pitch_tilt = (int32_t)(int16_t)ow_body_approach_i32(b->pitch_tilt, 0x155, 6, scale);
                     }
                 } else if (k_walk) {
@@ -1553,7 +1627,10 @@ void ow_body_control_tick(ow_body_state *b,
                 }
             }
 
-            if (b->airborne != 0u && b->clearance > 0x140) {
+            if (adrift) {
+                b->angles[0]  = (int16_t)ow_body_approach_i32((int32_t)b->angles[0], 0, 2, scale);
+                b->pitch_tilt = ow_body_approach_i32(b->pitch_tilt, 0, 2, scale);
+            } else if (b->airborne != 0u && b->clearance > 0x140) {
                 b->angles[0] = (int16_t)ow_body_approach_i32((int32_t)b->angles[0], 0, 1, scale);
                 if (!k_fwd && !k_back) {
                     b->pitch_tilt = ow_body_approach_i32(b->pitch_tilt, 0, 1, scale);
@@ -1566,7 +1643,7 @@ void ow_body_control_tick(ow_body_state *b,
             }
 
             /* Jumpjet thrust / recharge / gravity (mission.c:24814-24868) */
-            if (k_jet && b->dead == 0u && (fuel > 0 || b->infinite_fuel != 0u)) {
+            if (k_jet && b->dead == 0u && (fuel > 0 || b->infinite_fuel != 0u || adrift)) {
                 b->walk_flag  = 0u;
                 b->run_flag   = 0u;
                 fuel -= dt_ticks;
@@ -1574,7 +1651,7 @@ void ow_body_control_tick(ow_body_state *b,
                 b->jet_active = 1u;
                 ev->jet_thrust_sfx = 1;
                 b->vel[2] = ow_body_approach_i32(b->vel[2], b->air_speed, 6, scale);
-                if (k_fwd || k_back || k_turn_l || k_turn_r) {
+                if (k_fwd || k_back || k_turn_l || k_turn_r || adrift) {
                     b->move_angles[2] = (int16_t)ow_body_angle_approach_i16(
                         (int32_t)b->move_angles[2], (int32_t)b->angles[2], 0x12, scale);
                 }
@@ -1611,8 +1688,10 @@ void ow_body_control_tick(ow_body_state *b,
 
     body_angles_integrate(b, f60);
     body_pos_integrate(b, pos, f60, scale);
-    body_physics_collide(b, pos, k_turn_l, k_turn_r, scale, scene, ramps, rng_fn, rng_user,
-                         ctx ? ctx->crowd : NULL, ev);
+    /* +0x43 and +0x44 are the keys of somebody on foot. With his wings out he
+     * is turned along what he touches even while he steers (0x428C1D). */
+    body_physics_collide(b, pos, k_turn_l && !gliding && !adrift, k_turn_r && !gliding && !adrift, scale, dt_ticks,
+                         scene, ramps, rng_fn, rng_user, ctx, ev);
 
     /* Save post-collision pose for next tick's swept collision (mission.c:25098-25100) */
     b->prev_pos[0]    = pos[0];
@@ -1632,7 +1711,7 @@ void ow_body_control_tick(ow_body_state *b,
         }
         if (b_abs32((int32_t)b->angles[0]) < 0x400 && b->glider_inverted != 0u) {
             b->glider_inverted = 0u;
-            if (!k_fwd) b->ang_vel[0] = 0;
+            if (!k_fwd || adrift) b->ang_vel[0] = 0;
         }
         if (b->angles[0] > 0x400 && b->glider_inverted == 0u) {
             b->ang_vel[0] = 0;
@@ -1658,12 +1737,7 @@ void ow_body_control_tick(ow_body_state *b,
             }
             if (b->vel[2] < 0) b->vel[2] = 0;
             b->air_frames = 0;
-            b->airborne   = 0u;
-            if (b->glider_active != 0u) {
-                b->glider_active  = 0u;
-                b->glider_stalled = 0u;
-                b->angles[0]      = 0;
-            }
+            b->airborne   = 0u; /* his wings stay out */
         } else if (b->airborne == 0u && b->jet_active == 0u &&
                    b->vel[2] <= 0 && b->clearance < 0xA0) {
             if (b_wsub(b->ground_z, pos[2]) < 0x140) {
@@ -1693,8 +1767,7 @@ void ow_body_control_tick(ow_body_state *b,
         if (max_d > 0 && raw_d > 0) {
             ev->fall_dmg_hi = (raw_d * 10) / max_d;
             ev->fall_dmg_lo = (raw_d * 8) / max_d;
-            if (ctx && ctx->apply && ev->fall_dmg_hi > 0)
-                ctx->apply(ctx->user, ctx->slot, ev->fall_dmg_hi, ev->fall_dmg_lo);
+            if (ev->fall_dmg_hi > 0) body_hurt(ctx, OW_BODY_HURT_FALL, ev->fall_dmg_hi, ev->fall_dmg_lo);
         }
         b->fall_dmg_raw = 0u;
     }
@@ -1704,8 +1777,8 @@ void ow_body_control_tick(ow_body_state *b,
 
     /* 0x416434 player_anim_posture_step (mission.c:23281-23293, called at 0x428980 line 25251):
      * On landing, if forward velocity < walk_speed or yaw diverged from move_yaw by > 0xAA,
-     * zero forward velocity vel[1] and clear landed_flag. */
-    if (b->landed_flag != 0u) {
+     * zero forward velocity vel[1] and clear landed_flag. It leaves the dead alone (0x416457). */
+    if (b->landed_flag != 0u && b->dead == 0u) {
         int32_t dyaw = b_abs32(b_abs32((int32_t)b->angles[2]) -
                                b_abs32((int32_t)b->move_angles[2]));
         b->landed_flag = 0u;
@@ -1739,7 +1812,7 @@ void ow_body_control_tick(ow_body_state *b,
      * after the body tick (mission.c:26336); the next tick's probes use it. */
     memcpy(b->obj_rot, b->rot, sizeof(b->obj_rot));
 
-    if (fuel_inout != NULL) {
+    if (fuel_inout != NULL && !adrift) {
         *fuel_inout = fuel;
     }
 }
@@ -1846,14 +1919,47 @@ uint32_t ow_body_world_bounds_check(ow_body_state *b,
  * Death Timers: 0x46E974 #10 (mission.c:26028-26180)
  * --------------------------------------------------------------------------- */
 
+/* 0x4610 counts down the 500 ticks after his death. Half of the men who die cry
+ * out at once, and the others have a last word ten ticks later. */
+static void body_last_words(ow_body_state *b, ow_body_rand15_fn rng_fn, void *rng_user, ow_body_last_words *w)
+{
+    const int man = b->motion_female == 0u;
+    int r;
+    if (b->death_timer_4610 == 500) {
+        if ((b_rand15(rng_fn, rng_user) & 1) == 1)
+            w->cry = (b->clearance > 0x60 ? 0x2E : 0x32) + man;
+        else
+            b->speaks = 1u;
+    } else if (b->death_timer_4610 == 490 && b->speaks != 0u) {
+        b->speaks = 0u;
+        if (b->death_posture == 17u) {
+            (void)b_rand15(rng_fn, rng_user);
+            r = b_rand15(rng_fn, rng_user) & 3;
+        } else if (b->death_posture == 18u || b->death_posture == 19u) {
+            r = b_rand15(rng_fn, rng_user) & 1;
+            r = man ? r * 2 : r + 1;
+        } else {
+            r = b_rand15(rng_fn, rng_user) & 3;
+            if (r == 3) r -= (b_rand15(rng_fn, rng_user) & 1) + 1;
+        }
+        w->voice = 0x1B + r;
+    }
+}
+
 int32_t ow_body_death_timers_tick(ow_body_state *b,
                                   int32_t dt_ticks,
                                   int is_mp,
+                                  ow_body_rand15_fn rng_fn,
+                                  void *rng_user,
+                                  ow_body_last_words *words,
                                   int *out_trigger_mp_respawn,
                                   int *out_oob_killed_mp)
 {
     int32_t end_result = 0;
+    ow_body_last_words unheard;
 
+    if (words == NULL) words = &unheard;
+    memset(words, 0, sizeof *words);
     if (out_trigger_mp_respawn != NULL) *out_trigger_mp_respawn = 0;
     if (out_oob_killed_mp != NULL)      *out_oob_killed_mp = 0;
     if (b == NULL) return 0;
@@ -1861,8 +1967,17 @@ int32_t ow_body_death_timers_tick(ow_body_state *b,
     /* 1. Fall/killplane death timer (0x4612): 1..180 SP (0xB4) -> result=1; 1..10 MP */
     if (b->fall_death_timer_4612 > 0) {
         int32_t lim = is_mp ? 0x0A : 0xB4;
-        b->dead_init = 1u;
-        b->dead      = 1u;
+        b->dead_init     = 1u;
+        b->dead          = 1u;
+        b->death_posture = 14u;
+        if (b->fall_death_timer_4612 == 1) {
+            if ((b_rand15(rng_fn, rng_user) & 1) == 0) {
+                words->cry = 0x2E + (b->motion_female == 0u);
+            } else {
+                const int r = b_rand15(rng_fn, rng_user) & 0xF;
+                words->voice = r == 0 ? 0x1B : r < 8 ? 0x1C : 0x1D;
+            }
+        }
         b->fall_death_timer_4612 = (int16_t)(b->fall_death_timer_4612 + dt_ticks);
         if ((int32_t)b->fall_death_timer_4612 >= lim) {
             b->fall_death_timer_4612 = 0;
@@ -1892,13 +2007,14 @@ int32_t ow_body_death_timers_tick(ow_body_state *b,
 
     /* 3. Combat death countdown timer (0x4610): counts down from 500 (SP) or 10 (MP) to <= 1 */
     if (b->death_timer_4610 > 0) {
+        body_last_words(b, rng_fn, rng_user, words);
         b->death_timer_4610 = (int16_t)(b->death_timer_4610 - dt_ticks);
         if (b->death_timer_4610 <= 1) {
             b->death_timer_4610 = 1;
             if (is_mp) {
                 if (out_trigger_mp_respawn != NULL) *out_trigger_mp_respawn = 1;
             } else if (end_result == 0) {
-                end_result = OW_MISSION_FAILED; /* preserve SP death mission fail */
+                end_result = OW_MISSION_PLAYER_DEAD;
             }
         }
     }

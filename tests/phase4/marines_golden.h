@@ -14,18 +14,18 @@
 static const struct { const char *name; uint32_t want; } order_golden[] = {
     {"patrol and evade", 0x64ADEF94u},
     {"patrol and defend", 0xDC9D098Du},
-    {"search and destroy", 0xD66D89D8u},
-    {"attack", 0x46F74964u},
-    {"defend", 0xC5764A5Au},
-    {"hold", 0x967512AFu},
+    {"search and destroy", 0xD63ACFDBu},
+    {"attack", 0x04211550u},
+    {"defend", 0x22BD3F72u},
+    {"hold", 0xEB01A7C3u},
     {"freeze", 0xCADE1BE0u},
     {"exit", 0x828E91ABu},
-    {"hide behind", 0x3CE00D17u},
+    {"hide behind", 0xBAEA476Eu},
     {"escort", 0x537D98CCu},
-    {"fire on", 0x8F02CB35u},
-    {"hunt", 0x757B7F0Cu},
-    {"flee", 0xB398398Du},
+    {"fire on", 0xAB40822Au},
+    {"hunt", 0xE95F3E45u},
+    {"flee", 0xBFA567FBu},
 };
 static const uint32_t mutiny_golden = 0xECD0BCA6u;
 static const uint32_t rest_golden = 0x6A7EB0F6u;
-static const uint32_t commands_golden = 0x271DF40Fu;
+static const uint32_t commands_golden = 0x6BAD3D98u;

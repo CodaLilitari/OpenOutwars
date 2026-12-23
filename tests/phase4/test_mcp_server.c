@@ -251,15 +251,15 @@ static void test_mcp_protocol_and_synthetic_tools(void)
     {
         char other[512];
         OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv,
-            "{\"cmd\":\"send_input\",\"keys\":[\"G\",\"r\",\"E\",\"Q\",\"F\",\"X\"]}",
+            "{\"cmd\":\"send_input\",\"keys\":[\"G\",\"r\",\"E\",\"Q\",\"X\"]}",
             resp, sizeof resp), 1);
         OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv,
-            "{\"cmd\":\"send_input\",\"keys\":[34,19,18,16,33,45]}", other, sizeof other), 1);
+            "{\"cmd\":\"send_input\",\"keys\":[34,19,18,16,45]}", other, sizeof other), 1);
         OW_ASSERT_STREQ(resp, other);
-        OW_ASSERT(strstr(resp, "\"actions\":258048") != NULL);
+        OW_ASSERT(strstr(resp, "\"actions\":192512") != NULL);
         OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv,
             "{\"cmd\":\"send_input\",\"actions\":[\"glider\",\"reload\",\"weapon_next\","
-            "\"weapon_prev\",\"use_switch\",\"remote_det\"]}", other, sizeof other), 1);
+            "\"weapon_prev\",\"remote_det\"]}", other, sizeof other), 1);
         OW_ASSERT_STREQ(resp, other);
         OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv,
             "{\"cmd\":\"send_input\",\"actions\":[\"use\"]}", resp, sizeof resp), 1);

@@ -117,6 +117,9 @@ typedef struct ow_trace_diff_opts {
     int32_t check_units;    /* 1 to compare unit snapshots (default 1) */
     const char *dump_path;  /* If set, write the standalone's frames here as OWTR v1
                                (same line format as src/hook/trace.c; default NULL) */
+    /* If set, gets each of the standalone's frames as well */
+    void      (*frame)(void *user, const ow_trace_frame *fr);
+    void       *frame_user;
 } ow_trace_diff_opts;
 
 typedef struct ow_trace_diff_report {

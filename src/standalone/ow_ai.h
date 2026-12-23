@@ -57,10 +57,10 @@ enum {
     OW_VOL_UPDRAFT       = 0x164Cu,
     OW_VOL_AREA_TRIG_0   = 0x164Eu,
     OW_VOL_AREA_TRIG_1   = 0x164Fu,
-    OW_SW_DOOR_A         = 0x1B63u,
-    OW_SW_DOOR_B         = 0x1B68u,
-    OW_SW_DOOR_C         = 0x1B69u,
-    OW_SW_DOOR_D         = 0x1B6Bu
+    OW_VOL_DOOR          = 0x1B63u, /* before a door: it opens (ow_doors.h) */
+    OW_VOL_LIFT          = 0x1B68u,
+    OW_VOL_LOCKED_DOOR   = 0x1B69u, /* before one that wants the key */
+    OW_VOL_DOOR_SHUTS    = 0x1B6Bu
 };
 
 /* ---------------------------------------------------------------------------
@@ -187,7 +187,7 @@ void ow_ai_reset_target_scan(ow_sim *sim, uint32_t ui);
 /* A shot against a squad's attached members: the first one that it touches
  * other than spared (its own shooter, or -1), and his live position; -1 when
  * it misses them all, or OW_AI_SQUAD_ONLY for a squad that is not tracked
- * member by member. A marine who has fallen where he stood stops it too. */
+ * member by member. The dead do not stop it. */
 #define OW_AI_SQUAD_ONLY (-2)
 int ow_ai_shot_contact(const ow_sim *sim, uint32_t ui, int spared, int32_t extra,
                        const int32_t start[3], const int32_t end[3], int32_t hit_pos[3]);
@@ -276,14 +276,9 @@ int     ow_ai_actor_pos(const ow_sim *sim, int32_t index, int32_t out[3]);
 int ow_ai_squad_arrived(const ow_sim *sim, uint32_t ui, const int32_t nav[3],
                         int32_t radius, int *handled);
 
-/* Advance LOD-9 squad AI, 13 orders, 8 formations, turrets, LOS and volume
- * hazards.
+/* Advance LOD-9 squad AI, 13 orders, 8 formations, turrets and LOS.
  * Returns 1 if Stage 2 AI stepped the simulation, 0 if running in stub mode. */
 int  ow_ai_step(ow_sim *sim, uint32_t dt_ms);
-
-/* Apply DPC special volume hazards & updrafts/currents to a player slot.
- * Returns active volume special_id (or 0 if none). */
-int  ow_ai_check_player_volumes(ow_sim *sim, int player_slot, uint32_t dt_ms);
 
 #ifdef __cplusplus
 }

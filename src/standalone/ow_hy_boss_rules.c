@@ -713,6 +713,7 @@ void ow_hy_queen_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w, uint32_t
         if (a->has_model)
             ow_hy_show(a);
         qn_fire(&x);
+        hyr_burns(&x.r);
     }
     qn_cries(&x);
     qn_shell(&x);

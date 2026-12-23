@@ -16,6 +16,7 @@
 #include "standalone/ow_ai.h"
 #include "standalone/ow_campaign.h"
 #include "standalone/ow_collide.h"
+#include "standalone/ow_combat.h"
 #include "standalone/ow_formats.h"
 #include "standalone/ow_game.h"
 #include "standalone/ow_proj_core.h"
@@ -39,32 +40,6 @@
 #include <unistd.h>
 #define ow_ai_mkdir(p) mkdir((p), 0755)
 #endif
-
-/* Build a synthetic 6-plane axis-aligned box volume [x0,x1] x [y0,y1] x [z0,z1] */
-static void make_box_volume(ow_dpc_volume *vol, uint16_t special_id, uint16_t instance,
-                            int32_t x0, int32_t x1, int32_t y0, int32_t y1, int32_t z0, int32_t z1)
-{
-    memset(vol, 0, sizeof(*vol));
-    vol->special_id  = special_id;
-    vol->instance    = instance;
-    vol->plane_count = 6u;
-    vol->origin[0]   = (x0 + x1) / 2;
-    vol->origin[1]   = (y0 + y1) / 2;
-    vol->origin[2]   = (z0 + z1) / 2;
-
-    /* ow_dpc_volume_contains checks (n . (pos - origin) >> 12) + d > 0 */
-    {
-        int32_t hx = (x1 - x0) / 2;
-        int32_t hy = (y1 - y0) / 2;
-        int32_t hz = (z1 - z0) / 2;
-        vol->planes[0][0] =  4096; vol->planes[0][3] = hx; /* rx > -hx */
-        vol->planes[1][0] = -4096; vol->planes[1][3] = hx; /* rx <  hx */
-        vol->planes[2][1] =  4096; vol->planes[2][3] = hy; /* ry > -hy */
-        vol->planes[3][1] = -4096; vol->planes[3][3] = hy; /* ry <  hy */
-        vol->planes[4][2] =  4096; vol->planes[4][3] = hz; /* rz > -hz */
-        vol->planes[5][2] = -4096; vol->planes[5][3] = hz; /* rz <  hz */
-    }
-}
 
 /* Build a synthetic DPC untextured mesh wall at x = wall_x, y in [y0, y1], z in [z0, z1] */
 static void add_dpc_wall(ow_dpc_scene *dpc, float wall_x, float y0, float y1, float z0, float z1)
@@ -553,28 +528,27 @@ static void test_lod9_target_scoring_and_13_orders(void)
         OW_ASSERT(sim->units[14].pos[1] > y_before);
     }
 
-    /* Distant unmaterialized opposing squads within 0x3E80 engage in abstract combat */
+    /* Distant unmaterialized opposing squads within 0x3E80 engage in abstract
+     * combat. A squad that has never been near has no signature yet, so nobody
+     * finds it by himself (0x413FE0): the one here is ordered to attack it. */
     {
+        static uint8_t raw[FLAT_LEVEL_BYTES];
+        static ow_dpc_scene flat;
         uint32_t f_uid = add_unit(mis, "FarFriend", 0x0064, 0, 4u, 0u, 29000, 0, 100);
         add_order(&mis->units[f_uid], OW_ORD_HOLD, 5u, 0, 0, 0);
-        add_order(&mis->units[14],    OW_ORD_HOLD, 5u, 0, 0, 0);
-        OW_ASSERT_EQ_INT(ow_sim_load(sim, "abstract_combat_test", mis, NULL, NULL, 77u), 0);
-        sim->units[14].active_order = 1; /* HOLD instead of patrol */
+        add_order(&mis->units[14],    OW_ORD_ATTACK, 0u, (int32_t)f_uid, 0, 0);
+        make_flat_level(raw, &flat);
+        OW_ASSERT_EQ_INT(ow_sim_load(sim, "abstract_combat_test", mis, &flat, NULL, 77u), 0);
+        sim->units[14].active_order = 1; /* instead of patrol */
         {
-            int32_t hp_enemy_before  = sim->units[14].hp;
             int32_t hp_friend_before = sim->units[f_uid].hp;
             /* Each member has a 1/8 chance to hit per burst. The cooldown
-             * lasts 180..435 ticks, so allow several bursts on each side. */
-            for (f = 0; f < 1200; f++) {
+             * lasts 180..435 ticks, so allow several bursts. */
+            for (f = 0; f < 1200 && sim->units[f_uid].hp == hp_friend_before; f++)
                 ow_sim_step(sim, 33u);
-                if (sim->units[14].hp < hp_enemy_before ||
-                    sim->units[f_uid].hp < hp_friend_before) {
-                    break;
-                }
-            }
             OW_ASSERT_EQ_INT(sim->units[14].lod_materialized, 0);
             OW_ASSERT_EQ_INT(sim->units[f_uid].lod_materialized, 0);
-            OW_ASSERT(sim->units[14].hp < hp_enemy_before || sim->units[f_uid].hp < hp_friend_before);
+            OW_ASSERT(sim->units[f_uid].hp < hp_friend_before);
         }
     }
 
@@ -709,12 +683,15 @@ static void test_lod9_target_scoring_and_13_orders(void)
         add_order(&mis->units[0], OW_ORD_FREEZE, 5u, 0, 0, 0);
         add_order(&mis->units[2], OW_ORD_ATTACK, 0u, 0, 0, 0); /* attack unit 0 (VIP) */
 
+        mis->units[1].world_pos[0] = 2400;
         OW_ASSERT_EQ_INT(ow_sim_load(sim, "ord3_vip_test", mis, NULL, NULL, 77u), 0);
         OW_ASSERT_EQ_INT(sim->player.unit_index, 1);
         for (f = 0; f < 30; f++) ow_sim_step(sim, 33u);
-        /* VIP0: 150 - 100 + 200 = 250 > Player: 200 - 25 = 175 -> must pick unit 0! */
+        /* VIP0: 150 - 100 + 200 = 250 > Player, who falls and shows the more
+         * for it: 200 + 100 - 75 = 225 -> must pick unit 0! */
         OW_ASSERT_EQ_INT(sim->units[2].target_unit, 0);
         OW_ASSERT_EQ_INT(sim->units[2].target_player, -1);
+        mis->units[1].world_pos[0] = 800;
 
         /* A laborer attacking the same VIP follows that squad by its own
          * rules, past the player, to within 0x640 of it. Its second order
@@ -895,8 +872,9 @@ static void test_assassin_grab_in_a_level(void)
         grab_level_free(&g);
     }
 
-    /* In its grip neither the feet nor the mouse do anything, but the
-     * trigger does: the same carry with and without them. */
+    /* In its grip neither the feet nor the mouse nor the trigger do anything:
+     * the same carry with and without them. The key that fires the second
+     * weapon at once does. */
     grab_level_init(&g, 1080);
     grab_level_init(&still, 1080);
     OW_ASSERT_EQ_U32(player_shots(g.sim), 0u);
@@ -911,6 +889,14 @@ static void test_assassin_grab_in_a_level(void)
     }
     g.sim->input.actions = OW_SIM_ACT_FIRE_PRIMARY;
     g.sim->player.combat.body.ang_vel[2] = 300;
+    ow_sim_step(g.sim, 33u);
+    OW_ASSERT_EQ_U32(player_shots(g.sim), 0u);
+    g.sim->input.actions = 0u;
+    ow_sim_step(g.sim, 33u);
+    g.sim->players[0].combat.weapon_ids[1] = OW_WEAP_AUTO_RIFLE;
+    g.sim->players[0].combat.weapon_ammo[1] = g.sim->players[0].combat.weapon_max_ammo[1] = 180;
+    ow_sim_sync_slot_to_local_player(g.sim);
+    g.sim->input.actions = OW_SIM_ACT_FIRE_SECONDARY;
     ow_sim_step(g.sim, 33u);
     OW_ASSERT(player_shots(g.sim) > 0u);
     OW_ASSERT_EQ_INT(g.sim->player.combat.body.ang_vel[2], 0);
@@ -1010,185 +996,45 @@ static void test_seekers_in_a_level(void)
 }
 
 /* ---------------------------------------------------------------------------
- * Test 5: DPC Special Volumes & Destructibles (0xFA0..0x1193)
+ * Test 5: what the script hears of structures (kind 2). What zones and doors
+ * do is in test_levels.c.
  * --------------------------------------------------------------------------- */
 
-static void test_special_volumes_and_destructibles(void)
+static void test_structure_events(void)
 {
     ow_mis_mission *mis = (ow_mis_mission *)calloc(1u, sizeof(ow_mis_mission));
     ow_dpc_scene *dpc = (ow_dpc_scene *)calloc(1u, sizeof(ow_dpc_scene));
     ow_sim *sim = (ow_sim *)calloc(1u, sizeof(ow_sim));
-    int vres;
+    static const int32_t at[3] = { 15000, 0, 0 };
 
     OW_ASSERT(mis != NULL && dpc != NULL && sim != NULL);
     init_empty_mission(mis);
 
-    /* Add triggers:
-     * 0: Unit 0 touches area trigger volume 0x164E -> Counter 0 += 1
-     * 1: Destructible 0x0FA3 destroyed -> Flag 0 = 1 */
+    /* Structure 0x0FA3 destroyed -> flag 0 = 1 */
     mis->flag_count    = 1u;
-    mis->counter_count = 1u;
-    mis->trigger_count = 2u;
-    mis->action_count  = 2u;
-
-    mis->triggers[0].kind      = 1u;
-    mis->triggers[0].params[0] = 0;
-    mis->triggers[0].params[1] = 5;
-    mis->triggers[0].params[2] = (int32_t)OW_VOL_AREA_TRIG_0;
-    mis->triggers[0].params[3] = 0;
-
-    mis->triggers[1].kind      = 2u;
-    mis->triggers[1].params[0] = 0x0FA3;
-    mis->triggers[1].params[2] = 3; /* destroyed */
-
+    mis->trigger_count = 1u;
+    mis->action_count  = 1u;
+    mis->triggers[0].kind      = 2u;
+    mis->triggers[0].params[0] = 0x0FA3;
+    mis->triggers[0].params[2] = 3; /* destroyed */
     mis->actions[0].trigger_index = 0;
-    mis->actions[0].kind          = 4u; /* Counter += 1 */
+    mis->actions[0].kind          = 3u;
     mis->actions[0].params[0]     = 0;
-    mis->actions[0].params[1]     = 4;
-    mis->actions[0].params[2]     = 1;
-
-    mis->actions[1].trigger_index = 1;
-    mis->actions[1].kind          = 3u; /* Flag 0 = 1 */
-    mis->actions[1].params[0]     = 0;
-    mis->actions[1].params[1]     = 3;
-
-    /* Populate DPC volumes at distinct X bands */
-    dpc->volume_count = 11u;
-    make_box_volume(&dpc->volumes[0],  OW_VOL_WATER,       0u,  1000,  1200, -100, 100, -100, 100);
-    make_box_volume(&dpc->volumes[1],  OW_VOL_FOG,         0u,  2000,  2200, -100, 100, -100, 100);
-    make_box_volume(&dpc->volumes[2],  OW_VOL_LAVA,        0u,  3000,  3200, -100, 100, -100, 100);
-    make_box_volume(&dpc->volumes[3],  OW_VOL_ACID,        0u,  4000,  4200, -100, 100, -100, 100);
-    make_box_volume(&dpc->volumes[4],  OW_VOL_CURRENT_0,   0u,  5000,  5200, -100, 100, -100, 100);
-    make_box_volume(&dpc->volumes[5],  OW_VOL_CURRENT_2,   0u,  6000,  6200, -100, 100, -100, 100);
-    make_box_volume(&dpc->volumes[6],  OW_VOL_UPDRAFT,     0u,  7000,  7200, -100, 100, -100, 100);
-    make_box_volume(&dpc->volumes[7],  OW_VOL_AREA_TRIG_0, 0u,  8000,  8200, -100, 100, -100, 100);
-    make_box_volume(&dpc->volumes[8],  OW_SW_DOOR_A,       0u,  9000,  9200, -100, 100, -100, 100);
-    make_box_volume(&dpc->volumes[9],  OW_VOL_KILLZONE,    0u, 10000, 10200, -100, 100, -100, 100);
-    make_box_volume(&dpc->volumes[10], OW_SW_DOOR_C,       0u, 11000, 11200, -100, 100, -100, 100);
-
-    /* Populate switches: door A (0x1B63), destructible (0x0FA3), door C (0x1B69) */
-    dpc->switch_count = 3u;
-    dpc->switches[0].special_id    = OW_SW_DOOR_A;
-    dpc->switches[0].instance      = 0u;
-    dpc->switches[0].child_count   = 2u;
-    dpc->switches[0].initial_state = 0u;
-    dpc->switches[0].state         = 0u;
-
-    dpc->switches[1].special_id    = 0x0FA3u;
-    dpc->switches[1].instance      = 0u;
-    dpc->switches[1].child_count   = 2u;
-    dpc->switches[1].initial_state = 0u;
-    dpc->switches[1].state         = 0u;
-
-    dpc->switches[2].special_id    = OW_SW_DOOR_C;
-    dpc->switches[2].instance      = 0u;
-    dpc->switches[2].child_count   = 2u;
-    dpc->switches[2].initial_state = 0u;
-    dpc->switches[2].state         = 0u;
-
-    mis->object_count = 1u;
-    mis->objects[0].type_id      = 0x0FA3;
-    mis->objects[0].world_pos[0] = 15000;
-    mis->objects[0].world_pos[1] = 0;
-    mis->objects[0].world_pos[2] = 0;
+    mis->actions[0].params[1]     = 3;
 
     ow_sim_init(sim);
-    OW_ASSERT_EQ_INT(ow_sim_load(sim, "vol_destr_test", mis, dpc, NULL, 55u), 0);
+    OW_ASSERT_EQ_INT(ow_sim_load(sim, "struct_events", mis, dpc, NULL, 55u), 0);
 
-    /* Water (0x1644) dampens velocity */
-    sim->player.pos[0] = 1100; sim->player.pos[1] = 0; sim->player.pos[2] = 0;
-    sim->player.vel[0] = 500.0f;
-    vres = ow_ai_check_player_volumes(sim, 0, 33u);
-    OW_ASSERT_EQ_INT(vres, (int)OW_VOL_WATER);
-    OW_ASSERT(sim->player.vel[0] < 500.0f);
-
-    /* Fog (0x1645) */
-    sim->player.pos[0] = 2100;
-    OW_ASSERT_EQ_INT(ow_ai_check_player_volumes(sim, 0, 33u), (int)OW_VOL_FOG);
-
-    /* Lava (0x1647) deals damage */
-    {
-        int32_t hp_before = sim->player.hp;
-        sim->player.pos[0] = 3100;
-        OW_ASSERT_EQ_INT(ow_ai_check_player_volumes(sim, 0, 33u), (int)OW_VOL_LAVA);
-        OW_ASSERT(sim->player.hp < hp_before);
-    }
-
-    /* Acid (0x1648) deals damage across multiple ticks */
-    {
-        int32_t hp_before = sim->player.hp;
-        int t;
-        sim->player.pos[0] = 4100;
-        for (t = 0; t < 120; t++) {
-            OW_ASSERT_EQ_INT(ow_ai_check_player_volumes(sim, 0, 33u), (int)OW_VOL_ACID);
-        }
-        OW_ASSERT(sim->player.hp < hp_before);
-    }
-
-    /* Currents (0x1649 vs 0x164B) push vel[2] downward */
-    sim->player.pos[0] = 5100;
-    sim->player.vel[2] = 0.0f;
-    OW_ASSERT_EQ_INT(ow_ai_check_player_volumes(sim, 0, 33u), (int)OW_VOL_CURRENT_0);
-    OW_ASSERT(sim->player.vel[2] < 0.0f);
-
-    sim->player.pos[0] = 6100;
-    sim->player.vel[2] = 0.0f;
-    OW_ASSERT_EQ_INT(ow_ai_check_player_volumes(sim, 0, 33u), (int)OW_VOL_CURRENT_2);
-    OW_ASSERT(sim->player.vel[2] < -40.0f);
-
-    /* Updraft (0x164C) lifts glider */
-    sim->player.pos[0] = 7100;
-    sim->player.vel[2] = 0.0f;
-    sim->player.combat.glider_active = 1;
-    OW_ASSERT_EQ_INT(ow_ai_check_player_volumes(sim, 0, 33u), (int)OW_VOL_UPDRAFT);
-    OW_ASSERT(sim->player.vel[2] > 0.0f);
-
-    /* One-shot area trigger (0x164E) fires ONCE, not twice */
-    sim->player.pos[0] = 8100;
-    OW_ASSERT_EQ_INT(ow_ai_check_player_volumes(sim, 0, 33u), (int)OW_VOL_AREA_TRIG_0);
-    OW_ASSERT_EQ_INT(sim->counters[0], 1);
-    OW_ASSERT_EQ_INT(ow_ai_check_player_volumes(sim, 0, 33u), (int)OW_VOL_AREA_TRIG_0);
-    OW_ASSERT_EQ_INT(sim->counters[0], 1);
-
-    /* Door switch (0x1B63) toggles switch state 0 -> 1 */
-    sim->player.pos[0] = 9100;
-    OW_ASSERT_EQ_INT(sim->dpc.switches[0].state, 0);
-    OW_ASSERT_EQ_INT(ow_ai_check_player_volumes(sim, 0, 33u), (int)OW_SW_DOOR_A);
-    OW_ASSERT_EQ_INT(sim->dpc.switches[0].state, 1);
-
-    /* Regression #6: Interactive door switch (0x1B69) does NOT lock out when entering before USE */
-    sim->player.pos[0] = 11100;
-    sim->input.actions = 0u;
-    sim->prev_actions  = 0u;
-    OW_ASSERT_EQ_INT(ow_ai_check_player_volumes(sim, 0, 33u), (int)OW_SW_DOOR_C);
-    OW_ASSERT_EQ_INT(sim->dpc.switches[2].state, 0);
-    sim->input.actions = OW_SIM_ACT_USE_SWITCH;
-    OW_ASSERT_EQ_INT(ow_ai_check_player_volumes(sim, 0, 33u), (int)OW_SW_DOOR_C);
-    OW_ASSERT_EQ_INT(sim->dpc.switches[2].state, 1);
-    /* Holding USE on next tick stays latched at 1 (no rapid flip-flop) */
-    OW_ASSERT_EQ_INT(ow_ai_check_player_volumes(sim, 0, 33u), (int)OW_SW_DOOR_C);
-    OW_ASSERT_EQ_INT(sim->dpc.switches[2].state, 1);
-    sim->input.actions = 0u;
-
-    /* Structure events (kind 2, a = special id, c = 1 attacked / 2 damaged /
-     * 3 destroyed): only "destroyed" matches trigger 1. No .dpc image here,
-     * so no record is registered and a splash changes nothing. */
-    {
-        int32_t at[3] = { 15000, 0, 0 };
-        ow_struct_splash(sim, at, 200, 100);
-        OW_ASSERT_EQ_INT(sim->structures.count, 0);
-        OW_ASSERT_EQ_INT((int)sim->flags[0], 0);
-    }
+    /* a = special id, c = 1 attacked / 2 damaged / 3 destroyed: only
+     * "destroyed" matches the trigger. No .dpc image here, so no record is
+     * registered and a splash changes nothing. */
+    ow_struct_splash(sim, at, 200, 100);
+    OW_ASSERT_EQ_INT(sim->structures.count, 0);
+    OW_ASSERT_EQ_INT((int)sim->flags[0], 0);
     ow_sim_broadcast_trigger_event(sim, 2u, 0x0FA3, 0, 2, 0);
     OW_ASSERT_EQ_INT((int)sim->flags[0], 0);
     ow_sim_broadcast_trigger_event(sim, 2u, 0x0FA3, 0, 3, 0);
     OW_ASSERT_EQ_INT((int)sim->flags[0], 1);
-
-    /* Killzone (0x15E1): 500 dmg kills player immediately */
-    sim->player.pos[0] = 10100;
-    OW_ASSERT_EQ_INT(ow_ai_check_player_volumes(sim, 0, 33u), (int)OW_VOL_KILLZONE);
-    OW_ASSERT_EQ_INT(sim->player.hp, 0);
-    OW_ASSERT_EQ_INT(sim->mission_result, OW_MISSION_FAILED);
 
     ow_sim_destroy(sim);
     free(dpc);
@@ -1435,8 +1281,7 @@ static void test_campaign_cmp_saves_and_briefings(void)
  * --------------------------------------------------------------------------- */
 
 /* A player-flagged unit mirrors a lone player, but holds the squadmates'
- * own health when present. The volume entry point also exercises the AI
- * damage fallback when the combat module is stubbed. */
+ * own health when present. */
 static void test_player_damage_with_and_without_wingman(void)
 {
     static const uint32_t base = 0x80010000u;
@@ -1479,11 +1324,11 @@ static void test_player_damage_with_and_without_wingman(void)
             OW_ASSERT_EQ_INT(sim->units[0].hp, 43);
         }
         OW_ASSERT(sim->player.hp > 0 && sim->units[0].alive);
-        OW_ASSERT_EQ_INT(ow_ai_check_player_volumes(sim, sim->local_player_slot, 33u),
-                         OW_VOL_KILLZONE);
-        OW_ASSERT_EQ_INT(sim->player.hp, 0);
-        OW_ASSERT_EQ_INT(sim->mission_result, OW_MISSION_FAILED);
-        OW_ASSERT_EQ_INT(sim->units[0].hp, mates ? 43 : 0);
+        ow_sim_step(sim, 33u);
+        OW_ASSERT_EQ_INT(sim->player.hp, 50 - 500);
+        OW_ASSERT_EQ_INT(sim->player.combat.body.dead, 1);
+        OW_ASSERT_EQ_INT(sim->mission_result, OW_MISSION_RUNNING); /* not at once */
+        OW_ASSERT_EQ_INT(sim->units[0].hp, mates ? 43 : sim->player.hp);
         OW_ASSERT_EQ_INT(sim->units[0].alive, mates);
     }
     ow_sim_destroy(sim);
@@ -1922,7 +1767,7 @@ static void test_hierarchy_collide_unit(void)
 
     /* 4. Render-hidden (flags & 2) sid==6 op=13 volume: ow_dpc_parse skips flags & 2
      *    for rendering (scene.volume_count == 0, scene.volume_root_count == 1), yet BOTH
-     *    ow_ai_step (hazard check) AND ow_sim trigger kind=1 param=5 MUST still detect it. */
+     *    the player's body AND ow_sim trigger kind=1 param=5 MUST still detect it. */
     {
         uint8_t raw_hid[1024];
         ow_dpc_scene sc_hid;
@@ -1995,161 +1840,9 @@ static void test_hierarchy_collide_unit(void)
         OW_ASSERT_EQ_INT(ow_sim_load(sim, "hidden_vol_test", mis, &sc_hid, NULL, 42u), 0);
         hp_before = sim->player.hp;
         ow_sim_step(sim, 33u);
-        OW_ASSERT_EQ_INT(sim->player.combat.in_hazard_volume, (int)OW_VOL_LAVA);
         OW_ASSERT(sim->player.hp < hp_before);
         OW_ASSERT_EQ_INT(sim->trigger_fired[0], 1);
         OW_ASSERT_EQ_INT(sim->flags[0], 1);
-
-        ow_sim_destroy(sim);
-        free(mis);
-        free(sim);
-    }
-
-    /* 5. Stable door_touch identity via node_offsets across overlapping & adjacent door volumes,
-     *    plus Effect 1 destroying switches and live-syncing raw DPC op=9 state bytes. */
-    {
-        uint8_t raw_door[1536];
-        ow_dpc_scene sc_door;
-        ow_mis_mission *mis = (ow_mis_mission *)calloc(1u, sizeof(ow_mis_mission));
-        ow_sim *sim = (ow_sim *)calloc(1u, sizeof(ow_sim));
-        size_t o_roots  = 0x20u;
-        size_t o_r_ter  = 0x40u;
-        size_t o_sw1    = 0x80u;
-        size_t o_sw2    = 0xB0u;
-        size_t o_sw_off = 0xE0u;
-        size_t o_sw_on  = 0x100u;
-        size_t o_r_vol  = 0x140u;
-        size_t o_fog    = 0x180u;
-        size_t o_door1  = 0x240u;
-        size_t o_door2  = 0x300u;
-        uint32_t sw1_idx = 0u, sw2_idx = 1u;
-
-        OW_ASSERT(mis != NULL && sim != NULL);
-        memset(raw_door, 0, sizeof(raw_door));
-        memcpy(raw_door, "DCPM", 4u);
-        wr_le32(raw_door + 0x04u, 0x43u);
-        wr_le32(raw_door + 0x0Cu, k_base);
-        wr_le32(raw_door + 0x10u, 5u);
-        wr_le32(raw_door + 0x14u, k_base + (uint32_t)o_roots);
-
-        wr_le32(raw_door + o_roots + 0u, 2u);
-        wr_le32(raw_door + o_roots + 4u, k_base + (uint32_t)o_r_ter);
-        wr_le32(raw_door + o_roots + 8u, k_base + (uint32_t)o_r_vol);
-
-        /* Terrain root (sid=1) holding two op=9 switches: DOOR_A inst=1 and inst=2 */
-        raw_door[o_r_ter + 0u] = 1u;
-        wr_le16(raw_door + o_r_ter + 2u, 1u);
-        wr_le32s(raw_door + o_r_ter + 0x10u, 0x10000);
-        raw_door[o_r_ter + 0x14u] = 2u;
-        wr_le32(raw_door + o_r_ter + 0x18u, k_base + (uint32_t)o_sw1);
-        wr_le32(raw_door + o_r_ter + 0x1Cu, k_base + (uint32_t)o_sw2);
-
-        raw_door[o_sw1 + 0u] = 9u;
-        wr_le16(raw_door + o_sw1 + 2u, OW_SW_DOOR_A);
-        wr_le16(raw_door + o_sw1 + 4u, 1u);
-        raw_door[o_sw1 + 6u] = 2u;
-        raw_door[o_sw1 + 7u] = 0u;
-        wr_le32(raw_door + o_sw1 + 0x10u, k_base + (uint32_t)o_sw_off);
-        wr_le32(raw_door + o_sw1 + 0x14u, k_base + (uint32_t)o_sw_on);
-
-        raw_door[o_sw2 + 0u] = 9u;
-        wr_le16(raw_door + o_sw2 + 2u, OW_SW_DOOR_A);
-        wr_le16(raw_door + o_sw2 + 4u, 2u);
-        raw_door[o_sw2 + 6u] = 2u;
-        raw_door[o_sw2 + 7u] = 0u;
-        wr_le32(raw_door + o_sw2 + 0x10u, k_base + (uint32_t)o_sw_off);
-        wr_le32(raw_door + o_sw2 + 0x14u, k_base + (uint32_t)o_sw_on);
-
-        raw_door[o_sw_off + 0u] = 1u;
-        raw_door[o_sw_off + 0x15u] = 1u;
-        raw_door[o_sw_on + 0u] = 1u;
-        raw_door[o_sw_on + 0x15u] = 1u;
-
-        /* Volume root (sid=6): LIFO pops last-pushed first -> Fog checked BEFORE Door1 */
-        raw_door[o_r_vol + 0u] = 1u;
-        wr_le16(raw_door + o_r_vol + 2u, 6u);
-        wr_le32s(raw_door + o_r_vol + 0x10u, 0x10000);
-        raw_door[o_r_vol + 0x14u] = 3u;
-        wr_le32(raw_door + o_r_vol + 0x18u, k_base + (uint32_t)o_door2);
-        wr_le32(raw_door + o_r_vol + 0x1Cu, k_base + (uint32_t)o_door1);
-        wr_le32(raw_door + o_r_vol + 0x20u, k_base + (uint32_t)o_fog);
-
-        write_op8_aabb(raw_door, o_fog,   0,    0,  100, -100, 100, -100, 200);
-        raw_door[o_fog + 0u] = 13u;
-        wr_le16(raw_door + o_fog + 2u, OW_VOL_FOG);
-        raw_door[o_fog + 4u] = 6u;
-
-        write_op8_aabb(raw_door, o_door1, 0, -200,  100, -100, 100, -100, 200);
-        raw_door[o_door1 + 0u] = 13u;
-        wr_le16(raw_door + o_door1 + 2u, OW_SW_DOOR_A);
-        raw_door[o_door1 + 4u] = 6u;
-        raw_door[o_door1 + 5u] = 1u;
-
-        write_op8_aabb(raw_door, o_door2, 0,  101,  300, -100, 100, -100, 200);
-        raw_door[o_door2 + 0u] = 13u;
-        wr_le16(raw_door + o_door2 + 2u, OW_SW_DOOR_A);
-        raw_door[o_door2 + 4u] = 6u;
-        raw_door[o_door2 + 5u] = 2u;
-
-        OW_ASSERT_EQ_INT(ow_dpc_parse(raw_door, sizeof(raw_door), NULL, &sc_door), 0);
-        OW_ASSERT_EQ_U32(sc_door.switch_count, 2u);
-
-        init_empty_mission(mis);
-        ow_sim_init(sim);
-        OW_ASSERT_EQ_INT(ow_sim_load(sim, "door_touch_test", mis, &sc_door, NULL, 42u), 0);
-        if (sim->dpc.switches[0].instance == 2u) {
-            sw1_idx = 1u;
-            sw2_idx = 0u;
-        }
-
-        /* Tick 1: inside Door 1 only (vi=0 -> Door 1): toggles sw1 0 -> 1 */
-        sim->player.pos[0] = -150; sim->player.pos[1] = 0; sim->player.pos[2] = 50;
-        (void)ow_ai_check_player_volumes(sim, sim->local_player_slot, 33u);
-        OW_ASSERT_EQ_U32(sim->dpc.switches[sw1_idx].state, 1u);
-        OW_ASSERT_EQ_U32(sim->dpc.switches[sw2_idx].state, 0u);
-
-        /* Tick 2: still inside Door 1 AND now also inside Fog (vi=0 Fog, vi=1 Door 1):
-         * sw1 MUST stay 1 (must not re-toggle because dynamic ordinal vi shifted!) */
-        sim->player.pos[0] = 50; sim->player.pos[1] = 0; sim->player.pos[2] = 50;
-        (void)ow_ai_check_player_volumes(sim, sim->local_player_slot, 33u);
-        OW_ASSERT_EQ_U32(sim->dpc.switches[sw1_idx].state, 1u);
-        OW_ASSERT_EQ_U32(sim->dpc.switches[sw2_idx].state, 0u);
-
-        /* Tick 3: step directly into adjacent Door 2 with zero gap ticks (vi=0 Door 2):
-         * sw2 MUST toggle 0 -> 1 while sw1 stays 1! */
-        sim->player.pos[0] = 150; sim->player.pos[1] = 0; sim->player.pos[2] = 50;
-        (void)ow_ai_check_player_volumes(sim, sim->local_player_slot, 33u);
-        OW_ASSERT_EQ_U32(sim->dpc.switches[sw1_idx].state, 1u);
-        OW_ASSERT_EQ_U32(sim->dpc.switches[sw2_idx].state, 1u);
-
-        /* Effect 1 is destroy_all_structures (0x427FF8): it destroys the
-         * structure records and fells the 0xFA5 list; door switches are
-         * neither, so it leaves them as they are */
-        ow_dpc_set_switch_state(&sim->dpc, sw1_idx, 0u);
-        ow_dpc_set_switch_state(&sim->dpc, sw2_idx, 0u);
-        sim->mission.trigger_count = 1u;
-        sim->mission.triggers[0].kind      = 5u; /* Time == 0 */
-        sim->mission.triggers[0].params[0] = 0;
-        sim->mission.action_count = 1u;
-        sim->mission.actions[0].trigger_index = 0;
-        sim->mission.actions[0].kind          = 0u; /* Multi-Media Effect 1 */
-        sim->mission.actions[0].params[0]     = 1;
-        sim->mission.actions[0].params[1]     = 2;
-        {
-            int sf;
-            /* 0x4843FC 1-second timer fires kind=5 Time==0 on first 1.0s pulse (31 frames @ 33ms) */
-            for (sf = 0; sf < 31; sf++) {
-                ow_sim_step(sim, 33u);
-            }
-        }
-        OW_ASSERT(sim->trigger_fire_count[0] >= 1u);
-        OW_ASSERT_EQ_INT(sim->structures.count, 0);
-        OW_ASSERT_EQ_INT(sim->dpc.switches[sw1_idx].destroyed, 0);
-        OW_ASSERT_EQ_INT(sim->dpc.switches[sw2_idx].destroyed, 0);
-        OW_ASSERT_EQ_U32(sim->dpc.switches[sw1_idx].state, 0u);
-        OW_ASSERT_EQ_U32(sim->dpc.switches[sw2_idx].state, 0u);
-        OW_ASSERT_EQ_U32(sim->dpc.raw_data[sim->dpc.switches[sw1_idx].node_offset + 7u], 0u);
-        OW_ASSERT_EQ_U32(sim->dpc.raw_data[sim->dpc.switches[sw2_idx].node_offset + 7u], 0u);
 
         ow_sim_destroy(sim);
         free(mis);
@@ -2279,12 +1972,13 @@ static void verify_one_real_mission(ow_game *game, const char *name,
         /* Never in terminal free fall */
         OW_ASSERT(sim->player.vel[2] > -1500.0f);
 
-        if (str_eq_ci(name, "ANUB03") || str_eq_ci(name, "DEAD03") || str_eq_ci(name, "anub3m")) {
-            /* Verified mission_start == 2 ("Glider Wing": 0x482FA4 / 0x42EB52 / 0x42EDAC):
-             * high-altitude glider drop gliding smoothly inside canyon at frame 900
-             * (anub3m MP respawns into glider drop after hitting the canyon killplane). */
-            OW_ASSERT_EQ_INT(sim->mission.mission_start, 2);
-            OW_ASSERT_EQ_INT(sim->player.combat.glider_active, 1);
+        if (sim->mission.mission_start == 2) {
+            /* He comes in on his wings (0x482FA4, 0x42EB52, 0x42EDAC). In ANUB03 and
+             * DEAD03 he is still in the air now. Elsewhere he comes to the ground, and
+             * lands, or glances off and flies on, as his squadmates have pushed him. */
+            OW_ASSERT(sim->player.combat.glider_active || sim->player.grounded);
+            if (str_eq_ci(name, "ANUB03") || str_eq_ci(name, "DEAD03"))
+                OW_ASSERT_EQ_INT(sim->player.combat.glider_active, 1);
             OW_ASSERT(sim->player.hp > 0);
             OW_ASSERT_EQ_INT(sim->mission_result, OW_MISSION_RUNNING);
         } else if (str_eq_ci(name, "Dead04")) {
@@ -2473,7 +2167,7 @@ int main(void)
     OW_RUN_TEST(test_lod9_target_scoring_and_13_orders);
     OW_RUN_TEST(test_assassin_grab_in_a_level);
     OW_RUN_TEST(test_seekers_in_a_level);
-    OW_RUN_TEST(test_special_volumes_and_destructibles);
+    OW_RUN_TEST(test_structure_events);
     OW_RUN_TEST(test_player_damage_with_and_without_wingman);
     OW_RUN_TEST(test_campaign_cmp_saves_and_briefings);
     OW_RUN_TEST(test_what_a_hit_triggers);
