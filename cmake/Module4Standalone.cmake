@@ -103,6 +103,13 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
         src/standalone/ow_dpc_walk.c
         src/standalone/ow_anim.c
         src/standalone/ow_picture.c
+        src/standalone/ow_scene.c
+        src/standalone/ow_effects.c
+        src/standalone/ow_looks.c
+        src/standalone/ow_classic.c
+        src/standalone/ow_mesh.c
+        src/standalone/ow_tiles.c
+        src/standalone/ow_textures.c
         src/standalone/ow_script_fx.c
         src/standalone/ow_music.c
         src/standalone/ow_sounds.c

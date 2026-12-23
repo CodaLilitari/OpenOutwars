@@ -35,6 +35,7 @@ typedef struct ow_script_bolt {
 typedef struct ow_script_fx {
     int32_t nuke;      /* 0xA03910: how long ago it went off, 0 for not at all */
     int32_t nuke_pos[3], nuke_level; /* its light: where he was, and how strong (0x4E723C) */
+    int32_t nuke_lamp; /* 0xA03914: which one that is (ow_effects.h) and one more, or 0 */
     int32_t bombs;     /* 0xA039AC, the same */
     int32_t lightning; /* 0xA039B0 */
     int32_t fields;    /* 0xA039B4 */

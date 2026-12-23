@@ -636,6 +636,7 @@ static void body_dead_tick(ow_body_state *b, const int32_t pos[3], int32_t scale
     }
     body_sound(ctx, 0, 0x52, jets, -1);
     b->jet_active = 0u;
+    if (b->death_posture == 18u && ctx != NULL && ctx->loses != NULL) ctx->loses(ctx->user, ctx->slot);
 }
 
 /* 0x42B9D4: player_angles_integrate (mission.c:22017-22057) */
@@ -878,9 +879,20 @@ static void body_physics_collide(ow_body_state *b, int32_t pos[3],
             body_slide_push_turn(b, &hits[k], turn_l_key, turn_r_key, scale, acc_vec);
             b->vel[0] = b->vel[1] = b->vel[2] = 0;
             b->ang_vel[0] = b->ang_vel[1] = b->ang_vel[2] = 0;
-            if (b_rand15(rng_fn, rng_user) < 0x1F40) { /* a burst: its size and two places */
-                int n;
-                for (n = 0; n < 13; n++) (void)b_rand15(rng_fn, rng_user);
+            if (b_rand15(rng_fn, rng_user) < 0x1F40) { /* 0x430606: a burst and its smoke, near him */
+                static const int32_t FAR[3] = {100, 100, 300}; /* 0x427C28 divides by them */
+                const int32_t size = (b_rand15(rng_fn, rng_user) & 1) != 0 ? 0x300 : 0x480;
+                int32_t at[3];
+                int smoke, n;
+                for (smoke = 0; smoke < 2; smoke++) {
+                    for (n = 0; n < 3; n++) {
+                        const int up = b_rand15(rng_fn, rng_user) & 1;
+                        const int32_t off = b_rand15(rng_fn, rng_user) / FAR[n];
+                        at[n] = b_wadd(pos[n], up ? off : -off);
+                    }
+                    if (ctx != NULL && ctx->burns != NULL)
+                        ctx->burns(ctx->user, ctx->slot, at, smoke ? size / 2 : size, smoke);
+                }
             }
             return;
         }
@@ -1160,21 +1172,22 @@ static int body_wrap_angle(int angle)
     return angle;
 }
 
-int32_t ow_body_motion_joint(ow_col_joint *joint, const ow_mc_motion *motion, int clip, int32_t time, int32_t rate)
+int32_t ow_body_motion_pose(ow_motion_pose *pose, const ow_mc_motion *motion, int clip, int32_t time, int32_t rate)
 {
     const int loops = ow_body_motion_loops(clip), frames = (int)motion->frame_count;
     const int32_t period = (frames * 2 - 1) * 8 / rate, ticks = 16 / rate;
     const ow_mc_frame *a = motion->frames, *b = motion->frames;
     int32_t frame, part, whole;
     double on;
-    int k;
+    int i, k;
     if (time >= period) time = loops ? time - period : period;
     if (time < 0) { /* still on its way from the motion before (0x414FE0) */
-        for (k = 0; k < 3; k++) {
-            const int d = body_wrap_angle(a->bone_angles[0][k] - joint->angles[k]);
-            joint->angles[k] = (int16_t)(joint->angles[k] + (int)((double)d * (double)0.35f));
-            joint->pos[k]    = (int16_t)((joint->pos[k] + a->root_pos[k]) / 2);
-        }
+        for (i = 0; i < OW_MOTION_JOINTS; i++)
+            for (k = 0; k < 3; k++) {
+                const int d = body_wrap_angle(a->bone_angles[i][k] - pose->turned[i][k]);
+                pose->turned[i][k] = (int16_t)(pose->turned[i][k] + (int)((double)d * (double)0.35f));
+            }
+        for (k = 0; k < 3; k++) pose->pos[k] = (int16_t)((pose->pos[k] + a->root_pos[k]) / 2);
         return time;
     }
     frame = time / ticks < frames ? time / ticks : frames - 1;
@@ -1184,21 +1197,22 @@ int32_t ow_body_motion_joint(ow_col_joint *joint, const ow_mc_motion *motion, in
     else if (!loops)
         b = a;
     on = (double)((float)(time % ticks) / (float)ticks);
-    for (k = 0; k < 3; k++) { /* 0x415134 */
-        const int d = body_wrap_angle(b->bone_angles[0][k] - a->bone_angles[0][k]);
-        joint->angles[k] = (int16_t)body_wrap_angle(a->bone_angles[0][k] + (int)((double)d * on));
-    }
-    /* Its place (0x415578) is always half way to the next one at every second
-     * tick, however fast the motion goes. From the last frame it goes back to
-     * the first one, whether the motion does or not, in what the period leaves.
-     * (There the original can lose a unit: a 523rd of 81 and 522 of them do not
-     * quite make 81 again.) */
+    for (i = 0; i < OW_MOTION_JOINTS; i++)
+        for (k = 0; k < 3; k++) { /* 0x415134 */
+            const int d = body_wrap_angle(b->bone_angles[i][k] - a->bone_angles[i][k]);
+            pose->turned[i][k] = (int16_t)body_wrap_angle(a->bone_angles[i][k] + (int)((double)d * on));
+        }
+    /* The place of the first (0x415578) is always half way to the next one at
+     * every second tick, however fast the motion goes. From the last frame it
+     * goes back to the first one, whether the motion does or not, in what the
+     * period leaves. (There the original can lose a unit: a 523rd of 81 and 522
+     * of them do not quite make 81 again.) */
     b     = frame + 1 < frames ? a + 1 : motion->frames;
     whole = frame + 1 < frames ? 2 : period - 2;
     part  = whole > 0 ? time % 2 : 0;
     if (whole < 1) whole = 1;
     for (k = 0; k < 3; k++)
-        joint->pos[k] = (int16_t)((a->root_pos[k] * (whole - part) + b->root_pos[k] * part) / whole);
+        pose->pos[k] = (int16_t)((a->root_pos[k] * (whole - part) + b->root_pos[k] * part) / whole);
     return time;
 }
 
@@ -1248,7 +1262,7 @@ static uint8_t body_posture_pick(ow_body_state *b, int32_t dt, int landing,
         if (b->strafe_l || b->strafe_r) b->posture_rate = 11;
         if (!b->walk_flag && !b->run_flag && !b->back_flag && !b->turn_l && !b->turn_r &&
             !b->strafe_l && !b->strafe_r && !b->quickturn &&
-            (body_posture_ready(b) || (b->crouch_flag && b->vel[1] == 0))) next = 0;
+            (body_posture_ready(b) || (b->firing && b->vel[1] == 0))) next = 0;
         if (b->stop_anim_flag && !b->quickturn && b->vel[1] > 0) {
             next = 10;
             b->stop_anim_flag = 0;
@@ -1304,7 +1318,7 @@ static void body_posture_step(ow_body_state *b, int input, int32_t dt, int landi
     next = body_posture_pick(b, dt, landing, rng_fn, rng_user, ev);
     if (next != b->posture)
         b->posture_new = 1u;
-    else if (next != 0u || !b->crouch_flag) /* one who stands and fires begins again and again */
+    else if (next != 0u || !b->firing) /* one who stands and fires begins again and again */
         b->posture_new = 0u;
     if (b->posture_new) {
         b->posture = next;
@@ -1800,7 +1814,7 @@ void ow_body_control_tick(ow_body_state *b,
                 b->stop_anim_flag = 0u;
                 if (b->airborne != 0u && b->clearance > 0x140) {
                     b->vel[1] = ow_body_approach_i32(b->vel[1], b->air_speed, 6, scale);
-                    if (b->crouch_flag == 0u && !adrift) {
+                    if (b->firing == 0u && !adrift) {
                         b->pitch_tilt = (int32_t)(int16_t)ow_body_approach_i32(b->pitch_tilt, -0x155, 6, scale);
                     }
                 } else if (k_walk) {
@@ -1817,7 +1831,7 @@ void ow_body_control_tick(ow_body_state *b,
                 b->stop_anim_flag = 0u;
                 if (b->airborne != 0u && b->clearance > 0x140) {
                     b->vel[1] = ow_body_approach_i32(b->vel[1], -b->air_speed, 6, scale);
-                    if (b->crouch_flag == 0u && !adrift) {
+                    if (b->firing == 0u && !adrift) {
                         b->pitch_tilt = (int32_t)(int16_t)ow_body_approach_i32(b->pitch_tilt, 0x155, 6, scale);
                     }
                 } else if (k_walk) {
@@ -1849,7 +1863,7 @@ void ow_body_control_tick(ow_body_state *b,
                 b->angles[0] = (int16_t)ow_body_approach_i32((int32_t)b->angles[0], 0, 1, scale);
                 if (!k_fwd && !k_back) {
                     b->pitch_tilt = ow_body_approach_i32(b->pitch_tilt, 0, 1, scale);
-                } else if (b->crouch_flag != 0u) {
+                } else if (b->firing != 0u) {
                     b->pitch_tilt = ow_body_approach_i32(b->pitch_tilt, 0, 0x0A, scale);
                 }
             } else {
@@ -1998,8 +2012,8 @@ void ow_body_control_tick(ow_body_state *b,
         b->fall_dmg_raw = 0u;
     }
 
-    /* Firing crouch/aim flag (body[0x30] = key 0x31 || 0x6E, mission.c:25232) */
-    b->crouch_flag = k_fire ? 1u : 0u;
+    /* The key 0x31, or 0x6E (0x42B5EB). Those that fire one weapon each count later (0x46FF54). */
+    b->firing = k_fire ? 1u : 0u;
 
     /* 0x416434 player_anim_posture_step (mission.c:23281-23293, called at 0x428980 line 25251):
      * On landing, if forward velocity < walk_speed or yaw diverged from move_yaw by > 0xAA,

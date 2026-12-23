@@ -177,6 +177,8 @@ static void sim_begin(void)
     ow_sim_init(&g_sim);
     g_sim.loaded = 1;
     g_sim.player.unit_index = -1;
+    /* there is no lightning without its picture (0x438546) */
+    g_sim.effects.albums[OW_FX_BOLT].count[0] = g_sim.effects.albums[OW_FX_BOLT].count[1] = 1;
     CHECK(ow_combat_init(&g_sim) == 0 && g_sim.combat_ctx != NULL, "the combat code is built in");
 }
 
@@ -216,7 +218,11 @@ static int in_flight(void)
     return n;
 }
 
-static void clear_shots(void) { memset(g_sim.projectiles, 0, sizeof g_sim.projectiles); }
+static void clear_shots(void)
+{
+    memset(g_sim.projectiles, 0, sizeof g_sim.projectiles);
+    ow_looks_reset(&g_sim); /* a bolt of lightning takes random numbers as well */
+}
 
 /* ---- the tests ------------------------------------------------------------ */
 

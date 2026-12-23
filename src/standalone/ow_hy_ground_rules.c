@@ -6,6 +6,7 @@
 
 #include "ow_body_core.h"
 #include "ow_collide.h"
+#include "ow_effects.h"
 #include "ow_proj_core.h"
 
 #include <string.h>
@@ -39,11 +40,15 @@ static int32_t g_squad_target(const ow_hy_rule_ctx *c)
     return c->w->target_index != NULL ? *c->w->target_index : -1;
 }
 
-/* What the clouds of a hit take: their size (0x431EC8 draws nothing) */
-static void g_cloud(ow_hy_rule_ctx *c)
+/* A hit shows there: a red cloud of any of five sizes */
+static void g_cloud(ow_hy_rule_ctx *c, const int32_t at[3])
 {
-    (void)hyr_rand(c);
+    const int32_t size = 0x40 + 32 * (int32_t)(hyr_rand(c) % 5u);
+    (void)ow_fx_cloud_new(c->w->effects, at, size, OW_CLOUD_BLOOD);
 }
+
+/* 0x410060 */
+static int32_t g_either_way(ow_hy_rule_ctx *c) { return hyr_rand(c) % 4096u < 2048u ? -1 : 1; }
 
 /* 0x47E3D8, the Hold of these classes. At the current location (target type
  * 5) one stands still, turned to a target within its close range. At a point
@@ -486,7 +491,7 @@ static int sp_chase_run(ow_hy_rule_ctx *c)
                 mouth[2] = t[2];
                 if (ow_proj_dist_approx(t, mouth) <= 0x80) {
                     g_strike(c, c->w->player_actor, 1, 1);
-                    g_cloud(c);
+                    g_cloud(c, mouth);
                 }
             }
         } else {
@@ -701,12 +706,14 @@ static int sh_hunt_run(ow_hy_rule_ctx *c)
         memcpy(l->hunt_point, t, sizeof t);
         if (d <= 0x3C0)
             l->hunt_frames++;
-        if (d <= 0x280) {
-            int k;
-            for (k = 0; k < 5; k++) /* where the cloud is (0x48EF3A to 0x48EF9F) */
-                (void)hyr_rand(c);
+        if (d <= 0x280) { /* 0x48EF3A: somewhere around its target, but always on one side of it */
+            int32_t at[3], aside = 32 * (int32_t)(hyr_rand(c) % 5u);
+            at[0] = hyr_wadd(t[0], g_either_way(c) * aside);
+            at[1] = hyr_wadd(t[1], 32 * (int32_t)(hyr_rand(c) % 5u) + 0x40);
+            aside = 32 * (int32_t)(hyr_rand(c) % 5u);
+            at[2] = hyr_wadd(t[2], g_either_way(c) * aside);
             g_strike(c, g_squad_target(c), 2, 2);
-            g_cloud(c);
+            g_cloud(c, at);
         }
     } else {
         l->hunt_frames++;

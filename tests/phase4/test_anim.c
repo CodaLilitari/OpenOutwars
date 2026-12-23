@@ -6,6 +6,7 @@
 #include "anim_golden.h"
 #include "standalone/ow_anim.h"
 #include "standalone/ow_collide.h"
+#include "standalone/ow_dpc_walk.h"
 
 #include <stdlib.h>
 
@@ -275,11 +276,11 @@ static void frame(file files[2], ow_anim_clock *clock, ow_anim_view views[3])
     stand(12000, from, turned);
     for (i = 0; i < 2; i++) stand(9000, pos[i], mat[i]);
     ow_anim_next_frame(clock, ticks);
-    ow_anim_look(&views[0], from, turned, level_far);
+    ow_anim_look(&views[0], from, turned, level_far, NULL);
     ow_anim_walk(&files[0].model, files[0].root, &views[0], clock);
     views[0].range = far;
     for (i = 1; i >= 0; i--) { /* the one that was made last comes first */
-        ow_anim_look_at(&views[0], pos[i], mat[i], &views[1 + i]);
+        ow_anim_look_at(&views[0], pos[i], mat[i], NULL, &views[1 + i]);
         ow_anim_walk(&files[1].model, files[1].root, &views[1 + i], clock);
     }
     for (i = 0; i < 2; i++) ow_anim_walk_restless(&files[i].model, clock);
@@ -294,7 +295,7 @@ static void frame(file files[2], ow_anim_clock *clock, ow_anim_view views[3])
     if (pick(4) == 0) {
         file *f = &files[pick(2)];
         for (i = 0; i < 3; i++) from[i] = span(9000);
-        ow_anim_walk_through(&f->model, f->root, from, clock);
+        ow_anim_walk_through(&f->model, f->root, from, clock, NULL);
     }
 }
 
@@ -570,15 +571,17 @@ static void try_all(ow_anim_model *model, uint32_t size, ow_anim_clock *clock)
 {
     int32_t from[3], turned[9];
     ow_anim_view view;
+    ow_anim_pieces pieces;
     int i;
     for (i = 0; i < 12; i++) {
         stand(9000, from, turned);
         ow_anim_next_frame(clock, 1 + pick(5));
-        ow_anim_look(&view, from, turned, 100 + pick(1000));
+        ow_anim_look(&view, from, turned, 100 + pick(1000), NULL);
         view.all = pick(3) == 0;
         ow_anim_walk(model, model->scene != NULL ? model->scene->root_offset : 0u, &view, clock);
         ow_anim_walk(model, (uint32_t)pick(2) * size + (uint32_t)pick((int32_t)size), &view, clock);
-        ow_anim_walk_through(model, (uint32_t)pick((int32_t)size + 8), from, clock);
+        ow_anim_walk_through(model, (uint32_t)pick((int32_t)size + 8), from, clock, &pieces);
+        OW_ASSERT(pieces.count >= 0 && pieces.count <= OW_ANIM_PIECES);
         ow_anim_walk_restless(model, clock);
         ow_anim_command(model, (uint32_t)pick((int32_t)size + 8), (uint32_t)pick(4), clock);
         ow_anim_zone(model, (uint32_t)pick((int32_t)size + 8), clock);
@@ -662,6 +665,115 @@ static void test_many_ways(void)
     ow_anim_model_close(&f.model);
 }
 
+/* A mesh with so many polygons, seven words each and one more now and then */
+static uint32_t mesh_of(file *f, uint32_t polygons)
+{
+    const uint32_t at = node(f, 0x2Cu);
+    uint32_t i;
+    put32(f->raw + at + 0x10u, polygons);
+    point(f, at + 0x0Cu, f->used);
+    for (i = 0u; i < polygons; i++) {
+        const uint32_t words = 7u + i % 2u, poly = node(f, words * 4u);
+        f->raw[poly + 2u] = (uint8_t)words;
+        f->raw[poly + 0x15u] = 0xE0u | 0x15u; /* what else is in that byte stays */
+    }
+    return at;
+}
+
+/* Whether the polygons of a mesh are numbered from there on */
+static int numbered(const file *f, const uint8_t *raw, uint32_t mesh, uint32_t from)
+{
+    uint32_t poly = mesh + 0x2Cu, left = f->raw[mesh + 0x10u];
+    for (; left > 0u; left--, from++) {
+        if (raw[poly + 0x15u] != ((from & 7u) << 5 | 0x15u)) return 0;
+        poly += f->raw[poly + 2u] * 4u;
+    }
+    return 1;
+}
+
+/* A group shows one mesh, another one, and the first one again. The last comes
+ * first, so the first one is numbered twice. */
+static void test_the_numbers_of_polygons(void)
+{
+    static file f;
+    static uint8_t copy[ROOM];
+    uint32_t one, other, list, k;
+    memset(&f, 0, sizeof f);
+    f.used = 0x18u;
+    one = mesh_of(&f, 5u);
+    other = mesh_of(&f, 6u);
+    f.root = node(&f, 0x18u + 3u * 4u);
+    f.raw[f.root] = GROUP;
+    f.raw[f.root + 0x14u] = 3u;
+    for (k = 0u; k < 3u; k++) point(&f, f.root + 0x18u + 4u * k, k == 1u ? other : one);
+    list = node(&f, 8u); /* one root */
+    put32(f.raw + list, 1u);
+    point(&f, list + 4u, f.root);
+    point(&f, 0x14u, list);
+    f.scene.raw_data = f.raw;
+    f.scene.raw_size = f.used;
+    f.scene.raw_base = BASE;
+    f.scene.root_offset = f.root;
+    memcpy(copy, f.raw, sizeof copy);
+    OW_ASSERT_EQ_INT(ow_dpc_walk_numbers(&f.scene, copy, 6u), (6 + 5 + 6 + 5) % 8);
+    OW_ASSERT(numbered(&f, copy, other, 6u + 5u));
+    OW_ASSERT(numbered(&f, copy, one, 6u + 5u + 6u));
+    OW_ASSERT(f.raw[one + 0x2Cu + 0x15u] == (0xE0u | 0x15u));
+    /* A list that goes on beyond the file ends with it. */
+    put32(f.raw + other + 0x10u, 0xFFFFFFFFu);
+    (void)ow_dpc_walk_numbers(&f.scene, copy, 0u);
+    OW_ASSERT_EQ_INT(ow_dpc_walk_numbers(NULL, copy, 3u), 3);
+}
+
+/* What breaks into pieces: its meshes, the last one first, and each where it
+ * was. There is room for so many. */
+static void test_the_pieces(void)
+{
+    static file f;
+    static const int32_t pos[3] = {1000, -2000, 300};
+    ow_anim_clock clock = {0};
+    ow_anim_pieces pieces;
+    uint32_t seed = 1u, one, other, moved, many;
+    int i, k;
+    memset(&f, 0, sizeof f);
+    f.used = 0x20u;
+    one = mesh_of(&f, 1u);
+    other = mesh_of(&f, 1u);
+    moved = node(&f, 0x14u + 4u);
+    f.raw[moved] = SHIFT;
+    f.raw[moved + 0x12u] = 1u;
+    for (k = 0; k < 3; k++) put32(f.raw + moved + 4u + 4u * (uint32_t)k, (uint32_t)(10 * (k + 1)));
+    point(&f, moved + 0x14u, other);
+    many = node(&f, 0x18u + 40u * 4u);
+    f.raw[many] = GROUP;
+    f.raw[many + 0x14u] = 40u;
+    for (i = 0; i < 40; i++) point(&f, many + 0x18u + 4u * (uint32_t)i, one);
+    f.root = node(&f, 0x18u + 2u * 4u);
+    f.raw[f.root] = GROUP;
+    f.raw[f.root + 0x14u] = 2u;
+    point(&f, f.root + 0x18u, one);
+    point(&f, f.root + 0x1Cu, moved);
+    f.scene.raw_data = f.raw;
+    f.scene.raw_size = f.used;
+    f.scene.raw_base = BASE;
+    f.scene.root_offset = f.root;
+    f.scene.root_shift = 5u;
+    clock.seed = &seed;
+    OW_ASSERT(ow_anim_model_open(&f.model, &f.scene));
+    ow_anim_walk_through(&f.model, f.root, pos, &clock, &pieces);
+    OW_ASSERT_EQ_INT(pieces.count, 2);
+    OW_ASSERT(pieces.all[0].node == other && pieces.all[1].node == one && pieces.all[1].shift == 5);
+    for (k = 0; k < 3; k++) { /* a matrix of no turn has 4095 in it and not 4096 */
+        OW_ASSERT(abs(pieces.all[0].at[k] - pos[k] - 10 * (k + 1)) <= 2);
+        OW_ASSERT(abs(pieces.all[1].at[k] - pos[k]) <= 2);
+    }
+    ow_anim_walk_through(&f.model, many, pos, &clock, &pieces);
+    OW_ASSERT_EQ_INT(pieces.count, OW_ANIM_PIECES);
+    ow_anim_walk_through(&f.model, f.used, pos, &clock, &pieces);
+    OW_ASSERT_EQ_INT(pieces.count, 0);
+    ow_anim_model_close(&f.model);
+}
+
 int main(void)
 {
     OW_RUN_TEST(test_scenes);
@@ -671,5 +783,7 @@ int main(void)
     OW_RUN_TEST(test_round_and_round);
     OW_RUN_TEST(test_broken_files);
     OW_RUN_TEST(test_many_ways);
+    OW_RUN_TEST(test_the_numbers_of_polygons);
+    OW_RUN_TEST(test_the_pieces);
     OW_TEST_FINISH("anim");
 }

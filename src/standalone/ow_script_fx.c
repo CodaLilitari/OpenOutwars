@@ -3,7 +3,6 @@
 #include "standalone/ow_script_fx.h"
 
 #include "standalone/ow_combat.h"
-#include "standalone/ow_proj_core.h"
 #include "standalone/ow_sim.h"
 
 #include <string.h>
@@ -23,12 +22,13 @@ static void fx_sound(ow_sim *sim, int32_t sound, const int32_t *pos)
     ow_sound(sim, sound, OW_SOUND_NOBODY, OW_SOUND_AS_IT_IS, pos);
 }
 
-/* particle_spawn (0x431EC8): kinds 2 and 3 are fire, 7 is smoke */
+/* particle_spawn (0x431EC8) */
 static void fx_burst(ow_sim *sim, const int32_t pos[3], int32_t size, int32_t kind)
 {
     ow_sim_fx_event fx;
+    (void)ow_fx_cloud_new(&sim->effects, pos, size, kind);
     memset(&fx, 0, sizeof fx);
-    fx.kind = kind == 7 ? OW_FX_EVT_SPARK_HIT : OW_FX_EVT_EXPLOSION;
+    fx.kind = kind == OW_CLOUD_PUFF ? OW_FX_EVT_SPARK_HIT : OW_FX_EVT_EXPLOSION;
     memcpy(fx.pos, pos, sizeof fx.pos);
     memcpy(fx.end_pos, pos, sizeof fx.end_pos);
     fx.radius    = (float)size;
@@ -122,8 +122,11 @@ static void fx_nuke(ow_sim *sim, ow_script_fx *fx)
 {
     ow_sim_remote_player *rp = &sim->players[sim->local_player_slot];
     const int32_t t = fx->nuke;
-    int32_t at[3], level, k;
-    for (k = 0; k < 3; k++) fx->nuke_pos[k] = rp->pos[k];
+    int32_t at[3], low[3], level, k;
+    for (k = 0; k < 3; k++) {
+        fx->nuke_pos[k] = rp->pos[k];
+        low[k]          = rp->pos[k] / 32; /* 0x4844DE: that is not where he is, but its light reaches far */
+    }
     if (t > 300) {
         level = (301 - t) / 2 + 28;
         if (level < -2) level = -2;
@@ -132,6 +135,12 @@ static void fx_nuke(ow_sim *sim, ow_script_fx *fx)
         if (level > 28) level = 28;
     }
     fx->nuke_level = level;
+    if (fx->nuke_lamp == 0) {
+        fx->nuke_lamp = ow_fx_lamp_new(&sim->effects, low, 10000, 1) + 1;
+    } else {
+        ow_fx_lamp_set(&sim->effects, fx->nuke_lamp - 1, level);
+        ow_fx_lamp_move(&sim->effects, fx->nuke_lamp - 1, low);
+    }
     if (t > 120) {
         (void)ow_combat_apply_player_hit(sim, sim->local_player_slot, 4, 4, -1, 0.0f, 0.0f, 0.0f);
         if (t > 240)
@@ -143,7 +152,7 @@ static void fx_nuke(ow_sim *sim, ow_script_fx *fx)
     at[1] = rp->pos[1] + ((fx_rand(sim) & 0x3FF) << 3) - 0x1000;
     at[2] = rp->pos[2] + ((fx_rand(sim) & 0xFF) << 3) - 0x200;
     if ((fx_rand(sim) & 3) != 0) {
-        fx_burst(sim, at, ((fx_rand(sim) & 0x3F) << 5) + 0x100, 2);
+        fx_burst(sim, at, ((fx_rand(sim) & 0x3F) << 5) + 0x100, OW_CLOUD_BLAST);
         if ((fx_rand(sim) & 3) <= 1) {
             if ((fx_rand(sim) & 7) <= 1)
                 fx_blast_sound(sim, 0x4E, NULL);
@@ -151,7 +160,7 @@ static void fx_nuke(ow_sim *sim, ow_script_fx *fx)
                 fx_blast_sound(sim, 0x4F, (fx_rand(sim) & 1) != 0 ? at : NULL);
         }
     } else {
-        fx_burst(sim, at, ((fx_rand(sim) & 0xF) << 5) + 0x40, 7);
+        fx_burst(sim, at, ((fx_rand(sim) & 0xF) << 5) + 0x40, OW_CLOUD_PUFF);
     }
     if (t == 1 || (fx_rand(sim) & 7) == 1) fx_blast_sound(sim, 0x54, NULL);
     fx->nuke += fx_ticks(sim);
@@ -170,28 +179,13 @@ static void fx_bombs(ow_sim *sim, ow_script_fx *fx)
         at[0] = (fx_rand(sim) % 0x15F) * 32;
         at[1] = ((fx->bombs >> 1) - 0x3C - fx_rand(sim) % 0x96) * 32;
         at[2] = (fx_rand(sim) % 0x3F + (fx->bombs >> 2) + 0x8C) * 32;
-        fx_burst(sim, at, ((fx_rand(sim) & 0x1F) << 5) + 0x180, 2);
+        fx_burst(sim, at, ((fx_rand(sim) & 0x1F) << 5) + 0x180, OW_CLOUD_BLAST);
         if ((fx_rand(sim) & 3) == 1)
             fx_blast_sound(sim, (fx_rand(sim) & 7) > 2 ? 0x4F : 0x4E, NULL);
         else if ((fx_rand(sim) & 3) == 1)
             fx_blast_sound(sim, 0x54, NULL);
     }
     if (fx->bombs > 180) fx->bombs = 0;
-}
-
-/* 0x4385C4: every point is drawn anew, a sixty-fourth of the way to either side */
-static void fx_sweep(ow_sim *sim, ow_script_bolt *b)
-{
-    const int32_t reach = ow_proj_dist_approx(b->to, b->from) / 16;
-    const int32_t half = reach >> 1 < 4 ? 4 : reach >> 1;
-    int32_t i, k;
-    for (i = 0; i < OW_SCRIPT_BOLT_POINTS; i++)
-        for (k = 0; k < 3; k++) {
-            /* sixteenths of the way, chopped like the original's conversion */
-            const double at = (double)((b->to[k] - b->from[k]) * i) * 0.0625 + (double)b->from[k];
-            b->points[i][k] = (int32_t)at;
-            if (i > 0 && i < OW_SCRIPT_BOLT_POINTS - 1) b->points[i][k] += fx_rand(sim) % half - half / 2;
-        }
 }
 
 /* heard: lightning thunders at the point that is nearest to the listener, for as
@@ -210,8 +204,10 @@ static int fx_bolts_age(ow_sim *sim, ow_script_fx *fx, int heard)
         if (b->active) any = 1;
         for (k = 0; k < OW_SCRIPT_BOLT_POINTS && heard && b->ticks > 0; k++) ow_sound_near(sim, 0x9C, b->points[k]);
     }
-    for (i = 0; i < OW_SCRIPT_BOLTS; i++)
-        if (fx->bolts[i].active) fx_sweep(sim, &fx->bolts[i]);
+    for (i = 0; i < OW_SCRIPT_BOLTS; i++) {
+        ow_script_bolt *b = &fx->bolts[i];
+        if (b->active) ow_looks_lightning(b->points, b->from, b->to, &sim->rng_state, 0, 0);
+    }
     return any;
 }
 

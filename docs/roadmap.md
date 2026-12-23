@@ -125,7 +125,7 @@ Set on 22 December 2026. The two goals below compare parts: eight recordings of 
 | 5. [The music](reverse-engineering.md#music), which changes with what happens, the ambience of each mission, and the music of the menus | done, 23 December |
 | 6. The [filters](reverse-engineering.md#how-loud-and-from-where) by which the sound library tells beside and behind | done, 23 December |
 | 7. The original's [keys and mouse](reverse-engineering.md#the-players-keys-and-mouse): how far a count turns him, the keys to aim, those that take and fire a certain weapon, and the time of a frame | done, 23 December |
-| 8. What the original draws between two updates: the clouds, fragments and lights that its picture makes. After that a run needs no recorded random states any more | with the picture, below |
+| 8. The random numbers that the picture takes between two updates. After that a run needs no recorded random states any more | done for smoke, glows and lightning, 23 December; the panel's come with the panel, below |
 | 9. Network games: players who stop each other and are hit by the shape of their suits, pickups that come back as in the original | |
 
 ## Goal: the picture is the original's
@@ -136,6 +136,8 @@ Set on 22 December 2026. What the simulation does now has to be seen. The emulat
 2. **The suits**: wings that unfold, flames from the jets, a flash at the muzzle, a damaged torso, a shadow under a player, his upper body turned to where he aims, and the player himself in all of his motions. The port shows him upright, in six of them.
 3. **What flies about**: shots, bursts, smoke, fragments, lightning, for which the port draws plain shapes.
 4. **Light and sky.**
+
+   *Status, 23 December:* these four are done in a picture of their own. `ow_classic.c` makes what the original's software renderer makes, without a graphics card, and in 183 frames from all 27 missions [every dot is the same](renderer.md#the-same-picture-without-a-graphics-card). **No mode shows it yet.** Next are the panel below it, with its random numbers; then Classic: Software shows it, Classic: Direct3D gets the same polygons by that path's own rules, and the enhanced mode goes on from there.
 5. **More pictures than updates.** The original draws 31 pictures in a second, one after each update, and so does the port. The enhanced mode could draw more, with everybody on his way between two updates.
 
 ## Goal: the whole campaign on the original's rules

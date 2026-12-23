@@ -35,11 +35,11 @@ address,symbol,classification,observed,software_before,software_mission,software
 00415B68,motion_pool_reset,installed,1,1,0,0,1,0,0,src/hook/mission.c:10259,
 00416434,player_anim_posture_step,installed,1,0,1877,0,0,1876,0,src/hook/mission.c:25251,
 00416E70,,unresolved,1,1,0,0,1,0,0,src/hook/dinput_proxy.c:5207,
-00416E90,,unresolved,1,1,0,0,1,0,0,src/hook/envcb.c:622,
+00416E90,ribbon_pictures_add,mapped original,1,1,0,0,1,0,0,src/hook/envcb.c:622,
 00416F0C,trail_ribbon_tick,installed,1,0,1877,0,0,1876,0,src/hook/mission.c:20874,
 00417028,fx_ribbons_draw,installed,1,0,1877,0,0,1876,0,src/hook/mission.c:12035,
 0041D6E0,,unresolved,1,2,0,0,2,0,0,src/hook/dinput_proxy.c:5208 | src/hook/mission.c:1615 | src/hook/mission.c:10340,
-0041D700,,unresolved,1,3,0,0,3,0,0,src/hook/envcb.c:530 | src/hook/envcb.c:531 | src/hook/envcb.c:532 | src/hook/envcb.c:540,
+0041D700,flare_pictures_add,mapped original,1,3,0,0,3,0,0,src/hook/envcb.c:530 | src/hook/envcb.c:531 | src/hook/envcb.c:532 | src/hook/envcb.c:540,
 0041D750,fx_flares_draw,installed,1,0,1877,0,0,1876,0,src/hook/mission.c:12031,
 0041E59C,proj_linear_step,installed,1,0,4918,0,0,6784,0,src/hook/mission.c:20901,
 0041E6EC,,unresolved,1,1,0,0,1,0,0,src/hook/mission.c:10135,
@@ -115,7 +115,7 @@ address,symbol,classification,observed,software_before,software_mission,software
 00431734,collide_push_vec,installed,1,0,1572,0,0,1712,0,src/hook/mission.c:20014 | src/hook/mission.c:22143 | src/hook/mission.c:22774,
 00431A60,player_points_set,mapped original,0,0,0,0,0,0,0,src/hook/mission.c:22850 | src/hook/mission.c:26805 | src/hook/mission.c:26855,
 00431C58,,unresolved,1,1,0,0,1,0,0,src/hook/dinput_proxy.c:5206,
-00431C78,,unresolved,1,9,0,0,9,0,0,src/hook/envcb.c:519 | src/hook/envcb.c:520 | src/hook/envcb.c:521 | src/hook/envcb.c:522 | src/hook/envcb.c:523 | src/hook/envcb.c:524 | src/hook/envcb.c:525 | src/hook/envcb.c:526 | src/hook/envcb.c:527 | src/hook/envcb.c:528 | src/hook/envcb.c:529 | src/hook/envcb.c:568,
+00431C78,particle_pictures_add,mapped original,1,9,0,0,9,0,0,src/hook/envcb.c:519 | src/hook/envcb.c:520 | src/hook/envcb.c:521 | src/hook/envcb.c:522 | src/hook/envcb.c:523 | src/hook/envcb.c:524 | src/hook/envcb.c:525 | src/hook/envcb.c:526 | src/hook/envcb.c:527 | src/hook/envcb.c:528 | src/hook/envcb.c:529 | src/hook/envcb.c:568,
 00431D58,,unresolved,0,0,0,0,0,0,0,src/hook/envcb.c:582 | src/hook/envcb.c:589 | src/hook/envcb.c:596,
 00431DA0,,unresolved,1,1,0,0,1,0,0,src/hook/envcb.c:548 | src/hook/envcb.c:561 | src/hook/envcb.c:575,
 00431DD8,,unresolved,1,1,0,0,1,0,0,src/hook/envcb.c:552 | src/hook/envcb.c:565,
@@ -132,16 +132,16 @@ address,symbol,classification,observed,software_before,software_mission,software
 00433874,burn_pool_tick,installed,1,0,1877,0,0,1876,0,src/hook/mission.c:20883,
 00433A14,burn_zone_check,installed,1,0,1877,0,0,1876,0,src/hook/mission.c:26000,
 00433AA0,,unresolved,1,1,0,0,1,0,0,,src/hook/mission.c:6667
-00433AC0,,unresolved,1,6,0,0,6,0,0,src/hook/envcb.c:716 | src/hook/envcb.c:717 | src/hook/envcb.c:718 | src/hook/envcb.c:719 | src/hook/envcb.c:720 | src/hook/envcb.c:721,
+00433AC0,impact_pictures_add,mapped original,1,6,0,0,6,0,0,src/hook/envcb.c:716 | src/hook/envcb.c:717 | src/hook/envcb.c:718 | src/hook/envcb.c:719 | src/hook/envcb.c:720 | src/hook/envcb.c:721,
 00433B18,impact_reset,installed,1,1,0,0,1,0,0,,src/hook/mission.c:6667
 00433B54,impact_spawn,installed,0,0,0,0,0,0,0,src/hook/mission.c:8090 | src/hook/mission.c:8099,
 00433BE8,impact_step,installed,1,0,1877,0,0,1876,0,src/hook/mission.c:9936,
 00433CA0,impact_draw,installed,1,0,1877,0,0,1876,0,src/hook/mission.c:9943,
-00433DA0,,unresolved,1,1,0,0,1,0,0,,src/hook/envcb.c:608
-00433DB0,,unresolved,1,1,0,0,1,0,0,,src/hook/envcb.c:612
+00433DA0,burst_mark_register,mapped original,1,1,0,0,1,0,0,,src/hook/envcb.c:608
+00433DB0,burst_mark_register_2,mapped original,1,1,0,0,1,0,0,,src/hook/envcb.c:612
 00433E24,,unresolved,0,0,0,0,0,0,0,,src/hook/envcb.c:604
 00433E28,,unresolved,0,0,0,0,0,0,0,src/hook/mission.c:22245 | src/hook/mission.c:22258 | src/hook/mission.c:22454,
-00433E58,,unresolved,0,0,0,0,0,0,0,,src/hook/envcb.c:616
+00433E58,tower_mark_register,mapped original,0,0,0,0,0,0,0,,src/hook/envcb.c:616
 00433E68,collapse_marker_trigger,installed,0,0,0,0,0,0,0,src/hook/mission.c:17812 | src/hook/mission.c:17881,
 00433E9C,,unresolved,1,1,0,0,1,0,0,,src/hook/envcb.c:620
 00433F1C,mission_overlay_enabled,installed,1,0,1877,0,0,1876,0,src/hook/mission.c:9955,
@@ -178,11 +178,11 @@ address,symbol,classification,observed,software_before,software_mission,software
 00437420,countdown_display,installed,1,0,1597,0,0,1596,0,src/hook/mission.c:2453 | src/hook/mission.c:2462,
 004375AC,hud_help_close,installed,0,0,0,0,0,0,0,src/hook/mission.c:9649 | src/hook/mission.c:11574 | src/hook/mission.c:14620 | src/hook/mission.c:14641 | src/hook/mission.c:14677 | src/hook/mission.c:25605,
 00437C10,fx_debris_sync,installed,1,0,1760,0,0,2122,0,src/hook/mission.c:12041,
-00437D1C,,unresolved,1,15,0,0,15,0,0,src/hook/envcb.c:493 | src/hook/envcb.c:496 | src/hook/envcb.c:497 | src/hook/envcb.c:498 | src/hook/envcb.c:500 | src/hook/envcb.c:501 | src/hook/envcb.c:502 | src/hook/envcb.c:503 | src/hook/envcb.c:504 | src/hook/envcb.c:505 | src/hook/envcb.c:506 | src/hook/envcb.c:507 | src/hook/envcb.c:508 | src/hook/envcb.c:509 | src/hook/envcb.c:510 | src/hook/envcb.c:512 | src/hook/envcb.c:513 | src/hook/envcb.c:515 | src/hook/envcb.c:516 | src/hook/envcb.c:517 | src/hook/envcb.c:518,
+00437D1C,shot_model_register,mapped original,1,15,0,0,15,0,0,src/hook/envcb.c:493 | src/hook/envcb.c:496 | src/hook/envcb.c:497 | src/hook/envcb.c:498 | src/hook/envcb.c:500 | src/hook/envcb.c:501 | src/hook/envcb.c:502 | src/hook/envcb.c:503 | src/hook/envcb.c:504 | src/hook/envcb.c:505 | src/hook/envcb.c:506 | src/hook/envcb.c:507 | src/hook/envcb.c:508 | src/hook/envcb.c:509 | src/hook/envcb.c:510 | src/hook/envcb.c:512 | src/hook/envcb.c:513 | src/hook/envcb.c:515 | src/hook/envcb.c:516 | src/hook/envcb.c:517 | src/hook/envcb.c:518,
 00437F04,ballistic_ground_test,installed,0,0,0,0,0,0,0,src/hook/mission.c:20487,
 00438070,ground_height_query,installed,1,0,4908,0,0,6772,0,src/hook/mission.c:20409,
 00438244,ground_probe_init,mapped original,1,1,0,0,1,0,0,src/hook/mission.c:8889,
-004382B0,,unresolved,1,1,0,0,1,0,0,src/hook/envcb.c:542 | src/hook/envcb.c:543,
+004382B0,bolt_pictures_add,mapped original,1,1,0,0,1,0,0,src/hook/envcb.c:542 | src/hook/envcb.c:543,
 00438324,fx_lightning_draw,installed,1,0,1877,0,0,1876,0,src/hook/mission.c:12037 | src/hook/mission.c:12349,
 0043852C,lightning_bolt_spawn,installed,0,0,0,0,0,0,0,src/hook/mission.c:2355 | src/hook/mission.c:2426,
 004385C4,lightning_sweep,installed,1,0,1877,0,0,1876,0,src/hook/mission.c:2319 | src/hook/mission.c:2380 | src/hook/mission.c:20885,
@@ -223,7 +223,7 @@ address,symbol,classification,observed,software_before,software_mission,software
 00442B00,selector_bind_by_id,mapped original,1,6,0,0,6,0,0,src/hook/envcb.c:471 | src/hook/envcb.c:735,
 00442F48,,unresolved,1,30,0,0,30,0,0,src/hook/envcb.c:734 | src/hook/envcb.c:736 | src/hook/envcb.c:737 | src/hook/envcb.c:738 | src/hook/envcb.c:739,
 00448BA0,,unresolved,1,1,0,0,1,0,0,src/hook/mission.c:1614 | src/hook/mission.c:10339,
-00448BC0,,unresolved,1,5,0,0,5,0,0,src/hook/envcb.c:533 | src/hook/envcb.c:534 | src/hook/envcb.c:535 | src/hook/envcb.c:536 | src/hook/envcb.c:537 | src/hook/envcb.c:539,
+00448BC0,beam_pictures_add,mapped original,1,5,0,0,5,0,0,src/hook/envcb.c:533 | src/hook/envcb.c:534 | src/hook/envcb.c:535 | src/hook/envcb.c:536 | src/hook/envcb.c:537 | src/hook/envcb.c:539,
 00448C10,fx_beams_draw,installed,1,0,1877,0,0,1876,0,src/hook/mission.c:12029,
 004491E8,,unresolved,0,0,0,0,0,0,0,src/hook/spt.c:4225,
 004493E0,listbox_layout,installed,1,0,4,0,0,4,0,src/hook/spt.c:4228 | src/hook/spt.c:4265,
@@ -330,7 +330,7 @@ address,symbol,classification,observed,software_before,software_mission,software
 0046D8D8,detail_level_2,installed,0,0,0,0,0,0,0,src/hook/mission.c:1647,
 0046D9CC,,unresolved,0,0,0,0,0,0,0,src/hook/mission.c:11527,
 0046D9DC,,unresolved,0,0,0,0,0,0,0,src/hook/mission.c:11529,
-0046DD04,,unresolved,0,0,0,0,0,0,0,src/hook/envcb.c:684,
+0046DD04,pickup_picture_add,mapped original,0,0,0,0,0,0,0,src/hook/envcb.c:684,
 0046DD88,,unresolved,1,1,0,0,1,0,0,,src/hook/mission.c:6666
 0046DDA8,pickup_create,installed,0,0,0,0,0,0,0,src/hook/dinput_proxy.c:5573,
 0046DF24,,unresolved,1,1,0,0,1,0,0,src/hook/mission.c:8900,
@@ -788,7 +788,7 @@ address,symbol,classification,observed,software_before,software_mission,software
 004E427C,sky_geometry_draw,installed,1,0,1877,0,0,1876,0,src/hook/mission.c:9948,
 004E4B08,shatter_spawn,installed,0,0,0,0,0,0,0,src/hook/mission.c:17878,
 004E5960,shatter_record_parts,installed,1,0,2,0,0,2,0,src/hook/mission.c:17674,
-004E59C8,,unresolved,1,7396,0,0,7396,0,0,src/hook/dinput_proxy.c:4915,
+004E59C8,mesh_number_polygons,mapped original,1,7396,0,0,7396,0,0,src/hook/dinput_proxy.c:4915,
 004E5A64,joystick_get_caps_5094,mapped original,0,0,0,0,0,0,0,src/hook/mission.c:24134 | src/hook/mission.c:24151 | src/hook/mission.c:24194 | src/hook/mission.c:24221 | src/hook/mission.c:24280 | src/hook/mission.c:24306 | src/hook/mission.c:24609 | src/hook/mission.c:24625,
 004E5D08,input_clear_50,installed,1,0,1877,0,0,1876,0,src/hook/mission.c:5826 | src/hook/mission.c:6302,
 004E6354,binding_first_joystick,installed,1,0,1877,0,0,1876,0,src/hook/mission.c:6447 | src/hook/mission.c:21841 | src/hook/mission.c:21849,

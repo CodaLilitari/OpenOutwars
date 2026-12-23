@@ -4,6 +4,7 @@
 #include "standalone/ow_anim.h"
 
 #include "standalone/ow_collide.h"
+#include "standalone/ow_dpc_walk.h"
 #include "standalone/ow_unit_setup.h"
 
 #include <stdlib.h>
@@ -14,13 +15,13 @@
 #define AN_HOPS  16 /* commands from node to node. The original goes on for ever. */
 #define AN_NODES 0x10000 /* in one look. In a broken file many ways could lead to the same node. */
 
-/* The kinds of nodes that have children. A terrain (15) can have some too, but
- * in no file is there anything among them that moves. */
-enum { GROUP = 1, DETAIL = 2, MOVES = 3, SHIFT = 4, TURN = 5, SWITCH = 9, ZONE = 11, SCALE = 12 };
+/* The kinds of nodes: a mesh, and those that have children */
+enum { MESH = 0, GROUP = 1, DETAIL = 2, MOVES = 3, SHIFT = 4, TURN = 5, SWITCH = 9, ZONE = 11, SCALE = 12, TERRAIN = 15 };
 
-/* and what each has before the pointers to them, in bytes */
-static const uint8_t HEAD[SCALE + 1] = {
-    [GROUP] = 0x18, [DETAIL] = 0x14, [MOVES] = 0x20, [SHIFT] = 0x14, [TURN] = 0x38, [SWITCH] = 0x10, [ZONE] = 8, [SCALE] = 8
+/* and what each of these has before the pointers to them, in bytes */
+static const uint8_t HEAD[TERRAIN + 1] = {
+    [GROUP] = 0x18, [DETAIL] = 0x14, [MOVES] = 0x20, [SHIFT] = 0x14, [TURN] = 0x38, [SWITCH] = 0x10, [ZONE] = 8,
+    [SCALE] = 8, [TERRAIN] = 0x0C
 };
 
 /* ---- numbers -------------------------------------------------------------- */
@@ -50,6 +51,12 @@ static void an_put16(uint8_t *p, int32_t v)
 {
     p[0] = (uint8_t)v;
     p[1] = (uint8_t)((uint32_t)v >> 8);
+}
+
+static void an_put32(uint8_t *p, int32_t v)
+{
+    an_put16(p, v);
+    an_put16(p + 2, (int32_t)((uint32_t)v >> 16));
 }
 
 /* 0x4C5AA0: a times b */
@@ -88,7 +95,7 @@ static uint32_t an_children(const ow_anim_model *m, uint32_t node)
 {
     const uint8_t *n = an_bytes(m, node, 4u);
     uint32_t count = 0u;
-    if (n == NULL || n[0] > SCALE || HEAD[n[0]] == 0u || an_bytes(m, node, HEAD[n[0]]) == NULL) return 0u;
+    if (n == NULL || n[0] > TERRAIN || HEAD[n[0]] == 0u || an_bytes(m, node, HEAD[n[0]]) == NULL) return 0u;
     switch (n[0]) {
     case GROUP:  count = n[0x14]; break;
     case DETAIL: count = an_u32(n + 0x10); break;
@@ -98,6 +105,7 @@ static uint32_t an_children(const ow_anim_model *m, uint32_t node)
     case SWITCH: count = n[6]; break;
     case ZONE:   count = 2u; break; /* for who is outside of it, and for who is in it */
     case SCALE:  count = (uint32_t)an_u16(n + 6); break;
+    case TERRAIN: count = n[0x0A]; break;
     default:     break;
     }
     return count <= 0xFFFFu && an_bytes(m, node, HEAD[n[0]] + (size_t)count * 4u) != NULL ? count : 0u;
@@ -145,6 +153,10 @@ static int an_open(ow_anim_model *m, const ow_dpc_scene *scene, uint8_t *raw)
     int found = 0;
     m->scene = scene;
     m->raw = raw;
+    m->mesh.raw = raw;
+    m->mesh.size = (uint32_t)scene->raw_size;
+    m->mesh.base = scene->raw_base;
+    m->mesh.textures = -1;
     m->ways = calloc(1u, bits);
     if (seen != NULL && m->ways != NULL && an_bytes(m, scene->root_offset, 4u) != NULL && an_bytes(m, 0u, 0x18u) != NULL) {
         found = an_find_ways(m, scene->root_offset, seen, 0);
@@ -157,15 +169,29 @@ static int an_open(ow_anim_model *m, const ow_dpc_scene *scene, uint8_t *raw)
     return found;
 }
 
+/* 0x415540: a suit's joints have its own number, and say which they are. Of two
+ * for the same the walk's last one counts. */
+static void an_joint(void *user, int32_t id, uint32_t node, const int32_t pos[3], uint32_t group)
+{
+    ow_anim_model *m = user;
+    uint32_t joint;
+    (void)pos;
+    (void)group;
+    if (id != an_u16(m->raw + m->scene->root_offset + 2u) || m->raw[node] != TURN || an_bytes(m, node, 0x38u) == NULL)
+        return;
+    joint = (uint32_t)an_u16(m->raw + node + 0x34u);
+    if (joint - 1u < OW_ANIM_JOINTS) m->joints[joint - 1u] = node;
+}
+
 int ow_anim_model_open(ow_anim_model *model, const ow_dpc_scene *scene)
 {
     uint8_t *raw;
     memset(model, 0, sizeof *model);
     if (scene == NULL || scene->raw_data == NULL || (raw = malloc(scene->raw_size)) == NULL) return 0;
     memcpy(raw, scene->raw_data, scene->raw_size);
-    if (an_open(model, scene, raw)) return 1;
-    ow_anim_model_close(model);
-    return 0;
+    (void)an_open(model, scene, raw);
+    (void)ow_dpc_walk_level(scene, an_joint, model);
+    return 1;
 }
 
 int ow_anim_level_open(ow_anim_model *model, ow_dpc_scene *level)
@@ -196,6 +222,19 @@ void ow_anim_model_show(ow_anim_model *model, int part, int32_t picture)
     const uint32_t node = model->raw != NULL ? model->parts[part] : 0u;
     if (node != 0u && model->raw[node] == SWITCH && picture >= 0 && (uint32_t)picture < an_children(model, node))
         an_show(model, node, picture);
+}
+
+void ow_anim_model_pose(ow_anim_model *model, const int16_t pos[3], const int16_t turned[OW_ANIM_JOINTS][3])
+{
+    int i, k;
+    for (i = 0; i < OW_ANIM_JOINTS && model->raw != NULL; i++) {
+        uint8_t *n = model->raw + model->joints[i];
+        int32_t mat[9];
+        if (model->joints[i] == 0u) continue;
+        ow_col_angles_to_matrix(turned[i], mat);
+        for (k = 0; k < 9; k++) an_put32(n + 4 + k * 4, mat[k]);
+        for (k = 0; k < 3 && i == 0; k++) an_put32(n + 0x28 + k * 4, pos[k]);
+    }
 }
 
 int ow_anim_model_frame(const ow_anim_model *model, int part, int32_t picture)
@@ -319,6 +358,15 @@ void ow_anim_command(ow_anim_model *model, uint32_t node, uint32_t command, ow_a
     if (model->raw != NULL) an_command(model, node, command, clock, AN_HOPS);
 }
 
+void ow_anim_show(ow_anim_model *model, uint32_t node, int32_t picture, ow_anim_clock *clock)
+{
+    if (model->raw == NULL || picture < 0 || (uint32_t)picture >= an_children(model, node) || model->raw[node] != SWITCH)
+        return;
+    an_show(model, node, picture);
+    if (model->raw[node + 7u] == model->raw[node + 9u])
+        an_command(model, an_follow(model, node + 0x0Cu), model->raw[node + 8u], clock, AN_HOPS);
+}
+
 void ow_anim_zone(ow_anim_model *model, uint32_t zone, ow_anim_clock *clock)
 {
     const uint8_t *n = model->raw != NULL ? an_bytes(model, zone, 0x10u) : NULL;
@@ -327,12 +375,13 @@ void ow_anim_zone(ow_anim_model *model, uint32_t zone, ow_anim_clock *clock)
 
 /* ---- the look ------------------------------------------------------------- */
 
-void ow_anim_look(ow_anim_view *view, const int32_t from[3], const int32_t turned[9], int32_t range)
+void ow_anim_look(ow_anim_view *view, const int32_t from[3], const int32_t turned[9], int32_t range, ow_scene *scene)
 {
     /* What the picture takes in, 640 dots by 404: 70 degrees across, and 47 up
      * and down (0x4E0D04). Here are the cosine and the sine of half of each. */
     static const int32_t SIDE[9] = {-3355, 3355, 0, 2349, 2349, 0xFFF, 0, 0, 0};
     static const int32_t HEIGHT[9] = {0, 0, 0, 1633, 1633, -0xFFF, -3756, 3756, 0};
+    static const ow_mesh_owner NOBODY = {{0, 0, 0}, 0, 0, 0, 0, 0};
     int32_t back[9];
     int i;
     for (i = 0; i < 9; i++) back[i] = turned[i % 3 * 3 + i / 3];
@@ -341,9 +390,14 @@ void ow_anim_look(ow_anim_view *view, const int32_t from[3], const int32_t turne
     an_product(back, SIDE, view->side);
     an_product(back, HEIGHT, view->height);
     view->range = range;
+    view->scene = scene;
+    if (scene == NULL) return;
+    ow_scene_begin(scene, from, turned);
+    view->turn = ow_scene_owner(scene, &NOBODY, NULL);
 }
 
-void ow_anim_look_at(const ow_anim_view *view, const int32_t pos[3], const int32_t mat[9], ow_anim_view *his)
+void ow_anim_look_at(const ow_anim_view *view, const int32_t pos[3], const int32_t mat[9], const ow_mesh_owner *who,
+                     ow_anim_view *his)
 {
     int32_t from[3];
     int i;
@@ -353,13 +407,18 @@ void ow_anim_look_at(const ow_anim_view *view, const int32_t pos[3], const int32
     an_product(mat, view->height, his->height);
     his->range = view->range;
     his->all = view->all;
+    his->rough = 0;
+    his->scene = who != NULL ? view->scene : NULL;
+    his->turn = his->scene != NULL ? ow_scene_owner(his->scene, who, mat) : 0;
 }
 
 typedef struct an_look {
     ow_anim_model *model;
     ow_anim_clock *clock;
+    ow_scene      *scene;
+    ow_anim_pieces *pieces;
     int32_t        range;
-    int            all;
+    int            all, rough;
     int32_t        nodes; /* so many more, and that is enough */
 } an_look;
 
@@ -369,6 +428,7 @@ typedef struct an_place {
     int32_t        at[3];
     int32_t        shift;
     const int32_t *side, *height;
+    int32_t        turn; /* the scene's number for it */
 } an_place;
 
 /* 0x4DE950: whether a sphere is in view, at least a little */
@@ -393,7 +453,7 @@ static uint32_t an_detail(const an_look *look, uint32_t node, const an_place *pl
     uint32_t far, i;
     if (look->all) return 0u;
     for (i = 0u; i < 3u; i++) middle[i] = an_i32(m->raw + node + 4u + i * 4u);
-    far = ow_dpc_eval_lod_metric(place->at, middle, place->shift, 4095, 0);
+    far = ow_dpc_eval_lod_metric(place->at, middle, place->shift, 4095, look->rough);
     for (i = 0u; i < count; i++) {
         const uint32_t record = an_follow(m, node + HEAD[DETAIL] + i * 4u);
         const uint8_t *r = record != NONE ? an_bytes(m, record, 8u) : NULL;
@@ -440,16 +500,39 @@ static void an_move(ow_anim_model *m, uint32_t node, ow_anim_clock *clock)
     marks[clock->mark] = 1u;
 }
 
-/* 0x4DDB1C, where it leads to something that moves. The last child comes first. */
+/* 0x4E5960: one more of the meshes of what breaks into pieces, as it is without
+ * the turns that it was in. The planes are the matrix here (ow_anim_walk_through). */
+static void an_piece(const an_look *look, uint32_t node, const an_place *place)
+{
+    ow_anim_pieces *p = look->pieces;
+    if (p->count == OW_ANIM_PIECES) return;
+    p->all[p->count].model = &look->model->mesh;
+    p->all[p->count].node  = node;
+    p->all[p->count].shift = place->shift;
+    ow_col_mat3_mul_vec_t(place->side, place->at, p->all[p->count++].at);
+}
+
+/* 0x4DDB1C, all of it for a picture, or else where it leads to something that
+ * moves. The last child comes first. */
 static void an_visit(an_look *look, uint32_t node, an_place place, int depth)
 {
     ow_anim_model *m = look->model;
     int32_t turn[9], side[9], height[9], at[3];
     uint32_t count, i;
     const uint8_t *n;
-    if (node == NONE || depth == AN_DEPTH || !an_marked(m->ways, node) || look->nodes-- <= 0) return;
+    if (node == NONE || depth == AN_DEPTH || look->nodes-- <= 0) return;
+    if (look->scene == NULL && look->pieces == NULL && !an_marked(m->ways, node)) return;
     n = m->raw + node;
+    if (n[0] == MESH) {
+        if (an_bytes(m, node, 0x2Cu) == NULL) return;
+        if (look->pieces != NULL)
+            an_piece(look, node, &place);
+        else if (look->scene != NULL && an_visible(look, &place, n + 0x1C))
+            ow_scene_mesh(look->scene, &m->mesh, node, place.at, place.shift, place.turn);
+        return;
+    }
     count = an_children(m, node);
+    if (count == 0u) return;
     i = count; /* the only child that is seen, or all of them */
     switch (n[0]) {
     case GROUP:
@@ -460,7 +543,7 @@ static void an_visit(an_look *look, uint32_t node, an_place place, int depth)
         i = an_detail(look, node, &place, count);
         break;
     case MOVES:
-        if (n[0x12] == 0u) an_move(m, node, look->clock);
+        if (n[0x12] == 0u && look->clock != NULL) an_move(m, node, look->clock);
         i = n[0x0C];
         break;
     case SHIFT:
@@ -477,6 +560,7 @@ static void an_visit(an_look *look, uint32_t node, an_place place, int depth)
         an_product(turn, place.height, height);
         place.side = side;
         place.height = height;
+        if (look->scene != NULL) place.turn = ow_scene_turn(look->scene, place.turn, turn);
         i = count;
         break;
     case SWITCH:
@@ -503,36 +587,50 @@ static void an_visit(an_look *look, uint32_t node, an_place place, int depth)
     while (i-- > 0u) an_visit(look, an_child(m, node, i), place, depth + 1);
 }
 
-void ow_anim_walk(ow_anim_model *model, uint32_t root, const ow_anim_view *view, ow_anim_clock *clock)
+static void an_walk(ow_anim_model *model, uint32_t root, const ow_anim_view *view, ow_anim_clock *clock,
+                    ow_anim_pieces *pieces)
 {
     an_look look;
     an_place place;
     if (model->raw == NULL || model->ways == NULL || an_bytes(model, root, 4u) == NULL) return;
     look.model = model;
     look.clock = clock;
+    look.scene = view->scene;
+    look.pieces = pieces;
     look.range = view->range;
     look.all = view->all;
+    look.rough = view->rough;
     look.nodes = AN_NODES;
     memcpy(place.at, view->at, sizeof place.at);
     place.shift = (int32_t)model->scene->root_shift;
     place.side = view->side;
     place.height = view->height;
+    place.turn = view->turn;
     an_visit(&look, root, place, 0);
 }
 
-void ow_anim_walk_through(ow_anim_model *model, uint32_t root, const int32_t pos[3], ow_anim_clock *clock)
+void ow_anim_walk(ow_anim_model *model, uint32_t root, const ow_anim_view *view, ow_anim_clock *clock)
+{
+    an_walk(model, root, view, clock, NULL);
+}
+
+void ow_anim_walk_through(ow_anim_model *model, uint32_t root, const int32_t pos[3], ow_anim_clock *clock,
+                          ow_anim_pieces *pieces)
 {
     static const int32_t EVEN[9] = {0xFFF, 0, 0, 0, 0xFFF, 0, 0, 0, 0xFFF}; /* 0x52CED0 */
     ow_anim_view all, his;
     int32_t at[3];
-    int i;
-    if (model->raw == NULL || an_children(model, root) == 0u) return;
+    int i, moved;
+    if (pieces != NULL) pieces->count = 0;
+    if (model->raw == NULL || an_bytes(model, root, 4u) == NULL) return;
+    moved = model->raw[root] == SHIFT && an_bytes(model, root, 0x10u) != NULL;
     for (i = 0; i < 3; i++) /* a node that is somewhere else itself comes from there */
-        at[i] = model->raw[root] == SHIFT ? an_sub(pos[i], an_i32(model->raw + root + 4 + i * 4)) : pos[i];
+        at[i] = moved ? an_sub(pos[i], an_i32(model->raw + root + 4 + i * 4)) : pos[i];
     memset(&all, 0, sizeof all);
     all.all = 1;
-    ow_anim_look_at(&all, at, EVEN, &his);
-    ow_anim_walk(model, root, &his, clock);
+    memcpy(all.side, EVEN, sizeof all.side);
+    ow_anim_look_at(&all, at, EVEN, NULL, &his);
+    an_walk(model, root, &his, clock, pieces);
 }
 
 void ow_anim_walk_restless(ow_anim_model *model, ow_anim_clock *clock)

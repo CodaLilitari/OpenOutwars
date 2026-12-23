@@ -370,9 +370,30 @@ void ow_ai_wings(ow_sim *sim)
     (void)sim;
 }
 
+void ow_ai_debris_step(ow_sim *sim)
+{
+    (void)sim;
+}
+
+void ow_ai_impacts_show(const ow_sim *sim, ow_scene *scene)
+{
+    (void)sim; (void)scene;
+}
+
+void ow_ai_pieces_show(const ow_sim *sim, ow_scene *scene)
+{
+    (void)sim; (void)scene;
+}
+
 void ow_ai_break(ow_sim *sim, uint32_t node, const int32_t pos[3], int32_t up, int32_t life)
 {
     (void)sim; (void)node; (void)pos; (void)up; (void)life;
+}
+
+ow_motion_pose *ow_ai_player_pose(ow_sim *sim)
+{
+    (void)sim;
+    return NULL;
 }
 
 const ow_col_joint *ow_ai_suit_joint(const ow_sim *sim, const ow_dpc_scene *model)

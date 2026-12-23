@@ -2104,7 +2104,7 @@ int ow_hy_break(ow_hy_shatter pool[OW_HY_SHATTERS], const int32_t pos[3], int32_
             v[2] = up + (ow_unit_rand(seed) & 31);
         }
     }
-    return 1;
+    return (int)(fx - pool) + 1;
 }
 
 /* 0x453CAB uses the incoming Z, before the weapon and move slots. The flying

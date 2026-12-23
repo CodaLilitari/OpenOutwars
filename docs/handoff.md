@@ -5,6 +5,51 @@ what does not work yet, what to pick up next, and how to get set up. Read
 [AGENTS.md](../AGENTS.md) first for contribution rules, address conventions,
 and the no-game-files policy.
 
+**23 December 2026** · The original's picture, without a graphics card (branch
+`red/picture`, by Red; paused here).
+
+- **What is new.** `src/standalone/ow_classic.c` makes the picture of the original's
+  software renderer: the level, the sky, all who are in it and how they stand, the
+  player with his shadow, his flames and his wings, shots, smoke, bursts, ribbons,
+  lightning, lights, what lies about and what flies apart ([how it goes, and which file
+  does what](renderer.md#the-same-picture-without-a-graphics-card)).
+- **Nothing of it is to be seen in play yet.** The classic modes still draw as before.
+  In play only small things are different: smoke, glows and lightning take their random
+  numbers in every picture, as in the original, and the chips from a hit on the player
+  fly from where others see him.
+- **How it was checked.** In 183 frames from all 27 missions every dot is the original's,
+  and in 54 plays all clouds, lights, shots and pieces are the same after every update.
+  The 1,119 recordings with 731,344 updates are still played the same, and all tests
+  pass, with the sanitizers too.
+- **What the engine keeps for it.** `sim->effects` (clouds, lights, marks) and
+  `sim->looks` (what each shot looks like) belong to the simulation, because some of it
+  takes random numbers. `ow_picture_step` goes through a frame in the original's order,
+  after each update. Whoever makes a shot, a burst or a cloud calls `ow_looks_begin`,
+  `ow_fx_burst` or `ow_fx_cloud_new`. The old `ow_sim_push_fx_event` stays beside them
+  until the modes with a graphics card draw the real ones.
+- **To go on:**
+  1. The panel (`0x4726A0`, `0x4ADFEC`, `0x4725CC` and those after them), with the 5 to
+     14 random numbers that it takes in a frame. With them our state after a whole frame
+     can be compared with the next update's `r=` in a recording, which nobody has done
+     yet.
+  2. Tests without game files: made-up meshes, textures, clouds and shots against the
+     original's own code under emulation, like the other `tools/emulate_*.py`, and a
+     checksum of the original's picture for some updates of each mission. The emulator
+     leaves out the colour with which the original fills the view first (`0x47A9CB`).
+     So far only the numbers of the polygons and the pieces have a test
+     (`tests/phase4/test_anim.c`).
+  3. Classic: Software shows it (`upload_2d_rgb565` has room for such a picture), and
+     Classic: Direct3D gets the same polygons through that path's rules (`0x4D7950`).
+     Then `ow_skeleton.c`, the guessed effects in `ow_render_scene.c` and the events for
+     them can go.
+  4. Smaller things: a key for the lantern (`OW_SIM_ACT_LIGHT` is there and nothing
+     presses it; the original has it on L), the queens' turned gun and head, the figures
+     of other players in network games and the cloud that the network makes there
+     (`0x4675B8`), the lower detail levels, and the polygons in 14 of the frames that
+     differ without being seen.
+- **The programs that compared it** are on the branch `red/picture-programs`, with a page
+  that says how to use them. They are not for merging.
+
 **23 December 2026** · The keys and the mouse are the original's, and so is how
 long a frame lasts (#52, by Red).
 

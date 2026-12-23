@@ -34,6 +34,8 @@ typedef struct ow_combat_ctx {
     float           prev_pitch_deg[OW_SIM_MAX_PLAYERS];
     int32_t         team_wipe_awarded[2];
     int32_t         in_step;
+    int32_t         lost_vel[3], lost_turn[3]; /* how the part flies that somebody has lost who died (body +0xA0) */
+    int32_t         lost_hits;                 /* 0x648894: how often it has hit the ground */
 } ow_combat_ctx;
 
 /* ---------------------------------------------------------------------------
@@ -357,6 +359,7 @@ static void combat_body_again(ow_sim_remote_player *rp, int suit, int wings)
         memcpy(way, ang, sizeof way);
     }
     ow_body_init_for_suit(b, suit, rp->pos, ang, wings);
+    memcpy(b->figure, rp->pos, sizeof b->figure);
     memcpy(b->move_angles, way, sizeof way);
     ow_col_angles_to_matrix(b->move_angles, b->move_rot);
     combat_sync_body_to_player(rp);
@@ -531,6 +534,7 @@ static void combat_recount_pools(ow_combat_ctx *ctx)
 static void combat_light_fire(ow_sim *sim, const int32_t pos[3], int owner_slot)
 {
     ow_combat_ctx *ctx = combat_ctx_get(sim);
+    ow_fx_cloud *flames;
     uint32_t i;
     if (ctx == NULL || pos == NULL) return;
     for (i = 0u; i < OW_COMBAT_MAX_NAPALM; i++) {
@@ -541,6 +545,8 @@ static void combat_light_fire(ow_sim *sim, const int32_t pos[3], int owner_slot)
         memcpy(np->pos, pos, sizeof np->pos);
         np->radius = OW_COMBAT_NAPALM_RADIUS;
         np->time = OW_COMBAT_NAPALM_TIME;
+        flames = ow_fx_cloud_new(&sim->effects, pos, np->radius, OW_CLOUD_FLAMES);
+        np->flames = flames != NULL ? (int32_t)(flames - sim->effects.clouds) + 1 : 0;
         combat_recount_pools(ctx);
         combat_push_fx(sim, OW_FX_EVT_NAPALM_POOL, pos, pos,
                        (float)OW_COMBAT_NAPALM_RADIUS, 20000u,
@@ -561,6 +567,11 @@ static void combat_fires_burn_down(ow_sim *sim, ow_combat_ctx *ctx, float frames
         if (!np->active) continue;
         np->time -= frames;
         if (np->time < 1.0f) np->active = 0;
+        if (np->flames > 0 && np->active)
+            sim->effects.clouds[np->flames - 1].again = 3u; /* they last as long as the fire */
+        else if (np->flames > 0)
+            sim->effects.clouds[np->flames - 1].on = 0u;
+        if (!np->active) np->flames = 0;
         if (!np->active) continue;
         d = ow_proj_dist_approx(np->pos, sim->ear);
         k = heard[0] == NULL || d < away[0] ? 0 : heard[1] == NULL || d < away[1] ? 1 : 2;
@@ -678,6 +689,13 @@ void ow_combat_reset(ow_sim *sim)
                      ? sim->mission.suit : OW_SUIT_SCOUT;
         ow_combat_apply_suit_loadout(sim, sim->local_player_slot, suit_cls, 0,
                                      sim->mission.weapons);
+    }
+    { /* 0x42ED46: where it is dark he has a light, and what that reaches has no other */
+        const ow_mis_atmosphere_raw *air = &sim->mission.atmo_raw;
+        const int32_t reach = (int32_t)air->lantern_range, bright = (int32_t)air->lantern_intensity;
+        ow_effects *fx = &sim->effects;
+        if (reach > 0 && bright > 0) fx->lantern = ow_fx_lamp_new(fx, sim->player.pos, reach, bright);
+        if (fx->lantern >= 0) fx->lamps[fx->lantern].bounded = 1u;
     }
 
     /* Scan DPC volumes for CTF bases (0xC21/0xC22) & Rugby goals (0xC1E/0xC20) */
@@ -930,9 +948,58 @@ static void combat_tell(ow_sim *sim, int slot, uint32_t text)
     if (slot == sim->local_player_slot) ow_sim_push_text_resource(sim, text);
 }
 
-/* How he dies (0x472047 to 0x4722EF). hurt: what the last hit took from him. */
-static void combat_player_dies(ow_sim *sim, ow_body_state *b, int hurt)
+/* 0x472196: something of him flies off, to either side */
+static void combat_loses(ow_sim *sim, const ow_sim_remote_player *rp)
 {
+    ow_combat_ctx *ctx = combat_ctx_get(sim);
+    ow_fx_mark *part = &sim->effects.marks[OW_MARK_LOST];
+    int k;
+    memcpy(part->at, rp->pos, sizeof part->at);
+    part->at[2] = combat_sat_add_i32(part->at[2], 0x60);
+    memcpy(part->ang, rp->combat.body.angles, sizeof part->ang);
+    for (k = 0; k < 2; k++) {
+        const int side = (ow_sim_next_rand(sim) & 1u) != 0u;
+        const int32_t speed = (int32_t)(ow_sim_next_rand(sim) & 0x7FFFu) >> 11;
+        ctx->lost_vel[k]      = side ? speed : -speed;
+        ctx->lost_turn[1 - k] = side ? 0x190 : -0x190;
+    }
+    ctx->lost_vel[2] = 0x4B;
+}
+
+/* 0x42F6F0: it flies as he was turned, and hits the ground a few times */
+static void combat_body_loses(void *user, int slot)
+{
+    ow_sim *sim = (ow_sim *)user;
+    ow_combat_ctx *ctx = combat_ctx_get(sim);
+    const ow_body_state *b = &sim->players[slot].combat.body;
+    ow_fx_mark *part = &sim->effects.marks[OW_MARK_LOST];
+    int32_t way[3];
+    int k;
+    part->shown = 1u;
+    ow_col_mat3_mul_vec_t(b->rot, ctx->lost_vel, way);
+    for (k = 0; k < 3; k++) part->at[k] = combat_sat_add_i32(part->at[k], way[k]);
+    if (ctx->lost_hits <= 5) {
+        ctx->lost_vel[2] -= 0x10;
+    } else {
+        ctx->lost_vel[2] = 0;
+        for (k = 0; k < 3; k++) {
+            ctx->lost_vel[k]  = ow_body_approach_i32(ctx->lost_vel[k], 0, 6, sim->clock.scale);
+            ctx->lost_turn[k] = ow_body_approach_i32(ctx->lost_turn[k], 0, 6, sim->clock.scale);
+        }
+    }
+    if (part->at[2] <= b->ground_z) {
+        part->at[2]      = b->ground_z;
+        ctx->lost_vel[2] = 0x4B / ++ctx->lost_hits;
+        if (ctx->lost_hits <= 5) (void)ow_fx_cloud_new(&sim->effects, part->at, 0x60, OW_CLOUD_BLOOD);
+    }
+    for (k = 0; k < 3; k++) part->ang[k] = (int16_t)(part->ang[k] + ctx->lost_turn[k]);
+}
+
+/* How he dies (0x472047 to 0x4722EF). hurt: what the last hit took from him;
+ * hit: about where. */
+static void combat_player_dies(ow_sim *sim, ow_sim_remote_player *rp, int hurt, const int32_t hit[3])
+{
+    ow_body_state *b = &rp->combat.body;
     b->dead_init = 1u;
     b->dead      = 1u;
     if (b->glider_active != 0u) { /* 0x42F494 */
@@ -957,6 +1024,7 @@ static void combat_player_dies(ow_sim *sim, ow_body_state *b, int hurt)
         return;
     }
     if (b->killzone_hit != 0u) {
+        if (b->airborne != 0u) (void)ow_fx_cloud_new(&sim->effects, hit, 0x140, OW_CLOUD_BLOOD);
         b->vel[0] = b->vel[1] = b->vel[2] = 0;
         b->hidden    = 1u;
         b->dead_init = 0u;
@@ -969,10 +1037,7 @@ static void combat_player_dies(ow_sim *sim, ow_body_state *b, int hurt)
     b->death_posture = (uint8_t)(15u + ow_sim_next_rand(sim) % 6u);
     if (hurt >= OW_COMBAT_HEAVY_HIT_THRESH) b->death_posture = 16u;
     if (b->in_water != 0u) b->death_posture = 20u;
-    if (b->death_posture == 18u) { /* something of him flies off, to either side */
-        int k;
-        for (k = 0; k < 4; k++) (void)ow_sim_next_rand(sim);
-    }
+    if (b->death_posture == 18u) combat_loses(sim, rp);
 }
 
 static void combat_player_cry(ow_sim *sim, const ow_sim_remote_player *rp)
@@ -987,11 +1052,14 @@ static int combat_is_down(const ow_sim_remote_player *rp)
     return rp->hp <= 0 || rp->combat.respawn_ticks > 0 || rp->combat.body.death_timer_4610 > 0;
 }
 
+/* at: where the others see him. In his own update that is still where the last
+ * one has left him. */
 static int combat_player_hit(ow_sim *sim, int player_slot, int raw_dmg, int min_dmg,
-                             int attacker_slot, int source)
+                             int attacker_slot, int source, const int32_t at[3])
 {
     ow_combat_ctx *ctx;
     ow_sim_remote_player *rp;
+    int32_t spark[3];
     int effective;
 
     if (sim == NULL || !combat_valid_slot(player_slot)) return 0;
@@ -1068,16 +1136,17 @@ static int combat_player_hit(ow_sim *sim, int player_slot, int raw_dmg, int min_
     {
         int roll = (int)ow_sim_next_rand(sim);
         int k;
-        int32_t spark[3];
         if (effective > 5 ? (roll & 15) <= effective : (roll & 3) == 0) {
             int type = (int)(ow_sim_next_rand(sim) & 1u) * 5;
             int count = effective > 5 ? 1 + (int)(ow_sim_next_rand(sim) & 1u) : 1;
-            ow_ai_spawn_impacts(sim, rp->pos, count, type);
+            ow_ai_spawn_impacts(sim, at, count, type);
         }
         rp->hp -= effective;
         /* A fall makes no spark, but its place is drawn all the same. */
         for (k = 0; k < 3; ++k)
             spark[k] = combat_sat_add_i32(rp->pos[k], (int32_t)(ow_sim_next_rand(sim) & 63u) - 32);
+        if (source != OW_BODY_HURT_FALL)
+            (void)ow_fx_cloud_new(&sim->effects, spark, 0x40, OW_CLOUD_BLOOD);
         if (source != OW_BODY_HURT_FALL)
             combat_push_fx(sim, OW_FX_EVT_SPARK_HIT, spark, spark,
                            64.0f, 250u, -1, 255u, 160u, 60u, 255u);
@@ -1099,11 +1168,12 @@ static int combat_player_hit(ow_sim *sim, int player_slot, int raw_dmg, int min_
         rp->alive                 = 0;
         rp->combat.deaths++;
         if (rp->combat.body.in_water == 0u) {
+            (void)ow_fx_cloud_new(&sim->effects, rp->pos, 0x300, OW_CLOUD_BLAST);
             combat_push_fx(sim, OW_FX_EVT_EXPLOSION, rp->pos, rp->pos,
                            300.0f, 600u, -1, 255u, 90u, 20u, 255u);
             combat_heard(sim, 0x4E, rp->pos);
         }
-        combat_player_dies(sim, &rp->combat.body, effective);
+        combat_player_dies(sim, rp, effective, spark);
 
         combat_award_mp_kill(sim, player_slot, attacker_slot);
         combat_drop_carried_objectives(sim, player_slot);
@@ -1125,15 +1195,30 @@ static int combat_player_hit(ow_sim *sim, int player_slot, int raw_dmg, int min_
     return effective;
 }
 
+/* 0x471CFA: his torso bends away from the hit, forward or back or to a side. It
+ * only shows. */
+static void combat_bend(ow_body_state *body, int32_t x, int32_t y)
+{
+    const int16_t from = (int16_t)(ow_col_atan2_fixed(-x, y != 0 ? -y : -1) - body->angles[2]);
+    if (from >= -0x200 && from <= 0x200) {
+        body->bent[0] = 0x200;
+    } else if (from >= 0x600 || from <= -0x600) {
+        body->bent[0] = -0x200;
+    } else {
+        body->bent[1] = from > 0 ? -0x200 : 0x200;
+        body->bent[2] = from > 0 ? 0x200 : -0x200;
+    }
+}
+
 int ow_combat_apply_player_hit(ow_sim *sim, int player_slot, int raw_dmg, int min_dmg,
                                int attacker_slot, float dir_x, float dir_y, float dir_z)
 {
-    /* The original bends his chest away from the hit (+0x278 to +0x27C, on
-     * joint 2), which only shows. */
-    (void)dir_x;
-    (void)dir_y;
-    (void)dir_z;
-    return combat_player_hit(sim, player_slot, raw_dmg, min_dmg, attacker_slot, OW_BODY_HURT_OTHER);
+    const int32_t x = combat_d_to_i32((double)dir_x), y = combat_d_to_i32((double)dir_y);
+    if (sim != NULL && combat_valid_slot(player_slot) && sim->players[player_slot].active && raw_dmg >= 0 &&
+        !combat_is_down(&sim->players[player_slot]) && (x != 0 || y != 0 || dir_z != 0.0f))
+        combat_bend(&sim->players[player_slot].combat.body, x, y);
+    return combat_player_hit(sim, player_slot, raw_dmg, min_dmg, attacker_slot, OW_BODY_HURT_OTHER,
+                             combat_valid_slot(player_slot) && sim != NULL ? sim->players[player_slot].pos : NULL);
 }
 
 /* A fall and a crash with the wings make him cry out, whatever they cost him
@@ -1142,14 +1227,25 @@ static void combat_body_hurt(void *user, int slot, int source, int raw, int mini
 {
     ow_sim *sim = (ow_sim *)user;
     ow_sim_remote_player *rp = &sim->players[slot];
-    (void)combat_player_hit(sim, slot, raw, minimum, -1, source);
+    (void)combat_player_hit(sim, slot, raw, minimum, -1, source, rp->combat.body.figure);
     if (source == OW_BODY_HURT_CRASH) { /* 0x4314C1 to 0x431582: his wings burst and are gone */
+        (void)ow_fx_cloud_new(&sim->effects, rp->pos, 0x200, OW_CLOUD_BLAST);
         combat_push_fx(sim, OW_FX_EVT_EXPLOSION, rp->pos, rp->pos, (float)0x200, 600u, -1, 255u, 160u, 64u, 255u);
         combat_heard(sim, 0x4F, rp->pos);
         if (slot == sim->local_player_slot) ow_body_camera_wings(&sim->camera, 0);
     }
     if (source == OW_BODY_HURT_CRASH || (source == OW_BODY_HURT_FALL && rp->combat.body.dead == 0u))
         combat_player_cry(sim, rp);
+}
+
+static void combat_body_burns(void *user, int slot, const int32_t at[3], int32_t size, int smoke)
+{
+    ow_effects *fx = &((ow_sim *)user)->effects;
+    (void)slot;
+    if (smoke)
+        ow_fx_cloud_up(fx, at, 32, size, OW_CLOUD_SMOKE);
+    else
+        (void)ow_fx_cloud_new(fx, at, size, OW_CLOUD_BLAST);
 }
 
 static void combat_body_sound(void *user, int slot, int begins, int32_t id, int32_t number, int32_t volume)
@@ -1339,6 +1435,8 @@ int ow_combat_launch(ow_sim *sim, const ow_combat_shot *shot)
         pr->aim               = shot->aim;
         pr->guided            = kind->form == OW_PROJ_FORM_MISSILE && shot->aim.kind != OW_AIM_NOTHING;
         pr->sound             = sound;
+        ow_looks_begin(sim, (int32_t)(pr - sim->projectiles),
+                       pr->move.mover == OW_PROJ_MOVER_MISSILE ? pr->move.ang : shot->ang);
         if (first < 0) first = (int)(pr - sim->projectiles);
     }
     if (first >= 0) shot_begins(sim, &sim->projectiles[first]);
@@ -1525,7 +1623,9 @@ static void shot_hurts(ow_sim *sim, const ow_sim_projectile *pr, const shot_touc
     int32_t left;
     if (t->player >= 0) {
         (void)ow_combat_apply_player_hit(sim, t->player, pr->damage, pr->min_damage, pr->owner_player_slot,
-                                         pr->move.vel[0], pr->move.vel[1], pr->move.vel[2]);
+                                         (float)(int16_t)(pr->pos[0] - pr->prev_pos[0]),
+                                         (float)(int16_t)(pr->pos[1] - pr->prev_pos[1]),
+                                         (float)(int16_t)(pr->pos[2] - pr->prev_pos[2]));
         return;
     }
     left = shot_past_armor(pr, &sim->units[t->squad]);
@@ -1617,6 +1717,7 @@ static int shot_meets(ow_sim *sim, ow_sim_projectile *pr)
     if (!k) return 0;
     if (pr->weapon_id == OW_WEAP_OUTBALL && (hit.oid == 0xC1E || hit.oid == 0xC20)) {
         pr->active = 0;
+        ow_looks_end(sim, (int32_t)(pr - sim->projectiles));
         combat_score_rugby_goal(sim, hit.oid == 0xC1E ? 0 : 1, pr->owner_player_slot);
         return 0;
     }
@@ -1717,6 +1818,7 @@ static void shots_fly(ow_sim *sim, int32_t mover, float seconds)
  * go up with the draws' speeds and fall. */
 static void shot_bomblets(ow_sim *sim, const ow_sim_projectile *from)
 {
+    static const int16_t EVEN[3] = {0, 0, 0};
     const ow_proj_kind *kind = ow_proj_kind_of(OW_PROJ_BOMBLET);
     int n, k;
     for (n = 0; n < OW_PROJ_BOMBLETS; n++) {
@@ -1746,6 +1848,7 @@ static void shot_bomblets(ow_sim *sim, const ow_sim_projectile *from)
             pr->pos[k]        = combat_d_to_i32((double)pr->move.vel[k] * (double)(1.0f / 30.0f) +
                                                 (double)from->pos[k]);
         }
+        ow_looks_begin(sim, (int32_t)(pr - sim->projectiles), EVEN);
     }
 }
 
@@ -1776,65 +1879,89 @@ static void shot_blast(ow_sim *sim, ow_sim_projectile *pr)
             !ow_proj_splash_can_hit(scene, pr->pos, rp->pos, pr->blast, OW_PROJ_PLAYER_RADIUS, mine))
             continue;
         (void)ow_combat_apply_player_hit(sim, (int)i, pr->damage, pr->min_damage, pr->owner_player_slot,
-                                         (float)(pr->pos[0] - pr->prev_pos[0]),
-                                         (float)(pr->pos[1] - pr->prev_pos[1]),
-                                         (float)(pr->pos[2] - pr->prev_pos[2]));
+                                         (float)(int16_t)(pr->pos[0] - pr->prev_pos[0]),
+                                         (float)(int16_t)(pr->pos[1] - pr->prev_pos[1]),
+                                         (float)(int16_t)(pr->pos[2] - pr->prev_pos[2]));
     }
     /* 0x426AFC, for any radius above 0 whatever the damage: armour can turn
      * it into an "attacked" event */
     ow_struct_splash(sim, pr->pos, pr->blast, pr->damage);
 }
 
-/* proj_detonate (0x4AB374): its noise and cloud by weapon, what it scatters,
- * then its blast. Most explosions draw which of two clouds they show. */
+/* What it shows when it goes off: a cloud, or a burst with a light. kind 0 is
+ * one of the two large ones, and which is drawn. A size below 0 is none. */
+static void shot_bursts(ow_sim *sim, const ow_sim_projectile *pr, int32_t size, int32_t kind, int32_t bright)
+{
+    ow_fx_cloud *c;
+    if (size < 0) return;
+    if (kind == 0) kind = (ow_sim_next_rand(sim) & 1u) != 0u ? OW_CLOUD_BLAST : OW_CLOUD_BLAST_2;
+    c = bright > 0 ? ow_fx_burst(&sim->effects, pr->pos, size, kind, bright)
+                   : ow_fx_cloud_new(&sim->effects, pr->pos, size, kind);
+    if (c != NULL && pr->weapon_id == 6) c->pos[2] = combat_sat_add_i32(c->pos[2], 0x100);
+    if (c != NULL && kind == OW_CLOUD_PLASMA) c->grows = 0x10;
+    if (bright > 0)
+        combat_push_fx(sim, OW_FX_EVT_EXPLOSION, pr->pos, pr->pos, (float)size, 20u * 1000u / 70u,
+                       pr->weapon_id, 255u, kind == OW_CLOUD_BLAST ? 200u : 140u, 30u, 255u);
+    else
+        combat_push_fx(sim, OW_FX_EVT_SPARK_HIT, pr->pos, pr->pos, (float)size, 200u, pr->weapon_id,
+                       255u, 220u, 120u, 255u);
+}
+
+/* proj_detonate (0x4AB374): its noise and what it shows by weapon, what it
+ * scatters, then its blast */
 static void shot_goes_off(ow_sim *sim, ow_sim_projectile *pr)
 {
     int32_t noise = 0x4F;              /* 0: none */
-    int32_t size = pr->blast * 3 / 2;  /* of the cloud; 0: none */
-    int puff = 0, pick = 0;            /* a puff of smoke; the draw */
+    int32_t size = pr->blast * 3 / 2;  /* of the cloud; -1: none */
+    int32_t kind = 0, bright = 0x1B;
 
     switch (pr->weapon_id) {
     case 0:
     case 17:
-        noise = 0, size = 0x40, puff = 1;
+        noise = 0, size = 0x40, kind = OW_CLOUD_PUFF, bright = 0;
         break;
     case 1:
+        noise = 0, size = 0x60, kind = OW_CLOUD_SPARKS, bright = 0;
+        break;
     case 10:
-        noise = 0, size = 0x60, puff = 1;
+        noise = 0, size = 0x60, kind = OW_CLOUD_PUFF, bright = 0;
         break;
     case 4:
+    case 30:
+        noise = 0, size = 0x20, kind = OW_CLOUD_PUFF, bright = 0;
+        break;
     case 20:
     case 21:
-    case 30:
-        noise = 0, size = 0x20, puff = 1;
+        noise = 0, size = 0x20, kind = OW_CLOUD_STING, bright = 0;
         break;
     case 22:
-        noise = 0x4D, size = 0x30, puff = 1;
+        noise = 0x4D, size = 0x30, kind = OW_CLOUD_SEEKER, bright = 0;
         break;
     case 32:
-        noise = 0, size = 0xA0;
+        noise = 0, size = 0xA0, kind = OW_CLOUD_BLAST_2, bright = 0x14;
         break;
     case 16:
     case 19:
-        noise = size = 0;
+        noise = 0, size = -1;
         break;
     case 6:
-        size = 0x300;
+        size = 0x300, kind = OW_CLOUD_BLAST, bright = 0x1D;
         break;
     case 18:
         combat_light_fire(sim, pr->pos, pr->owner_player_slot);
-        size = 0x280;
+        size = 0x280, kind = OW_CLOUD_BLAST, bright = 0x1A;
         break;
     case 11:
+        shot_bursts(sim, pr, 0x80, OW_CLOUD_PUFF, 0);
         shot_bomblets(sim, pr);
-        size = 0x80, puff = 1;
+        size = -1;
         break;
     case 24:
     case 25:
     case 35:
     case 36:
     case 37:
-        noise = 0x4C, size = pr->blast / 4 + 16;
+        noise = 0x4C, size = pr->blast / 4 + 16, kind = OW_CLOUD_PLASMA, bright = 0x10;
         break;
     case 2:
     case 3:
@@ -1847,28 +1974,23 @@ static void shot_goes_off(ow_sim *sim, ow_sim_projectile *pr)
     case 31:
     case 33:
     case 34:
-        pick = (int)(ow_sim_next_rand(sim) & 1u);
         break;
     case 29:
+        shot_bursts(sim, pr, 0x80, OW_CLOUD_BLAST, 0x14);
         pr->pos[2] = combat_sat_add_i32(pr->pos[2], 0x60);
         shot_bomblets(sim, pr);
         /* fall through */
     default:
-        pick = (int)(ow_sim_next_rand(sim) & 1u);
-        size += 0x20;
+        size += 0x20, bright = 0x14;
         break;
     }
-    if (puff)
-        combat_push_fx(sim, OW_FX_EVT_SPARK_HIT, pr->pos, pr->pos, (float)size, 200u, pr->weapon_id,
-                       255u, 220u, 120u, 255u);
-    else if (size > 0)
-        combat_push_fx(sim, OW_FX_EVT_EXPLOSION, pr->pos, pr->pos, (float)size, 20u * 1000u / 70u,
-                       pr->weapon_id, 255u, pick ? 200u : 140u, 30u, 255u);
+    shot_bursts(sim, pr, size, kind, bright);
     shot_falls_silent(sim, pr, 1);
     if (noise) combat_heard(sim, noise, pr->pos);
     if (pr->weapon_id == 28) combat_heard(sim, 0x4E, pr->pos);
     shot_blast(sim, pr);
     pr->active = 0;
+    ow_looks_end(sim, (int32_t)(pr - sim->projectiles));
     shot_falls_silent(sim, pr, 0);
 }
 
@@ -1891,6 +2013,7 @@ static int shot_ball(ow_sim *sim, ow_combat_ctx *ctx, ow_sim_projectile *pr)
               combat_dist_2d(pr->pos, ctx->state.rugby_goal_pos[g]) <= OW_COMBAT_CTF_TOUCH_RADIUS))
             continue;
         pr->active = 0;
+        ow_looks_end(sim, (int32_t)(pr - sim->projectiles));
         combat_score_rugby_goal(sim, g, pr->owner_player_slot);
         return 1;
     }
@@ -1902,23 +2025,19 @@ static void combat_step_projectiles(ow_sim *sim, ow_combat_ctx *ctx, uint32_t dt
 {
     const float frames  = (sim->clock.frames_60hz > 0.0f) ? sim->clock.frames_60hz : (float)dt_ms * 0.06f;
     const float seconds = (sim->clock.seconds > 0.0f) ? sim->clock.seconds : (float)dt_ms * 0.001f;
-    int32_t i, k;
+    int32_t i;
 
     sim->shot_left = 0;
     for (i = 0; i < OW_PROJ_POOL; i++) {
         ow_sim_projectile *pr = &sim->projectiles[i];
         if (pr->active) memcpy(pr->prev_pos, pr->pos, sizeof pr->prev_pos);
     }
+    ow_looks_trail(sim, (int32_t)frames);
     shots_fly(sim, OW_PROJ_MOVER_MISSILE, seconds);
     shots_fly(sim, OW_PROJ_MOVER_MINE, seconds);
     shots_fly(sim, OW_PROJ_MOVER_SEEKER, seconds);
     combat_fires_burn_down(sim, ctx, frames);
-    /* The bolt behind weapon 35 moves its 15 joints by three draws each (0x4385C4). */
-    for (i = 0; i < OW_PROJ_POOL; i++) {
-        const ow_proj_kind *kind = ow_proj_kind_of(sim->projectiles[i].weapon_id);
-        if (sim->projectiles[i].active && kind != NULL && kind->bolt == 2u)
-            for (k = 0; k < 45; k++) (void)ow_sim_next_rand(sim);
-    }
+    ow_looks_sweep(sim);
 
     for (i = 0; i < OW_PROJ_POOL; i++) {
         ow_sim_projectile *pr = &sim->projectiles[i];
@@ -1935,9 +2054,11 @@ static void combat_step_projectiles(ow_sim *sim, ow_combat_ctx *ctx, uint32_t dt
                 if (!pr->back) pr->ttl = 15;
                 if (!pr->back) pr->damage = pr->min_damage = 0;
                 pr->back = 1;
+                ow_looks_follow(sim, i);
                 continue;
             }
             shot_goes_off(sim, pr);
+            ow_looks_dark(sim, i);
             shot_goes_on(sim, pr);
             continue;
         }
@@ -1948,16 +2069,20 @@ static void combat_step_projectiles(ow_sim *sim, ow_combat_ctx *ctx, uint32_t dt
             pr->back = 1;
         }
         if (pr->ttl > 0) {
+            ow_looks_follow(sim, i);
             shot_goes_on(sim, pr);
             continue;
         }
         if (pr->weapon_id == 11) ow_sound(sim, 0x74, OW_SOUND_NOBODY, OW_SOUND_AS_IT_IS, pr->pos);
         if (pr->blast > 0) {
             shot_goes_off(sim, pr);
+            ow_looks_dark(sim, i);
             shot_goes_on(sim, pr);
             continue;
         }
         pr->active = 0;
+        ow_looks_end(sim, i);
+        ow_looks_dark(sim, i);
         shot_falls_silent(sim, pr, 0);
         shot_goes_on(sim, pr);
         if (pr->weapon_id == OW_WEAP_OUTBALL) {
@@ -2163,6 +2288,9 @@ static int combat_fire(ow_sim *sim, int player_slot, int slot_idx)
         return 0;
     }
     if (slot_idx < 4) rp->combat.fired = 1;
+    if (slot_idx == 0) rp->combat.flash = 1;
+    if (player_slot == sim->local_player_slot && (guided || slot_idx < 4)) /* 0x4701AE, 0x4702FF */
+        rp->combat.body.bent[0] = guided || slot_idx > 1 ? 0x200 : 0x80;
     rp->fire_cooldown_ms      = (*cooldown * 1000) / (int32_t)OW_COMBAT_TICKS_PER_SEC;
 
     if (wid == OW_WEAP_OUTBALL) {
@@ -2258,6 +2386,7 @@ static void combat_pull_trigger(ow_sim *sim, int slot, uint64_t keys)
         if ((keys & OW_SIM_ACT_FIRE_WEAPON(k)) == 0u) continue;
         gun    = k;
         pulled = 1;
+        rp->combat.body.firing = 1u; /* 0x46FF54 */
         break;
     }
     if (combat_is_down(rp)) pulled = 0;
@@ -2837,6 +2966,15 @@ static int32_t combat_shows(const ow_body_state *b, int32_t shows, int32_t dt_ti
     return shows;
 }
 
+/* 0x42B6E4: a key turns his light on and off, and it goes where he goes. */
+static void combat_lantern(ow_sim *sim, const int32_t pos[3], int turned)
+{
+    ow_effects *fx = &sim->effects;
+    if (turned) fx->lantern_off = !fx->lantern_off;
+    if (turned) ow_fx_lamp_set(fx, fx->lantern, fx->lantern_off ? 0 : (int32_t)sim->mission.atmo_raw.lantern_intensity);
+    if (!fx->lantern_off) ow_fx_lamp_move(fx, fx->lantern, pos);
+}
+
 static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
                                uint32_t dt_ms, int32_t dt_ticks, float dt_s)
 {
@@ -2974,8 +3112,8 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
     /* Exact verified 0x428980 player_body_control_tick + 0x42B9D4 + 0x42BBCC + 0x42F8E0 */
     rp->combat.body.motion_female = (uint8_t)(rp->combat.gender != 0);
     rp->combat.body.own_eyes = is_local && sim->camera.view == OW_VIEW_FIRST;
-    ow_body_control_context body_ctx = {combat_body_hurt, combat_body_place, combat_body_sound, sim, slot, is_local && sim->input.scripted,
-                                        &sim->crowd, sim->shot_left, helpless};
+    ow_body_control_context body_ctx = {combat_body_hurt, combat_body_place, combat_body_sound, combat_body_burns, combat_body_loses,
+                                        sim, slot, is_local && sim->input.scripted, &sim->crowd, sim->shot_left, helpless};
     const int held = rp->combat.body.held, was_wet = rp->combat.body.in_water;
     ow_body_control_tick(&rp->combat.body,
                          rp->pos,
@@ -2993,6 +3131,8 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
                          combat_body_rand15, sim, &body_ctx,
                          &bev);
 
+    if (is_local) combat_lantern(sim, rp->pos, (keys & ~before & OW_SIM_ACT_LIGHT) != 0u);
+    if (bev.bubble) ow_fx_cloud_up(&sim->effects, bev.bubble_pos, 4, 0x20, OW_CLOUD_BUBBLES);
     combat_sync_body_to_player(rp);
     sim->doors.asked_before[slot] = sim->doors.asked[slot];
     sim->doors.asked[slot] = 0u;
@@ -3042,9 +3182,10 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
                 int k;
                 for (k = 0; k < 3; k++)
                     at[k] = combat_sat_add_i32(rp->pos[k], (int32_t)(ow_sim_next_rand(sim) & 63u) - 32);
+                ow_fx_cloud_up(&sim->effects, at, 8, 0x60, OW_CLOUD_SMOKE);
                 combat_push_fx(sim, OW_FX_EVT_SPARK_HIT, at, at, 96.0f, 250u, -1, 255u, 150u, 40u, 230u);
             }
-            (void)combat_player_hit(sim, slot, 1, 1, sim->mission.multiplayer ? thrower : -1, OW_BODY_HURT_OTHER);
+            (void)combat_player_hit(sim, slot, 1, 1, sim->mission.multiplayer ? thrower : -1, OW_BODY_HURT_OTHER, rp->pos);
         }
     }
 
@@ -3103,6 +3244,7 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
         if (rp->combat.anti_jump_burn_ticks < 0) rp->combat.anti_jump_burn_ticks = 0;
         for (k = 0; k < 3; k++)
             at[k] = combat_sat_add_i32(rp->pos[k], (int32_t)(ow_sim_next_rand(sim) & 63u) - 32);
+        (void)ow_fx_cloud_new(&sim->effects, at, 0x20, OW_CLOUD_PUFF);
         combat_push_fx(sim, OW_FX_EVT_SPARK_HIT, at, at, 32.0f, 250u, -1, 160u, 160u, 160u, 200u);
         rp->jet_fuel -= slow_ticks * 4;
         if (rp->jet_fuel < 0) rp->jet_fuel = 0;
@@ -3185,6 +3327,7 @@ int ow_combat_step_players(ow_sim *sim, uint32_t dt_ms)
     /* Step all active players (0x428980 body tick, jets, glider, fall damage, weapons, pickups) */
     for (i = 0u; i < OW_SIM_MAX_PLAYERS; i++) {
         if (sim->players[i].active) {
+            sim->players[i].combat.flash = 0; /* 0x47188D */
             combat_step_player(sim, ctx, (int)i, dt_ms, dt_ticks, dt_s);
         }
     }
