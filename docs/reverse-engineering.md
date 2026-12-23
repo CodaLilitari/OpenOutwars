@@ -442,7 +442,7 @@ It is at `loud * fade * 65535 / 0x7EFF81` of 127, and a file with one side is he
 
 ### How loud, and from where
 
-The program only tells its sound library, QSound's `QMIXER.DLL`, how loud a sound is, how near it is at its loudest, how fast it fades and where it is, in 2,400ths (`0x4D0BAC`), and how the listener is turned (`0x4D07E0`). The rows of the view go to the right, down and ahead, and the library gets the one ahead and, turned round, the one down. `python3 tools/emulate_mixer.py <game folder>` runs the library by itself and measures a tone that comes out of it:
+The program only tells its sound library, QSound's `QMIXER.DLL`, how loud a sound is, how near it is at its loudest, how fast it fades and where it is, in 2,400ths (`0x4D0BAC`), and how the listener is turned (`0x4D07E0`). The rows of the view go to the right, down and ahead, and the library gets the one ahead and, turned round, the one down. `python3 tools/emulate_mixer.py <game folder>` runs the library by itself and measures a tone that comes out of it. The addresses that begin with `0x1800` are the library's own.
 
 - Straight ahead and as near as it says, a sound has 0.7 of its file on each side. For most sounds that is 159 300ths, which are 1,272 units in the game. Farther away it has `near / (near + fades * (distance - near))` of that.
 - A voice is heard like that as well, straight ahead, wherever he looks (`0x4D32E0`). A file with two sides comes out as it is.
@@ -453,18 +453,49 @@ The program only tells its sound library, QSound's `QMIXER.DLL`, how loud a soun
   | on the left | 0.70 | 0.55 | 0.40 | 0.24 | 0.86 | 0.58 | 0.28 | 0.19 |
   | on the right | 0.70 | 0.85 | 0.90 | 1.00 | 1.00 | 0.75 | 0.47 | 0.21 |
 
-  From 30 degrees on the farther ear gets it through a filter, and what is behind him goes through one on both sides.
+**From which side** it comes is all that counts, in whole degrees, and not from how high (`0x180089B0`). A sound takes four ways, straight to each ear and to each through a filter, and a table says how much of it takes which (`0x1801B688`). The table has a place for every six degrees, `(degrees + 3) / 6`. That is rounded towards zero, so ahead of him is everything from eight degrees to the left to two to the right, and what comes from farther left is taken for something six degrees nearer to the front.
+
+| Place, from ahead to the side | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| the ear on that side | 0.7 | 0.8 | 0.85 | 0.85 | 0.9 | 0.9 | 0.95 | 0.95 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| the other one | 0.7 | 0.65 | 0.6 | 0.55 | 0.5 | 0.4 | 0.3 | 0.2 | 0.1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| through its filter, when that is the right one | 0 | 0 | 0.000 | 0.001 | 0.001 | 0.003 | 0.005 | 0.011 | 0.031 | 0.142 | 0.261 | 0.465 | 0.623 | 0.747 | 0.898 | 1 |
+| and when it is the left one | 0 | 0 | 0.000 | 0.001 | 0.001 | 0.003 | 0.006 | 0.011 | 0.031 | 0.145 | 0.280 | 0.465 | 0.623 | 0.747 | 0.869 | 1 |
+
+From the side to behind him it goes round, three degrees `a` for each place: straight to the ear on that side and through the filter to the other one `cos a`, and the other way about `sin a`. Straight behind him all four are the same.
+
+**The filter** turns a sound round and lets through what is between about 100 and 4,500 Hz, for each ear a little differently. So something behind him sounds hollow. Between 300 and 1,000 Hz what comes straight and what comes through the filter take more than half of it from each other, and at 600 Hz nine tenths, while below 150 Hz and above 1,500 Hz it is about as loud as ahead of him. The filter is made of four parts. Each makes `y = b0 x + b1 x' + b2 x" - a1 y' - a2 y"` of what comes in and of what it has made one frame ago and two, in 16,384ths for the first three (`0x1800DC50`) and in 8,192ths for the last one (`0x1800E290`), at the 22,050 frames a second that the game asks for (`0x4CF9F0`). There is one for each ear, and all sounds go through it together.
+
+| | `b0` | `b1` | `b2` | `a1` | `a2` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| to the left ear | -6649 | | | -13357 | 7591 |
+| | 6649 | | | -9240 | 12606 |
+| | 6649 | | | -25862 | 11234 |
+| to the right ear | -5898 | | | -17730 | 11341 |
+| | 5898 | | | -10412 | 13627 |
+| | 5898 | | | -27642 | 12627 |
+| both, at the end | 7996 | -15993 | 7996 | -15988 | 7805 |
+
+**When something changes**, a sound is as it should be after 728 frames, a thirtieth of a second, and until then goes there in a straight line. That is so for its side and for how loud it is.
+
+- The library remembers where each sound is. In the first request of a frame the program tells it where he is and how he looks (`0x4D07E0`), and then everything that is heard turns with him, one that nobody asks for any more as well.
+- A sound without a place begins where he is (`0x4D0B31`). When he goes on and nobody moves it, it stays behind.
+- Just where he is there is no side, and the library goes by the signs of its zeros. So a sound there is behind him as long as he looks to the south-west (both x and y below zero) and not down, and else ahead.
+- For the one sound with an end of its own, `0x77`, the program reckons itself how loud it is and does not tell the library how it fades (`0x4D0D09`). So it fades besides as the last sound did that had its channel.
 
 ### The port's own
 
-- From which side something comes, the port tells by the angle alone. In front of him that is nearly the same. The library's filters are missing, so what is behind him is louder than it should be.
+- The mixer makes 44,100 frames a second, as many as the disc has and twice as many as the original. The filters are the library's all the same (`src/audio/ow_side_filter.c`): each has two halves that take turns.
+- It reckons with fractions. The library has whole numbers, and what the last part of its filters leaves over each time adds a slow wave of up to some hundreds of 32,768 to what it makes. A sound that moves changes with each frame, and not in steps of eight.
 - The browser has no samples yet. It gets the requests as JSON and makes a tone of its own for each sort of sound.
 - The browser has no music.
 - The disc is the real one here, with 31 tracks, and files play without one as well.
 
 **The check.** `tools/emulate_game.py` writes down what each update and each frame asks for (`s=` and `f=` in [traces.md](traces.md#5-recordings-made-under-emulation)), and the test `phase4_recordings` compares it in 160 small recordings: 770,838 requests, with 146 of the 164 sounds. Most of the others belong to the menus. One sound is left out there, dead03's comets, because the port's picture does not draw all the random numbers that come before them. Theirs are the last two of a frame, and in the original's recording of 65 comets the place and the time until the next follow from them as here. `tests/phase4/test_sounds.c` has each weapon's shot, the player's sounds and the voices in small levels, compares the tables with the program's own, the places in the levels too, and plays into the mixer without a device: how many of a sound there are at once, what goes on and what ends, who waits for whom, and what the music plays.
 
-The recordings say what each frame does with the music as well (`m=`), and there the test compares all of it. Not every mission gets to every piece while somebody plays it, so `tools/emulate_music.py` also has the program choose in frames that are made up: 9,150 for each of the 28 rows. Whatever the music goes by comes and goes in them, in every third scene it stays for a while, and the last 150 go along the edges of all the places that matter. `tests/phase4/test_music.c` makes the same ones, and compares which piece each frame wants as well. Who counts for how much is compared for each class, in [whole squads](#whole-squads).
+What the mixer makes of the requests is compared with the library itself. `tools/emulate_mixer.py --golden` has that play noise from sixty directions, and then for nine seconds up to three sounds at once that come and go, move, and get louder and softer, while whoever listens turns, looks up and down and walks about. `tests/phase3/test_audio_mixer.c` does the same with ours, at 22,050 frames a second, at twice and at four times as many. From one frame to the next it is within 12 of 32,768 of the library's, and within 260 while something moves.
+
+The recordings say what each frame does with the music as well (`m=`), and there the test compares all of it. Not every mission gets to every piece while somebody plays it, so `tools/emulate_music.py` also has the program choose in frames that are made up: 9,150 for each of the 28 rows. Whatever the music goes by comes and goes in them, in every other scene it stays for a while now and then, and the last 150 go along the edges of all the places that matter. `tests/phase4/test_music.c` makes the same ones, and compares which piece each frame wants as well. Who counts for how much is compared for each class, in [whole squads](#whole-squads).
 
 ## Unit actors
 
