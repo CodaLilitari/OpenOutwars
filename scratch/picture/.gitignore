@@ -1,0 +1,13 @@
+*.snap
+*.bin
+*.ppm
+*.png
+*.owtr
+*.txt
+*.o
+snaps*/
+recs/
+fx/
+fxo/
+nums/
+look/

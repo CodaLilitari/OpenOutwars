@@ -1,0 +1,6 @@
+#!/bin/bash
+# mkp.sh NAME [SOURCES]: link /tmp/w/pic/NAME.c and new sources of the repo against the engine in `full`
+R=/home/claude/openoutwars; n=$1; shift; O=(); cd /home/claude/oo-build/full
+D="-DOW_STAGE2_HAVE_AI_CAMPAIGN=1 -DOW_STAGE2_HAVE_ASSETS=1 -DOW_STAGE2_HAVE_COMBAT=1 -DOW_STAGE2_HAVE_MP_PROTO=1 -DOW_STAGE2_HAVE_RENDER_SHELL=1 -DOW_STANDALONE_HAVE_AUDIO=1 -DOW_STANDALONE_HAVE_INPUT=1 -DOW_STANDALONE_HAVE_NET=1 -DOW_STANDALONE_HAVE_RENDERER=1 -I$R/src -I_deps/sdl3-build/include-revision -I_deps/sdl3-src/include"
+for s in /tmp/w/pic/$n.c "$@"; do [ -f $s ] || s=$R/src/standalone/$s; o=/tmp/w/pic/$(basename $s .c).$n.o; cc $D $EXTRA -I/tmp/w/pic -O2 -g -w -std=gnu11 -ffp-contract=off -c $s -o $o || exit 1; O+=($o); done
+c++ $EXTRA -pthread ${O[@]} -o /tmp/w/pic/$n libow_standalone_core.a libow_renderer.a libow_platform_window.a -lpng -lz libow_audio.a -lvorbisfile libow_qmixer_math.a libow_input.a libow_vfs.a libow_phase3_config.a _deps/sdl3-build/libSDL3.a libow_net.a libow_sha256.a _deps/libdatachannel-build/libdatachannel-static.a _deps/libdatachannel-build/deps/usrsctp/usrsctplib/libusrsctp.a -lssl -lcrypto _deps/libdatachannel-build/deps/libjuice/libjuice-static.a -lcurl libow_monocypher.a -lm
