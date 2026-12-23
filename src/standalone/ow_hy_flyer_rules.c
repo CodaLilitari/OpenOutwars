@@ -704,15 +704,16 @@ static void fl_carry(ow_hy_rule_ctx *c)
 
 /* ---- the tick ------------------------------------------------------------ */
 
-/* 0x433278, in every fifth frame: a target within 0x7D00 that nothing hides is
- * seen. When it is near or ahead, that posts "unit is threatened" and alarms
- * the squad. */
+/* 0x433278, in every fifth frame: a target within 0x7D00 that nothing solid
+ * hides is seen: the ground does not hide it (0x4332C7). When it is near or
+ * ahead, that posts "unit is threatened" and alarms the squad. */
 static void fl_look(ow_hy_rule_ctx *c)
 {
     ow_hy_laborer *l = c->l;
     ow_hy_world *w = c->w;
     int32_t t[3], dist, off;
     int16_t to[3];
+    int id;
     if ((w->frame_count + (uint32_t)l->phase) % 5u != 0u)
         return;
     if (!hyr_target_pos(c, t) || ow_proj_dist_approx(t, c->a->pos) > 0x7D00) {
@@ -722,7 +723,7 @@ static void fl_look(ow_hy_rule_ctx *c)
         l->sight = 0;
         return;
     }
-    l->sight = w->ray_hit == NULL || w->ray_hit(w->ray_user, c->a->pos, t) == 0;
+    l->sight = w->ray_hit == NULL || w->ray_hit(w->ray_user, c->a->pos, t, &id) != 1;
     l->sees_target = (uint8_t)l->sight;
     dist = fl_angles_to(c->a, t, to);
     off = ow_hy_angle_wrap((int32_t)to[2] - c->a->ang[2]);
@@ -824,6 +825,7 @@ static void fl_tick(ow_hy_rule_ctx *c, ow_hy_ground_fn ground, void *ground_user
         if (l->type == 1040)
             fl_carry(c);
         ow_hy_fire_tick(c);
+        hyr_burns(c);
     }
     l->damaged = 0;
     if (l->hp < l->last_hp) {

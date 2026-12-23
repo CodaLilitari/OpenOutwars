@@ -295,6 +295,7 @@ int ow_ua_materialize(ow_unit_actors *ua, uint32_t s, const int32_t pos[3],
         return 0;
     sq = &ua->squads[s];
     ow_col_angles_to_matrix(ang, mat);
+    ua->marines.left = OW_MARINE_LEFT_ADDRESS; /* by the matrix (0x412340) */
     memcpy(sq->faced, ang, sizeof sq->faced);
     for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; m++) {
         ow_ua_member *mb = &sq->m[m];
@@ -311,6 +312,7 @@ int ow_ua_materialize(ow_unit_actors *ua, uint32_t s, const int32_t pos[3],
         mb->visual = slot;
         mb->hy.has_model = 1;
         mb->hy.placed = 0;
+        mb->hy.model.dirty = 0; /* not to be seen (+0x0C) before he has moved: 0x4534A0 */
         ua->vis_owner[slot] = (uint8_t)(sq->first_actor + m);
         if (mb->alive) {
             int32_t off[3];
@@ -461,8 +463,13 @@ int ow_ua_grip(void *user, int32_t index, int hold)
 {
     ow_unit_actors *ua = (ow_unit_actors *)user;
     uint32_t s = 0;
-    const ow_ua_member *found = ow_ua_actor(ua, index, &s);
+    const ow_ua_member *found;
     ow_ua_member *mb;
+    if (index == ua->actors) {
+        if (hold >= 0) ua->player_placed = hold != 0;
+        return ua->player_placed;
+    }
+    found = ow_ua_actor(ua, index, &s);
     if (found == NULL)
         return 0;
     mb = &ua->squads[s].m[found - ua->squads[s].m];
@@ -476,6 +483,8 @@ void ow_ua_carry(void *user, int32_t index, const int32_t pos[3], const int16_t 
     ow_unit_actors *ua = (ow_unit_actors *)user;
     uint32_t s = 0;
     const ow_ua_member *found = ow_ua_actor(ua, index, &s);
+    if (index == ua->actors && ua->carry_player != NULL)
+        ua->carry_player(ua->carry_user, pos, ang);
     if (found != NULL) {
         ow_hy_actor *a = &ua->squads[s].m[found - ua->squads[s].m].hy;
         memcpy(a->pos, pos, sizeof a->pos);
@@ -492,9 +501,9 @@ int ow_ua_member_contact(const ow_ua_member *mb, int32_t radius, int32_t extra, 
                          const ow_col_joint *joint, const int32_t start[3], const int32_t end[3])
 {
     ow_model_pose pose;
-    /* 0x477B06: the visual is shown (+0x0C), and was given to somebody who
-     * lived then (+0x10) */
-    if (mb == NULL || mb->visual < 0 || !(mb->alive || mb->marine.fallen))
+    /* 0x477B06: the visual is shown (+0x0C) and solid (+0x10). Whoever dies
+     * loses the second (0x45451D), even if he stays to be seen. */
+    if (mb == NULL || mb->visual < 0 || !mb->alive)
         return 0;
     pose.type = mb->lab.type;
     pose.motion = mb->hy.motion.shown;
@@ -924,6 +933,8 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
             if (mb->visual < 0 || mb->visual >= OW_UA_VISUALS)
                 continue;
             who.m = m;
+            sw.member = m;
+            sw.burnt = sw.left = 0;
             mb->lab.drive.number = mb->rank;
             mb->lab.drive.living = sq->living;
             mb->lab.drive.arrived = (uint8_t)(sw.arrived >> m & 1u);
@@ -941,6 +952,7 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
                 mb->hy.model.ang[k] = ua->vis_ang[mb->visual][k];
             if (rules) {
                 ua_rules(mb, &sw, seed, ground, ground_user, scale);
+                ua->marines.left = sw.left != 0 ? sw.left : OW_MARINE_LEFT_ADDRESS;
                 if (mb->visual >= 0)
                     memcpy(ua->vis_ang[mb->visual], mb->hy.model.ang, sizeof mb->hy.model.ang);
                 if (sq->type == 1260)
@@ -948,10 +960,10 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
                 if (!mb->alive || (hp > 0 && mb->lab.hp <= 0)) {
                     ow_hy_assassin_release(&mb->lab, sw.captive); /* vtable +0x30, 0x41A624 */
                     mb->signature = 0;
-                    w->hp_lost += hp;
+                    w->hp_lost += hp - sw.burnt;
                     continue;
                 }
-                w->hp_lost += hp - mb->lab.hp; /* a boss's own doing */
+                w->hp_lost += hp - sw.burnt - mb->lab.hp; /* a boss's own doing */
             } else if (sq->hydran) {
                 ow_hy_move(&mb->hy, ground, ground_user, scale);
             }

@@ -203,10 +203,10 @@ class Marines:
         self.s: dict = {}
         for va, ret, drop in ((0x4CCB58, 0, 0), (0x412760, 0, 0), (0x411B7C, 0, 0), (0x4119C4, 0, 0),
                               (0x411808, 0, 0), (0x413FE0, 0, 0),     # the squads' passes tested elsewhere
-                              (0x47247C, 0, 4), (0x441754, 0, 0), (0x4722FC, 0, 0), (0x438B00, 0, 0),
+                              (0x47247C, 0, 4), (0x441754, self.name, 0), (0x4722FC, 0, 0), (0x438B00, 0, 0),
                               (0x4A2518, self.line, 0), (0x4AE6B4, self.sound, 0), (0x431E54, 0, 0),
                               (0x485E2C, 0, 0),
-                              (0x4CDC84, 0, 0), (0x415578, 0, 0), (0x415134, 0, 0), (0x433A14, 0, 0),
+                              (0x4CDC84, 0, 0), (0x433A14, 0, 0),
                               (0x4D9BB4, 0, 0)):
             stub(emu, va, ret, drop)
         load_motions(emu, exe)
@@ -233,6 +233,13 @@ class Marines:
         place = self.r(eul.UC_X86_REG_EAX)
         if by and -by <= place < 0x80000000 and self.emu.r32(self.r(eul.UC_X86_REG_ESP)) != WHOM_TO_ATTACK:
             self.emu.mu.reg_write(eul.UC_X86_REG_EAX, place + by)
+
+    def name(self) -> int:
+        """The end of a squadmate's tick has the display show his name and how he
+        is, which leaves an address in the stack (0x441385) where the next
+        jet's sidestep looks (LEFT)."""
+        self.put(LEFT, "<I", 0x01A00000)
+        return 0
 
     # what there is to hear
     def line(self) -> int:

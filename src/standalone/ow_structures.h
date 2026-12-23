@@ -58,11 +58,13 @@ typedef struct ow_structures {
     int32_t        fell_count;                     /* 0x64839C */
     uint32_t       fell_nodes[OW_STRUCT_FELL_CAP]; /* 0x6483A0 */
     int32_t        slot_100d;                      /* 0x648850: record of the 0x100D node */
-    /* world byte +0x23F8: 0x423768 sets it; until then 0xFAF takes no damage.
-     * 0x423768 is not ported, so it stays 0 */
-    uint8_t        faf_unlocked;
+    /* The machine that goes round between four places (0x427CF0, 0x427D84).
+     * It is there as long as the record of 0x100D stands. */
+    uint32_t       mover_node;      /* 0x648890 */
+    int32_t        mover_from, mover_to; /* 0x648888, 0x64888C */
+    float          mover_part;      /* 0x648884: of the way between them */
     /* tower state: 0x426C40 (0xFA9 node) sets it up, destroying 0xFA2/0xFA6
-     * starts the fall. The fall itself (0x426C94/0x427324) is not ported. */
+     * starts the fall (0x426C94). */
     uint32_t       tower_node;      /* 0x64829C */
     uint16_t       tower_falling;   /* 0x648294 */
     uint16_t       tower_w296;      /* 0x648296 */
@@ -70,11 +72,21 @@ typedef struct ow_structures {
     uint16_t       tower_w29a;      /* 0x64829A */
     uint32_t       tower_base_node; /* 0x6482A0 */
     int32_t        tower_pos[3];    /* 0x6482A4 */
-    /* 0x1B89 has the same branch in 0x4260E4, but no level-walk arm registers
-     * 0x1B89, so it is unreachable; kept for the transcription */
+    /* The big one, which a script brings down (0x427324): the nodes of its
+     * nine pieces (ids 0x1B80 to 0x1B88), how each has turned and how fast it
+     * goes, and the switch 0x1B89 that shows them. 0x4260E4 has a branch for a
+     * record with that id, but no arm registers one. */
     uint16_t       tower2_falling;  /* 0x6482B0 */
-    uint32_t       tower2_node;     /* 0x6482BC */
+    int32_t        tower2_ticks;    /* 0x6482B2 */
+    int32_t        tower2_chance;   /* 0x6482B4 */
+    uint32_t       tower2_switch;
     int32_t        tower2_pos[3];   /* 0x648390 */
+    int32_t        tower2_turn;     /* 0x6482EC */
+    struct {
+        uint32_t node;
+        int16_t  ang[3];
+        int32_t  vel[3];
+    } pieces[9];
 } ow_structures;
 
 struct ow_sim;
@@ -107,6 +119,12 @@ void ow_struct_splash(struct ow_sim *sim, const int32_t pos[3], int32_t radius,
                       int32_t damage);                                    /* 0x426AFC */
 void ow_struct_fell_hit(struct ow_sim *sim, int32_t index, const int32_t pos[3]); /* 0x426A04 */
 void ow_struct_destroy_all(struct ow_sim *sim);                           /* 0x427FF8 */
+void ow_struct_blow_tower(struct ow_sim *sim);                            /* 0x427B88 */
+
+/* The machine that goes round, before the players move (0x427D84), and the
+ * towers that fall, after the squads have (0x426C94, 0x427324). */
+void ow_struct_mover_step(struct ow_sim *sim);
+void ow_struct_towers_step(struct ow_sim *sim);
 
 #ifdef __cplusplus
 }

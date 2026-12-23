@@ -3,13 +3,12 @@
  * record layout, the damage and destroy paths and the blast follow the GOG
  * 1.00 disassembly; presentation calls (particles, sounds, the HUD's recent
  * target list at 0x6574CC) become fx and audio events or are left out, and
- * those places are marked. The original's rand() draws in these paths only
- * choose particle counts and kinds; the standalone's generator is not the
- * original's, so those draws are not made (each place is marked). */
+ * those places are marked. The draws are the original's, whatever they choose. */
 #include "standalone/ow_structures.h"
 #include "standalone/ow_ai.h"
 #include "standalone/ow_combat.h"
 #include "standalone/ow_dpc_walk.h"
+#include "standalone/ow_hydran.h"
 #include "standalone/ow_proj_core.h"
 #include "standalone/ow_sim.h"
 
@@ -35,11 +34,11 @@ static const struct_arm k_struct_arms[] = {
     { 0x0FB0, 0x0FB0,  640,  30,  6, 0x54 }, /* 0x421404 */
     { 0x1004, 0x1004,  640,  25,  8,   -1 }, /* 0x4212AF */
     { 0x1008, 0x1008,  240,  10,  0,   -1 }, /* 0x4211DF */
-    { 0x100B, 0x100B,  320,  10,  1,   -1 }, /* 0x421362, after 0x427CF0 (not ported) */
+    { 0x100B, 0x100B,  320,  10,  1,   -1 }, /* 0x421362, after 0x427CF0 */
     { 0x100C, 0x100C,  320,   2,  0, 0x84 }, /* 0x421311 */
     { 0x100D, 0x100D,  320,   2,  0, 0x85 }, /* 0x421342 */
     { 0x100E, 0x100E,  320,   1,  0, 0x83 }, /* 0x4212E0 */
-    { 0x100F, 0x100F,  320,  10,  1,   -1 }, /* 0x421362, after 0x427CF0 (not ported) */
+    { 0x100F, 0x100F,  320,  10,  1,   -1 }, /* 0x421362, after 0x427CF0 */
     { 0x1010, 0x1010,  320,  20,  1,   -1 }, /* 0x42137F */
     { 0x1011, 0x1011,  320,  30,  1,   -1 }, /* 0x42139C */
     { 0x1013, 0x1013,  160,  10,  1, 0x91 }, /* 0x4213D0 */
@@ -106,16 +105,17 @@ static void struct_post(ow_sim *sim, uint16_t id, int32_t what)
     ow_sim_broadcast_trigger_event(sim, 2u, (int32_t)id, 0, what, 0);
 }
 
-static void struct_sound(ow_sim *sim, int32_t sfx, const int32_t pos[3])
+/* at: where it is heard, or NULL for everywhere */
+static void struct_sound(ow_sim *sim, int32_t sfx, const int32_t *at)
 {
     ow_sim_audio_event ev;
     memset(&ev, 0, sizeof(ev));
     ev.kind        = OW_SFX_EVT_EXPLOSION;
     ev.sfx_id      = sfx;
-    ev.positional  = 1;
-    ev.pos[0]      = pos[0];
-    ev.pos[1]      = pos[1];
-    ev.pos[2]      = pos[2];
+    if (at != NULL) {
+        ev.positional = 1;
+        memcpy(ev.pos, at, sizeof ev.pos);
+    }
     ev.vol_pct     = 100;
     ev.source_slot = -1;
     ow_sim_push_audio_event(sim, &ev);
@@ -143,6 +143,31 @@ static void struct_fx(ow_sim *sim, uint32_t kind, const int32_t pos[3], int32_t 
     ow_sim_push_fx_event(sim, &fx);
 }
 
+/* structure_collapse_reset (0x4270C4) but for the nodes */
+static void struct_tower2_reset(ow_structures *st)
+{
+    static const struct {
+        int16_t yaw;
+        int16_t vel[3];
+    } PIECES[9] = { /* 0x1B80 to 0x1B88 */
+        {-0x2D, {0, 0, 0}},        {-0x2D, {-50, -50, 0}},   {0, {0, 0, 0}},
+        {0, {-100, -100, 500}},    {0, {-110, 110, 450}},    {0, {110, 110, 550}},
+        {-0x2D, {-40, -40, 0}},    {-0x2D, {-40, 40, 0}},    {-0x2D, {50, 50, 0}}
+    };
+    int32_t i, k;
+    st->tower2_falling = 0;
+    st->tower2_ticks   = 0;
+    st->tower2_chance  = 75;
+    st->tower2_pos[0]  = -0x540;
+    st->tower2_pos[1]  = 0x6980;
+    st->tower2_pos[2]  = 0x1100;
+    for (i = 0; i < 9; i++) {
+        st->pieces[i].ang[0] = st->pieces[i].ang[1] = 0;
+        if (i != 2) st->pieces[i].ang[2] = PIECES[i].yaw; /* 0x648304 and on are never set back */
+        for (k = 0; k < 3 && i != 2; k++) st->pieces[i].vel[k] = PIECES[i].vel[k];
+    }
+}
+
 void ow_struct_reset(ow_structures *st)
 {
     int32_t i;
@@ -167,15 +192,16 @@ void ow_struct_reset(ow_structures *st)
     st->tower_pos[0]    = 0;
     st->tower_pos[1]    = 0;
     st->tower_pos[2]    = 0;
-    /* not part of 0x4265E8: the world byte and the 0x1B89 state are reset
-     * with the mission here */
-    st->faf_unlocked    = 0u;
-    st->tower_node      = 0u;
-    st->tower2_falling  = 0;
-    st->tower2_node     = 0u;
-    st->tower2_pos[0]   = 0;
-    st->tower2_pos[1]   = 0;
-    st->tower2_pos[2]   = 0;
+    /* not part of 0x4265E8: these are set up as the walk comes to their nodes */
+    st->tower_node  = 0u;
+    st->mover_node  = 0u;
+    st->mover_from  = 0;
+    st->mover_to    = 1;
+    st->mover_part  = 0.0f;
+    st->tower2_switch = 0u;
+    st->tower2_turn   = 0;
+    memset(st->pieces, 0, sizeof st->pieces);
+    struct_tower2_reset(st);
 }
 
 int ow_struct_register(ow_sim *sim, uint32_t node_off, const int32_t pos[3],
@@ -284,6 +310,15 @@ static void struct_level_cb(void *user, int32_t id, uint32_t node_off,
         struct_tower_setup(&sim->structures, node_off);
         return;
     }
+    if (id >= 0x1B80 && id <= 0x1B88) { /* 0x42142A */
+        sim->structures.pieces[id - 0x1B80].node = node_off;
+        return;
+    }
+    if (id == 0x1B89) { /* 0x421438 */
+        sim->structures.tower2_switch = node_off;
+        return;
+    }
+    if (id == 0x100B || id == 0x100F) sim->structures.mover_node = node_off; /* 0x427CF0 */
     for (a = 0u; a < sizeof(k_struct_arms) / sizeof(k_struct_arms[0]); a++) {
         const struct_arm *arm = &k_struct_arms[a];
         int32_t sound;
@@ -360,8 +395,8 @@ void ow_struct_damage(ow_sim *sim, int32_t slot, int32_t damage)
         struct_post(sim, id, 1);
         return;
     }
-    if (id == 0x0FAFu && !sim->structures.faf_unlocked) return;
-    /* impact_spawn (0x433B54) with rand() & 1 + 1 records (draw not made) */
+    if (id == 0x0FAFu && sim->flags[0] == 0u) return; /* not before the script sets its first flag */
+    ow_ai_spawn_impacts(sim, s->pos, (int)(ow_sim_next_rand(sim) & 1u) + 1, 2);
     struct_fx(sim, OW_FX_EVT_SPARK_HIT, s->pos, 48, 250u);
     s->hp = (int16_t)(uint16_t)((uint32_t)(uint16_t)s->hp - (uint32_t)(uint16_t)dmg);
     if (s->hp < 0) s->hp = 0;
@@ -402,7 +437,7 @@ void ow_struct_destroy(ow_sim *sim, int32_t slot)
     id = rd16(node + 2);
 
     if (id == 0x0FA2u || id == 0x0FA6u || id == 0x1B89u) {
-        /* particle_spawn (0x431EC8) size 0xA00, kind 2 or 3 by rand() & 1 (draw not made) */
+        (void)ow_sim_next_rand(sim); /* particle_spawn (0x431EC8) size 0xA00, kind 2 or 3 */
         struct_fx(sim, OW_FX_EVT_DESTRUCT_COLLAPSE, s->pos, 0xA00, 900u);
         struct_sound(sim, 0x54, s->pos);
         struct_sound(sim, 0x4E, s->pos);
@@ -417,7 +452,6 @@ void ow_struct_destroy(ow_sim *sim, int32_t slot)
             st->tower2_pos[1]  = s->pos[1];
             st->tower2_pos[2]  = s->pos[2];
             st->tower2_falling = 1;
-            st->tower2_node    = s->node_off;
         }
         ow_dpc_set_node_switch_state(&sim->dpc, s->node_off, (uint8_t)(node[6] - 2u));
     } else {
@@ -425,8 +459,9 @@ void ow_struct_destroy(ow_sim *sim, int32_t slot)
         p[0] = s->pos[0];
         p[1] = s->pos[1];
         p[2] = wadd(s->pos[2], div_trunc(s->radius, 3));
-        /* rand() is drawn at 0x426285 but its result is not used; then
-         * explosion_particle_spawn (0x431E54) and particle_spawn_vel (0x431E0C) */
+        /* 0x426285: a draw that chooses nothing. Then explosion_particle_spawn
+         * (0x431E54) and particle_spawn_vel (0x431E0C) */
+        (void)ow_sim_next_rand(sim);
         struct_fx(sim, OW_FX_EVT_DESTRUCT_COLLAPSE, p, wadd(s->radius, s->radius), 900u);
         if (id == 0x0FA3u || id == 0x1004u || id == 0x0FACu || id == 0x0FAFu) {
             struct_sound(sim, 0x54, s->pos);
@@ -534,8 +569,9 @@ void ow_struct_fell_hit(ow_sim *sim, int32_t index, const int32_t pos[3])
     if (node == NULL || node[7] == 1u) return;
     ow_dpc_set_node_switch_state(&sim->dpc, sim->structures.fell_nodes[index], 1u);
     if (pos != NULL) {
-        /* explosion_particle_spawn (0x431E54) size 0x140, kind 2 or 3 by
-         * rand() & 1 (draw not made), particle_spawn_vel, then sound 0x4F */
+        /* explosion_particle_spawn (0x431E54) size 0x140, kind 2 or 3,
+         * particle_spawn_vel, then sound 0x4F */
+        (void)ow_sim_next_rand(sim);
         struct_fx(sim, OW_FX_EVT_EXPLOSION, pos, 0x140, 400u);
         struct_sound(sim, 0x4F, pos);
     }
@@ -576,4 +612,210 @@ void ow_struct_destroy_all(ow_sim *sim)
         ow_dpc_set_node_switch_state(&sim->dpc, sim->structures.fell_nodes[i], 1u);
     }
     sim->structures.fell_count = saved;
+}
+
+/* ---------------------------------------------------------------------------
+ * The towers' falls and the machine that goes round
+ * --------------------------------------------------------------------------- */
+
+static int32_t struct_rand(ow_sim *sim)
+{
+    return (int32_t)(ow_sim_next_rand(sim) & 0x7FFFu);
+}
+
+/* The ground shakes under the player (+0x394 of his body) */
+static void struct_jolt(ow_sim *sim, int32_t much)
+{
+    if (sim->local_player_slot < 0 || sim->local_player_slot >= (int32_t)OW_SIM_MAX_PLAYERS) return;
+    sim->player.combat.body.view_jolt = much;
+    sim->players[sim->local_player_slot].combat.body.view_jolt = much;
+}
+
+/* vec3_jitter_rand (0x427C28): the ranges are what it divides by */
+static void struct_jitter(ow_sim *sim, const int32_t at[3], int32_t rx, int32_t ry, int32_t rz, int32_t out[3])
+{
+    const int32_t r[3] = {rx, ry, rz};
+    int32_t k;
+    for (k = 0; k < 3; k++) {
+        const int32_t up = struct_rand(sim) & 1, q = struct_rand(sim) / r[k];
+        out[k] = up ? wadd(at[k], q) : wsub(at[k], q);
+    }
+}
+
+/* One of the bursts that go with a fall. Each has a draw for its kind (but for
+ * the big tower's small ones, which are all of kind 2) and one for some smoke
+ * that rises. The large ones shake the ground. */
+static void struct_fall_burst(ow_sim *sim, const int32_t at[3], int big_tower)
+{
+    const int large = (struct_rand(sim) & 1) != 0;
+    if (large || !big_tower) (void)struct_rand(sim);
+    (void)struct_rand(sim);
+    if (large) {
+        struct_fx(sim, OW_FX_EVT_EXPLOSION, at, big_tower ? 0x780 : 0x500, 700u);
+        struct_jolt(sim, -30);
+        if (!big_tower) struct_sound(sim, 0x54, sim->structures.tower_pos);
+        struct_sound(sim, 0x4E, at);
+    } else {
+        struct_fx(sim, OW_FX_EVT_EXPLOSION, at, big_tower ? 0x500 : 0x320, 700u);
+    }
+    struct_sound(sim, 0x4F, at);
+}
+
+/* blow_tower_tick (0x426C94) */
+static void struct_tower_step(ow_sim *sim)
+{
+    ow_structures *st = &sim->structures;
+    if (!st->tower_falling) return;
+    if (st->tower_w296 == 0) {
+        struct_fx(sim, OW_FX_EVT_DESTRUCT_COLLAPSE, st->tower_pos, 0x300, 900u);
+        struct_jolt(sim, -100);
+        struct_sound(sim, 0x54, st->tower_pos);
+        struct_sound(sim, 0x4E, st->tower_pos);
+        struct_sound(sim, 0x69, st->tower_pos);
+    }
+    st->tower_w296++;
+    st->tower_w298 = st->tower_w298 < 2 ? 2 : (uint16_t)(st->tower_w298 - 1);
+    if (struct_rand(sim) % (int32_t)st->tower_w298 == 0) {
+        int32_t at[3];
+        struct_jitter(sim, st->tower_pos, 0x29, 0x29, 0x14, at);
+        struct_fall_burst(sim, at, 0);
+    }
+    if (st->tower_w29a == st->tower_w296) {
+        uint8_t *base = struct_node(sim, st->tower_base_node, 8u);
+        int32_t k;
+        (void)struct_rand(sim); /* kind 2 or 3 */
+        struct_fx(sim, OW_FX_EVT_EXPLOSION, st->tower_pos, 0xF00, 1200u);
+        /* shatter_spawn (0x4E4B08): the tower itself bursts into eight pieces.
+         * There is always one of the four places for them. */
+        if (st->tower_node != 0u)
+            for (k = 0; k < 12; k++) (void)struct_rand(sim);
+        if (base != NULL) ow_dpc_set_node_switch_state(&sim->dpc, st->tower_base_node, (uint8_t)(base[6] - 1u));
+        struct_jolt(sim, -100);
+        struct_sound(sim, 0x54, st->tower_pos);
+        struct_sound(sim, 0x4E, st->tower_pos);
+        st->tower_falling   = 0;
+        st->tower_w296      = 0;
+        st->tower_w298      = 0x14;
+        st->tower_w29a      = 0x3C;
+        st->tower_base_node = 0u;
+    }
+}
+
+void ow_struct_blow_tower(ow_sim *sim)
+{
+    ow_structures *st = &sim->structures;
+    st->tower2_falling = 1;
+    (void)struct_rand(sim); /* kind 2 or 3 */
+    struct_fx(sim, OW_FX_EVT_EXPLOSION, st->tower2_pos, 0xF00, 1200u);
+    struct_jolt(sim, -30);
+    struct_sound(sim, 0x69, NULL);
+}
+
+/* One of its pieces: it turns by a step and goes on by its speed, of which a
+ * part is lost, and falls ever faster */
+static void struct_piece_step(ow_sim *sim, int32_t i, int axis, int32_t turn, int32_t slow,
+                              int32_t fall, int32_t pull, const int32_t *floor)
+{
+    ow_structures *st = &sim->structures;
+    int32_t pos[3], mat[9], k;
+    int32_t *vel = st->pieces[i].vel;
+    if (!ow_dpc_node_place(&sim->dpc, st->pieces[i].node, pos)) return;
+    if (floor != NULL && pos[2] <= *floor) return;
+    st->pieces[i].ang[axis] = (int16_t)(st->pieces[i].ang[axis] + turn);
+    ow_col_angles_to_matrix(st->pieces[i].ang, mat);
+    for (k = 0; k < 3; k++) pos[k] = wadd(pos[k], vel[k]);
+    vel[0] = ow_body_approach_i32(vel[0], 0, slow, sim->clock.scale);
+    vel[1] = ow_body_approach_i32(vel[1], 0, slow, sim->clock.scale);
+    vel[2] = ow_body_approach_i32(vel[2], fall, pull, sim->clock.scale);
+    ow_dpc_move_node(&sim->dpc, st->pieces[i].node, mat, pos);
+}
+
+/* structure_collapse_tick (0x427324) */
+static void struct_tower2_step(ow_sim *sim)
+{
+    static const int32_t top = 0x280, bottom = -0x1680;
+    ow_structures *st = &sim->structures;
+    const int32_t dt = sim->clock.dt_ticks > 0 ? sim->clock.dt_ticks : 2;
+    if (!st->tower2_falling) return;
+    if (st->tower2_ticks == 0) {
+        if (st->tower2_switch != 0u) ow_dpc_set_node_switch_state(&sim->dpc, st->tower2_switch, 1u);
+        struct_fx(sim, OW_FX_EVT_DESTRUCT_COLLAPSE, st->tower2_pos, 0x780, 900u);
+        struct_jolt(sim, -100);
+        struct_sound(sim, 0x4E, st->tower2_pos);
+    }
+    struct_piece_step(sim, 3, 1, -0xC8, 2, -300, 10, &top);
+    struct_piece_step(sim, 4, 1, -0x96, 2, -300, 10, &top);
+    struct_piece_step(sim, 5, 1, -0xFA, 2, -300, 10, &top);
+    if (st->tower2_ticks > 0x78) struct_piece_step(sim, 6, 1, -0x19, 2, -300, 10, &bottom);
+    if (st->tower2_ticks > 0x82) struct_piece_step(sim, 7, 1, 0x1E, 2, -300, 10, &bottom);
+    if (st->tower2_ticks > 0x87) {
+        int32_t pos[3], mat[9];
+        struct_piece_step(sim, 8, 1, 0x1E, 2, -300, 10, &bottom);
+        st->tower2_turn = ow_body_approach_i32(st->tower2_turn, 0x46, 1, sim->clock.scale);
+        st->pieces[0].ang[0] = (int16_t)(st->pieces[0].ang[0] - st->tower2_turn);
+        st->pieces[0].ang[1] = (int16_t)(st->pieces[0].ang[1] + st->tower2_turn);
+        if (ow_dpc_node_place(&sim->dpc, st->pieces[0].node, pos)) {
+            ow_col_angles_to_matrix(st->pieces[0].ang, mat);
+            ow_dpc_move_node(&sim->dpc, st->pieces[0].node, mat, pos);
+        }
+        struct_piece_step(sim, 1, 0, st->tower2_turn * 4, 1, -75, 10, NULL);
+        struct_piece_step(sim, 2, 0, 0x28, 1, -150, 6, NULL);
+    }
+    st->tower2_ticks  += dt;
+    st->tower2_chance -= dt;
+    if (st->tower2_chance < 2) st->tower2_chance = 2;
+    if (struct_rand(sim) % st->tower2_chance == 0) {
+        int32_t at[3];
+        struct_jitter(sim, st->tower2_pos, 0x15, 0x15, 9, at);
+        struct_fall_burst(sim, at, 1);
+    }
+    if (st->tower2_ticks >= 300) {
+        (void)struct_rand(sim); /* kind 2 or 3 */
+        struct_fx(sim, OW_FX_EVT_EXPLOSION, st->tower2_pos, 0x1900, 1500u);
+        if (st->tower2_switch != 0u) ow_dpc_set_node_switch_state(&sim->dpc, st->tower2_switch, 2u);
+        struct_jolt(sim, -100);
+        struct_sound(sim, 0x4E, st->tower2_pos);
+        struct_tower2_reset(st);
+    }
+}
+
+void ow_struct_towers_step(ow_sim *sim)
+{
+    struct_tower_step(sim);
+    struct_tower2_step(sim);
+}
+
+void ow_struct_mover_step(ow_sim *sim)
+{
+    static const int32_t WAY[4][3] = {{12173, -827, 4000}, {9137, -1954, 4000}, {12173, -827, 4000}, {14156, 1560, 4000}};
+    ow_structures *st = &sim->structures;
+    ow_struct_slot *s;
+    int16_t ang[3];
+    int32_t mat[9], pos[3], k;
+    double part;
+    if (!slot_valid(sim, st->slot_100d)) return;
+    s = &st->slots[st->slot_100d];
+    if (s->hp < 1 || !s->active) return;
+    st->mover_part = (float)((double)st->mover_part + (double)sim->clock.seconds * 0.05);
+    if (st->mover_part >= 1.0f) {
+        st->mover_from = st->mover_to;
+        st->mover_to   = (st->mover_to + 1) & 3;
+        st->mover_part = 0.0f;
+    }
+    if (st->mover_node == 0u) return;
+    ow_hy_look_angles(WAY[st->mover_from], WAY[st->mover_to], ang);
+    ow_col_angles_to_matrix(ang, mat);
+    part = (double)st->mover_part;
+    for (k = 0; k < 3; k++)
+        pos[k] = (int32_t)((double)WAY[st->mover_from][k] * (1.0 - part) + (double)WAY[st->mover_to][k] * part);
+    ow_dpc_move_node(&sim->dpc, st->mover_node, mat, pos);
+    memcpy(s->pos, pos, sizeof s->pos);
+    if (sim->local_player_slot >= 0 && sim->local_player_slot < (int32_t)OW_SIM_MAX_PLAYERS) {
+        int32_t *p = sim->players[sim->local_player_slot].pos;
+        if (ow_proj_dist_approx(p, pos) < 0x1C0) { /* it shoves him aside */
+            p[0] = wadd(p[0], p[0] > pos[0] ? 0x40 : -0x40);
+            p[1] = wadd(p[1], p[1] > pos[1] ? 0x40 : -0x40);
+            if (wadd(pos[2], 0x60) < p[2]) p[2] = wadd(p[2], 0x40);
+        }
+    }
 }

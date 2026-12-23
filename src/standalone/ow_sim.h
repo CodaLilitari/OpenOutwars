@@ -13,9 +13,11 @@
 
 #include "renderer/ow_sha256.h"
 #include "standalone/ow_body_core.h"
+#include "standalone/ow_doors.h"
 #include "standalone/ow_formats.h"
 #include "standalone/ow_mission_core.h"
 #include "standalone/ow_proj_core.h"
+#include "standalone/ow_script_fx.h"
 #include "standalone/ow_structures.h"
 #include "standalone/ow_target_lock.h"
 #include "vfs/ow_pe_rsrc.h"
@@ -67,7 +69,7 @@ enum {
     OW_SIM_ACT_RELOAD         = 1u << 13,
     OW_SIM_ACT_WEAP_NEXT      = 1u << 14,
     OW_SIM_ACT_WEAP_PREV      = 1u << 15,
-    OW_SIM_ACT_USE_SWITCH     = 1u << 16,
+    /* bit 16 is free: it was a key for doors, which open by themselves */
     OW_SIM_ACT_REMOTE_DET     = 1u << 17,
     OW_SIM_ACT_CROUCH_TOGGLE  = 1u << 18,
     OW_SIM_ACT_SUIT_NEXT      = 1u << 19,
@@ -145,7 +147,7 @@ typedef struct ow_player_combat_ext {
     int32_t weapon_ammo[OW_SIM_MAX_WEAPON_SLOTS];
     int32_t weapon_max_ammo[OW_SIM_MAX_WEAPON_SLOTS];
     int32_t weapon_cd_ticks[OW_SIM_MAX_WEAPON_SLOTS];
-    int32_t salvo_slot;          /* 1 + the slot whose swarm missiles are still leaving, else 0 (+0x460A) */
+    int32_t salvo;               /* 1 while the rest of five swarm missiles are leaving (+0x460A) */
     int32_t remote_mine_out;     /* +0x4616: the next press sets the remote mine off */
     int32_t pulse_regen_ticks;
     int32_t glider_active;       /* 1 = wings deployed (body[0x05]) */
@@ -169,7 +171,6 @@ typedef struct ow_player_combat_ext {
     int32_t kills;
     int32_t deaths;
     int32_t crouching;
-    int32_t in_hazard_volume;    /* 0 or active DPC volume special_id */
     float   anim_time_s;
     int32_t anim_clip_id;
 
@@ -446,8 +447,12 @@ typedef struct ow_sim {
                               of the frame before; 0 in the first one */
     int32_t        actor_radius[OW_MIS_MAX_UNITS]; /* units.ff, indexed by MIS unit */
     ow_ramps_world ramps;
+    ow_col_ramp_query ramp_query; /* 0x657278 */
+    int32_t        shot_left;  /* what the shots of this update leave where the player's body looks (0x43134A), or 0 */
     int            has_dpc;
     ow_structures  structures; /* 0x647920 records and the 0xFA5 list (ow_structures.h) */
+    ow_doors       doors;      /* the level's doors, lift and key */
+    ow_script_fx   script_fx;  /* what the mission's script has set going */
 
     /* Stage 2 additive simulation state (zero breaking changes to Phase 4 fields above) */
     int32_t              physics_mode; /* ow_sim_physics_mode */
@@ -531,6 +536,10 @@ void     ow_sim_sync_slot_to_local_player(ow_sim *sim);
 void     ow_sim_broadcast_trigger_event(ow_sim *sim, uint8_t kind,
                                         int32_t ea, int32_t eb, int32_t ec, int32_t ed);
 void     ow_sim_push_text_message(ow_sim *sim, const char *msg);
+void     ow_sim_push_text_resource(ow_sim *sim, uint32_t id); /* a string of owres.dll */
+void     ow_sim_push_voice(ow_sim *sim, int32_t voice);       /* voice_play (0x487A10) */
+/* The areas of the script that a player stands in (0x485EB8) */
+void     ow_sim_player_area_tick(ow_sim *sim, const int32_t pos[3]);
 void     ow_sim_push_audio_event(ow_sim *sim, const ow_sim_audio_event *ev);
 uint32_t ow_sim_drain_audio_events(ow_sim *sim, ow_sim_audio_event *out_evs, uint32_t max_evs);
 void     ow_sim_push_fx_event(ow_sim *sim, const ow_sim_fx_event *ev);

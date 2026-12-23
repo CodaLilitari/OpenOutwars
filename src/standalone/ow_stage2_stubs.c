@@ -221,6 +221,12 @@ const ow_combat_state *ow_combat_get_state(const ow_sim *sim)
     return NULL;
 }
 
+int ow_combat_in_fire(const ow_sim *sim, const int32_t pos[3], int *owner_slot)
+{
+    (void)sim; (void)pos; (void)owner_slot;
+    return 0;
+}
+
 #endif /* !OW_STAGE2_HAVE_COMBAT */
 
 /* ===========================================================================
@@ -463,12 +469,6 @@ int ow_ai_step(ow_sim *sim, uint32_t dt_ms)
     (void)sim;
     (void)dt_ms;
     return 0; /* Stub: fall back to legacy Phase 4 AI step */
-}
-
-int ow_ai_check_player_volumes(ow_sim *sim, int player_slot, uint32_t dt_ms)
-{
-    (void)sim; (void)player_slot; (void)dt_ms;
-    return 0;
 }
 
 int ow_cmp_parse(const uint8_t *data, size_t size, ow_cmp_campaign *out)

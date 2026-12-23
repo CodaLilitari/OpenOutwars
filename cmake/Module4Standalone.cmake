@@ -99,7 +99,9 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
         src/standalone/ow_proj_core.c
         src/standalone/ow_units_core.c
         src/standalone/ow_mission_core.c
+        src/standalone/ow_doors.c
         src/standalone/ow_dpc_walk.c
+        src/standalone/ow_script_fx.c
         src/standalone/ow_structures.c
         src/standalone/ow_hydran.c
         src/standalone/ow_unit_setup.c
@@ -322,6 +324,43 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
             add_test(NAME phase4_hy_steer COMMAND test_hy_steer)
         endif()
 
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_levels.c")
+            add_executable(test_levels
+                tests/phase4/test_levels.c
+            )
+            target_link_libraries(test_levels PRIVATE ow_standalone_core ow_warnings)
+            add_test(NAME phase4_levels COMMAND test_levels)
+        endif()
+
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_effects.c")
+            add_executable(test_effects
+                tests/phase4/test_effects.c
+            )
+            target_link_libraries(test_effects PRIVATE ow_standalone_core ow_warnings)
+            add_test(NAME phase4_effects COMMAND test_effects)
+        endif()
+
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_player.c")
+            add_executable(test_player
+                tests/phase4/test_player.c
+            )
+            target_link_libraries(test_player PRIVATE ow_standalone_core ow_warnings)
+            add_test(NAME phase4_player COMMAND test_player)
+        endif()
+
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_recordings.c")
+            add_executable(test_recordings
+                tests/phase4/test_recordings.c
+            )
+            target_link_libraries(test_recordings PRIVATE ow_standalone_core ow_warnings)
+            target_compile_definitions(test_recordings PRIVATE
+                OW_TEST_RECORDINGS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/traces/emulated")
+            add_test(NAME phase4_recordings COMMAND test_recordings)
+            if(OW_TEST_GAME_DIR)
+                set_tests_properties(phase4_recordings PROPERTIES
+                    ENVIRONMENT "OW_TEST_GAME_DIR=${OW_TEST_GAME_DIR}")
+            endif()
+        endif()
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_projectiles.c")
             add_executable(test_projectiles
                 tests/phase4/test_projectiles.c

@@ -12,20 +12,20 @@
 #define NAVS 6
 #define FOES 3
 static const struct { const char *name; uint32_t want; } order_golden[] = {
-    {"patrol and evade", 0x64ADEF94u},
+    {"patrol and evade", 0x14339AA1u},
     {"patrol and defend", 0xDC9D098Du},
-    {"search and destroy", 0xD66D89D8u},
-    {"attack", 0x46F74964u},
-    {"defend", 0xC5764A5Au},
-    {"hold", 0x967512AFu},
-    {"freeze", 0xCADE1BE0u},
-    {"exit", 0x828E91ABu},
-    {"hide behind", 0x3CE00D17u},
-    {"escort", 0x537D98CCu},
-    {"fire on", 0x8F02CB35u},
-    {"hunt", 0x757B7F0Cu},
-    {"flee", 0xB398398Du},
+    {"search and destroy", 0x73BE7293u},
+    {"attack", 0x3944749Du},
+    {"defend", 0x59243C6Bu},
+    {"hold", 0x71E1C4E4u},
+    {"freeze", 0x2DECC2C5u},
+    {"exit", 0xC7A85C92u},
+    {"hide behind", 0x5499C104u},
+    {"escort", 0xAF857BDEu},
+    {"fire on", 0x5525F87Cu},
+    {"hunt", 0x863C0531u},
+    {"flee", 0x3CA9CA9Au},
 };
 static const uint32_t mutiny_golden = 0xECD0BCA6u;
 static const uint32_t rest_golden = 0x6A7EB0F6u;
-static const uint32_t commands_golden = 0x271DF40Fu;
+static const uint32_t commands_golden = 0x6BAD3D98u;

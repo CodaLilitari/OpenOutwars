@@ -580,13 +580,13 @@ static void hy_beside(const ow_hy_body *b, int32_t y, int32_t z, int32_t out[3])
 static int hy_beh_leap(ow_hy_body *b, ow_hy_entry *e, int32_t scale)
 {
     int32_t ahead[3], above[3];
-    int i;
+    int i, id;
     (void)scale;
     b->mode = 1;
     hy_beside(b, 0x140, 0, ahead);
     hy_beside(b, 0, 0x280, above);
-    if (b->ray_hit != NULL && (b->ray_hit(b->ray_user, b->pos, ahead) != 0 ||
-                               b->ray_hit(b->ray_user, b->pos, above) != 0)) {
+    if (b->ray_hit != NULL && (b->ray_hit(b->ray_user, b->pos, ahead, &id) != 0 ||
+                               b->ray_hit(b->ray_user, b->pos, above, &id) != 0)) {
         b->vel[2] = 0;
         return 1;
     }
@@ -900,20 +900,11 @@ void ow_hy_ground_test(void *user, const int32_t pos[3], int32_t up_tiles,
     hi[2] = hy_add(pos[2], (int32_t)((uint32_t)up_tiles << 5));
     lo[2] = hy_add(pos[2], -(int32_t)((uint32_t)down_tiles << 5));
 
-    /* terrain_height_at (0x4EBFB4) on the shared query, which keeps the
-     * previous point. The original keeps only its x and y when the last
-     * query was swept (+0x25); that rule is not ported. */
+    /* terrain_height_at (0x4EBFB4) */
     memset(&rg, 0, sizeof rg);
-    if (ctx != NULL && ctx->ramps != NULL) {
-        found = ow_col_ramps_ground_at(ctx->ramps, pos,
-                                       ctx->has_query ? ctx->query_point : NULL,
-                                       &rg);
-    }
-    if (ctx != NULL) {
-        for (i = 0; i < 3; i++)
-            ctx->query_point[i] = pos[i];
-        ctx->has_query = 1;
-    }
+    if (ctx != NULL && ctx->ramps != NULL)
+        found = ctx->asked != NULL ? ow_col_ramps_query(ctx->ramps, ctx->asked, pos, &rg)
+                                   : ow_col_ramps_ground_at(ctx->ramps, pos, NULL, &rg);
 
     /* world_raycast (0x4C8F38) straight down, filter 0x4D2 and both flags 0:
      * no search of other instances, no stop at the first hit. */
@@ -922,6 +913,7 @@ void ow_hy_ground_test(void *user, const int32_t pos[3], int32_t up_tiles,
         (void)ow_col_hierarchy_raycast(ctx->scene, hi, lo, 0, &ray);
 
     out->heightfield = ((ray.hit & 5) == 5) ? 1 : 0;
+    out->rows = ray.rows;
     if (ray.hit != 0) {
         out->z = ray.hit_pos[2];
         for (i = 0; i < 3; i++)

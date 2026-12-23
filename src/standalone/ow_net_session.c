@@ -1007,15 +1007,16 @@ static void init_ctf_flags_if_needed(ow_sim *sim)
     if (sim->has_dpc) {
         for (vi = 0u; vi < sim->dpc.volume_count; vi++) {
             const ow_dpc_volume *vol = &sim->dpc.volumes[vi];
+            const int32_t *at = sim->dpc.raw_data != NULL ? vol->place : vol->origin;
             if (vol->special_id == 0xC21u) {
-                sim->ctf_flags[0].home_pos[0] = vol->origin[0];
-                sim->ctf_flags[0].home_pos[1] = vol->origin[1];
-                sim->ctf_flags[0].home_pos[2] = vol->origin[2];
+                sim->ctf_flags[0].home_pos[0] = at[0];
+                sim->ctf_flags[0].home_pos[1] = at[1];
+                sim->ctf_flags[0].home_pos[2] = at[2];
                 found0 = 1;
             } else if (vol->special_id == 0xC22u) {
-                sim->ctf_flags[1].home_pos[0] = vol->origin[0];
-                sim->ctf_flags[1].home_pos[1] = vol->origin[1];
-                sim->ctf_flags[1].home_pos[2] = vol->origin[2];
+                sim->ctf_flags[1].home_pos[0] = at[0];
+                sim->ctf_flags[1].home_pos[1] = at[1];
+                sim->ctf_flags[1].home_pos[2] = at[2];
                 found1 = 1;
             }
         }

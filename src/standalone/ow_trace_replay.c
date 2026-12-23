@@ -506,8 +506,7 @@ void ow_trace_capture_sim_frame(const ow_sim *sim, uint32_t tick,
            sim->player.jets_enabled && sim->player.jet_fuel > 0)) {
         mode |= OW_TRACE_MODE_JET;
     }
-    if (sim->player.combat.in_hazard_volume == (int32_t)OW_VOL_WATER ||
-        sim->player.combat.body.in_water != 0u) {
+    if (sim->player.combat.body.in_water != 0u) {
         mode |= OW_TRACE_MODE_UNDERWATER;
     }
     if (sim->player.hp <= 0 ||
@@ -534,6 +533,11 @@ void ow_trace_capture_sim_frame(const ow_sim *sim, uint32_t tick,
 
     for (i = 0u; i < sim->unit_count && out->unit_count < OW_TRACE_MAX_UNITS; i++) {
         const ow_sim_unit *su = &sim->units[i];
+        /* +0xA5: one can join him (0x4146A0), and his own can turn on him (0x414804) */
+        const int his = ow_ai_is_mates(sim, i);
+        /* 0x530014 +0x48 is the player's own place in his squad's record. The
+         * recorder takes his squadmates' (+0x54) as long as one of them lives. */
+        const int32_t *at = his && !su->alive ? sim->player.pos : su->pos;
         ow_trace_unit u;
         uint32_t uf = 0u;
         /* the recorder lists the original's squads, and mission_load_entities
@@ -543,11 +547,9 @@ void ow_trace_capture_sim_frame(const ow_sim *sim, uint32_t tick,
         if (su->active)           uf |= OW_TRACE_UFLAG_ACTIVE;
         if (su->alive)            uf |= OW_TRACE_UFLAG_ALIVE;
         if (su->lod_materialized) uf |= OW_TRACE_UFLAG_MATERIALIZED;
-        if (su->is_player)        uf |= OW_TRACE_UFLAG_PLAYER;
+        if (his)                  uf |= OW_TRACE_UFLAG_PLAYER;
         u.unit_id     = (int32_t)i;
-        u.pos[0]      = su->pos[0];
-        u.pos[1]      = su->pos[1];
-        u.pos[2]      = su->pos[2];
+        memcpy(u.pos, at, sizeof u.pos);
         u.hp          = su->hp;
         u.state_flags = uf;
         out->units[out->unit_count++] = u;
@@ -1041,6 +1043,7 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
         sa.has_clock = 1;
         sa.clock_us  = (sim->mission_timer.accum_us > 0x7FFFFFFFu)
                            ? 0x7FFFFFFF : (int32_t)sim->mission_timer.accum_us;
+        if (opts->frame != NULL) opts->frame(opts->frame_user, &sa);
         if (dump != NULL) {
             size_t n = ow_trace_format_frame(dump_line, OW_TRACE_DUMP_LINE_CAP, &sa);
             if (n == 0u || fwrite(dump_line, 1u, n, dump) != n) {

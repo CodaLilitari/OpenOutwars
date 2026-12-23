@@ -11,7 +11,7 @@
  *   - ow_col_part_collide_world  <- part_collide_world     (0x4EAFF0)
  *   - ow_col_hierarchy_raycast   <- hierarchy_raycast      (0x4C8FD0 / 0x4C8F38)
  *   - ow_col_world_point_query   <- world_point_query      (0x4E32A0)
- *   - ow_col_ramps_ground_at     <- world_ground_at        (0x4EBFEC / 0x4EBFB4)
+ *   - ow_col_ramps_query         <- terrain_height_at      (0x4EBFB4, 0x4EBFEC)
  *   - ow_col_player_physics_step <- player_physics_collide (0x42F8E0)
  *
  * Zero OS dependencies, strict C11 (-Wall -Wextra -Wpedantic -Werror),
@@ -43,6 +43,14 @@ typedef struct ow_col_hit {
     int16_t  special_id;  /* +0x22: DPC special id (-1 if none) */
 } ow_col_hit;
 
+/* What two tests leave on the stack, where the player's body may find it
+ * (0x43134A) */
+typedef struct ow_col_left {
+    int     set, cell_set; /* whether there was a test of the kind at all */
+    int32_t side;          /* of a solid (0x4E8801): how far the probe is behind the second of its planes */
+    int32_t cell;          /* of a terrain (0x50EFAB): two words, how steep the cell is and its distance */
+} ow_col_left;
+
 /* Collision part probe descriptor matching part +0xB4..+0x170 in 0x4EAFF0 / 0x431A60 */
 typedef struct ow_col_part {
     int32_t  rot[9];                          /* +0xB4: 3x3 Q12 row matrix (angles_to_matrix) */
@@ -53,6 +61,7 @@ typedef struct ow_col_part {
     uint32_t z_proj_mask;                     /* +0x170: per-probe vertical Z depth bitmask */
     int32_t  ray;                             /* 0x1353748: a line of probes. The first solid volume
                                                  around one of them ends the search */
+    ow_col_left *left;                        /* or NULL */
 } ow_col_part;
 
 /* Joint 1 of a suit, where its motion has put it. The suit's solid volume
@@ -90,6 +99,7 @@ typedef struct ow_col_visual {
     int                 suit;  /* he wears one: its solid volume hangs from joint */
     ow_col_joint        joint;
     ow_model_pose       pose;  /* a queen's. All others are as solid whatever they show. */
+    int32_t             squad, member; /* whose it is */
 } ow_col_visual;
 
 /* Everybody who is to be seen, the last of the 48 visuals first: in this order
@@ -108,6 +118,8 @@ typedef struct ow_col_ray_result {
     int32_t  hit_dist;    /* world distance from start along ray */
     uint16_t special_id;  /* DPC special id */
     uint16_t sub_id;      /* DPC sub id */
+    int32_t  rows;        /* how many the last grid of terrain has that it came into, 0 without one.
+                             The original leaves this on the stack (0x4CA7C7) */
 } ow_col_ray_result;
 
 #define OW_COL_MAX_VOL_HITS      8u
@@ -119,6 +131,8 @@ typedef struct ow_col_point_query_result {
     int16_t  subs[OW_COL_MAX_VOL_HITS];
     uint32_t node_offsets[OW_COL_MAX_VOL_HITS];
     uint32_t turned;      /* nodes on the way that turn what is under them (kind 5) */
+    uint32_t tells;       /* which of them have a command for another node (ow_dpc_zone_command),
+                             a bit each */
 } ow_col_point_query_result;
 
 /* Result of ramps world_ground_at (0x4EBFEC / 0x4EBFB4) */
@@ -129,6 +143,17 @@ typedef struct ow_col_ramp_ground {
     uint16_t ramp_index;
     uint16_t group_index;
 } ow_col_ramp_ground;
+
+/* What a query of the ramps remembers for the next one. The player has his own
+ * (body +0x398). The units, the shots and whatever falls share one (0x657278),
+ * so that a shot's answer depends on who has asked before it. */
+typedef struct ow_col_ramp_query {
+    int32_t  at[3];       /* +0x00: the place of the last query */
+    int32_t  before[3];   /* +0x0C: the one before it */
+    uint16_t ramp;        /* +0x20: the last ramp that was found */
+    uint8_t  found;       /* +0x24: the last query has found one */
+    uint8_t  ahead;       /* +0x25: only because it reached down to him further on */
+} ow_col_ramp_query;
 
 /* Input / output state for ow_col_player_physics_step (0x42F8E0) */
 typedef struct ow_col_player_params {
@@ -240,7 +265,12 @@ void    ow_col_world_point_query(const ow_dpc_scene *scene,
                                  const int32_t pos[3],
                                  ow_col_point_query_result *out);
 
-/* Exact .GPC/.RPC ramps ground query matching src/hook/world.c ow_world_ground_at */
+/* The ramp under a place, at most 160 above it. One that is higher counts too
+ * if somebody who goes on like this meets it lower down, or the last query
+ * found one that he meets there. */
+int     ow_col_ramps_query(const ow_ramps_world *rw, ow_col_ramp_query *q,
+                           const int32_t pos[3], ow_col_ramp_ground *out);
+/* The same for one who was at prev_pos (NULL: here) and has asked nothing before */
 int     ow_col_ramps_ground_at(const ow_ramps_world *rw,
                                const int32_t pos[3],
                                const int32_t prev_pos[3],

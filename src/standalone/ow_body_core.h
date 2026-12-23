@@ -109,7 +109,7 @@ typedef struct ow_body_state {
     int32_t  last_safe_pos[3];/* +0x2F4..0x2FC */
     int32_t  ground_z;        /* +0x2F0 (OW_COL_NO_GROUND_Z when none) */
     int32_t  clearance;       /* +0x2EC = pos.z - ground_z - 0x60 */
-    int32_t  pitch_tilt;      /* +0x23C */
+    int32_t  pitch_tilt;      /* +0x23C: he leans into his flight; joint 1 of his model takes it (+0x130 of his motion) */
 
     /* Suit-derived physics parameters (0x42EE8A..0x42EFA4) */
     int32_t  dead_glider_accel;/* +0xB8 = 0x20 */
@@ -134,7 +134,9 @@ typedef struct ow_body_state {
     uint16_t idle_time;       /* +0x64, elapsed idle ticks */
     uint16_t idle_limit;      /* +0x66, next fidget */
     int32_t  posture_time;    /* +0x10C + 0x138, includes negative start delay */
+    int32_t  posture_rate;    /* +0x10C + 0x13C: 8, eleven when he strafes, half of it in the water */
     uint8_t  posture;         /* +0x24C, motion.ff slot */
+    uint8_t  posture_new;     /* +0x08: it has just begun */
     uint8_t  motion_female;   /* +0x02, second motion set */
     uint8_t  fidget_index;    /* local player's 0x643260 */
     int16_t  quickturn_cnt;   /* +0x68 */
@@ -143,11 +145,20 @@ typedef struct ow_body_state {
     uint8_t  own_eyes;        /* +0x03 is 0x0A: seen from there he does not lean when he turns */
     uint8_t  held;            /* +0x04: in an assassin's grip (0x46E46C, 0x46E4AC). The body
                                  then ticks without controls (0x47117C passes input slot 1) */
+    uint8_t  carried;         /* somebody has moved him since his last update, and his body is not
+                                 where he is seen (+0x24 of the player) */
+    int32_t  carried_to[3];   /* but here (+0x254), turned like this */
+    int16_t  carried_ang[3];
+    int32_t  figure[3];       /* where his last update has put his figure (+0xEC), which shots meet all the while */
     uint8_t  glider_active;   /* +0x05 */
     uint8_t  in_water;        /* +0x07 */
     uint8_t  any_collision;   /* +0x0C */
     uint8_t  glider_crash;    /* +0x0E */
     uint8_t  bounce_flags[8]; /* +0x0F..0x16 */
+    ow_col_ramp_query ramp_query; /* +0x398 */
+    int32_t  squeeze[3];      /* 0x6488DC: which way the last two walls pressed him.
+                                 It keeps its value, and pushes him again when
+                                 he bounces off a single one */
     uint8_t  infinite_fuel;   /* +0x17 */
     uint8_t  jet_active;      /* +0x18 */
     uint8_t  airborne;        /* +0x19 (grounded == !airborne) */
@@ -176,10 +187,13 @@ typedef struct ow_body_state {
     uint8_t  dead_init;       /* +0x31 */
     uint8_t  dead;            /* +0x32 */
     uint8_t  killzone_hit;    /* +0x33 */
+    uint8_t  hidden;          /* there is nothing left of him to be seen: +0xC of his visual is 0 */
+    uint8_t  death_posture;   /* +0x24E: how he falls, taken over once dead_init is seen */
     uint8_t  fall_dmg_raw;    /* +0x39 */
     uint8_t  glider_latch;    /* 0x527C34: 1 when toggle key released */
 
     /* Death & OOB timers on player record (p+0x4610, p+0x4612, p+0x4614) */
+    uint8_t  speaks;          /* 0x723658: he will say something when he has fallen */
     int16_t  death_timer_4610;
     int16_t  fall_death_timer_4612;
     int16_t  oob_timer_4614;
@@ -239,6 +253,7 @@ int32_t ow_body_approach_i32(int32_t cur, int32_t target, int32_t rate, int32_t 
 int32_t ow_body_angle_approach_i16(int32_t cur, int32_t tgt, int32_t rate, int32_t scale);
 int16_t ow_body_angle_wrap_16(int32_t a);
 void    ow_body_angles_wrap_i16(int16_t a[3]);
+/* 0 to 4095, not yet within half a turn */
 int16_t ow_body_mis_deg_to_ow(int32_t deg);
 
 /* Frame clock (0x4CC53C/44/5C, ow_frame_clock_update) */
@@ -255,20 +270,47 @@ int     ow_body_toggle_glider(ow_body_state *b, int key_down, int has_wings);
 
 /* 0x5277D0, shared by player and marine motion slots. */
 int32_t ow_body_motion_delay(int clip);
+/* Whether it begins again when it is over (+0x17C of its record). */
+int     ow_body_motion_loops(int clip);
 
 /* Exact player_body_control_tick (0x428980) + angles/pos integrate + 0x42F8E0 collide.
  * actions uses OW_SIM_ACT_* bitmask; mouse_dx/dy are standalone float pixel deltas.
  * rng_fn (optional) returns a 15-bit rand() value matching 0x4C65D9 (0..32767). */
 typedef int32_t (*ow_body_rand15_fn)(void *user);
 
-/* The full game resolves fall damage before posture and water effects.
- * A body-only caller may omit the handler and read the event as usual. */
+/* What hurts him in his own update (0x471C5C from 0x42B564, 0x42FAB3, 0x42FD7F,
+ * 0x42FF27 and 0x4314BE), at the very place where it does. */
+typedef enum ow_body_hurt {
+    OW_BODY_HURT_OTHER,  /* the lava, a deadly place */
+    OW_BODY_HURT_ACID,
+    OW_BODY_HURT_CRASH,  /* he has hit something with his wings out */
+    OW_BODY_HURT_FALL    /* 100: it makes no spark */
+} ow_body_hurt;
+
+/* What the place does in which he stands, or what he walks into, besides what
+ * it does to his body (0x42F984 to 0x4301B9, 0x4303E7, 0x430465). */
+typedef enum ow_body_place {
+    OW_BODY_PLACE_SPLASH, /* he comes into the water or out of it */
+    OW_BODY_PLACE_AREA,   /* 0x164E or 0x164F, which the script wants to know: which */
+    OW_BODY_PLACE_DOOR,   /* 0x1B63: the number of a door */
+    OW_BODY_PLACE_LOCK,   /* 0x1B69: the same, of one that wants the key */
+    OW_BODY_PLACE_SHUT,   /* 0x1B6B */
+    OW_BODY_PLACE_LIFT,   /* 0x1B68 */
+    OW_BODY_PLACE_KEY,    /* 0x1B65: he has touched it */
+    OW_BODY_PLACE_ITEM,   /* 2500 to 2999, the same: which */
+    OW_BODY_PLACE_TELLS   /* a zone with a command for another node: its offset */
+} ow_body_place;
+
+/* A body-only caller may omit the handlers and read the events as usual. */
 typedef struct ow_body_control_context {
-    void (*apply)(void *user, int slot, int raw, int minimum);
+    void (*hurt)(void *user, int slot, int source, int raw, int minimum);
+    void (*place)(void *user, int slot, int what, int32_t number);
     void *user;
     int slot;
     int scripted;
     const ow_col_crowd *crowd; /* who can be in the way, or NULL */
+    int32_t left;              /* what is in the place of the front probe's normal, z, when it has met
+                                  nothing: what the last shot has left (ow_col_left), or 0 */
 } ow_body_control_context;
 
 void    ow_body_control_tick(ow_body_state *b,
@@ -296,12 +338,21 @@ uint32_t ow_body_world_bounds_check(ow_body_state *b,
                                     int32_t pos[3],
                                     const ow_mis_bound bounds[6]);
 
-/* Exact death timers tick from player_local_actions_tick (0x46E974 #10, mission.c:26028-26180).
+/* What is heard of somebody who dies: a cry (a sound), or his last words (a
+ * voice, 0x487A10), 0 for none. */
+typedef struct ow_body_last_words {
+    int cry, voice;
+} ow_body_last_words;
+
+/* Exact death timers tick from player_local_actions_tick (0x46E974 #10, mission.c:26028-26185).
  * Returns >0 mission end result code to queue (1 = player dead, 5 = OOB fail) or 0 if none.
  * For MP, sets *out_trigger_mp_respawn = 1 instead of queuing mission end. */
 int32_t  ow_body_death_timers_tick(ow_body_state *b,
                                    int32_t dt_ticks,
                                    int is_mp,
+                                   ow_body_rand15_fn rng_fn,
+                                   void *rng_user,
+                                   ow_body_last_words *words,
                                    int *out_trigger_mp_respawn,
                                    int *out_oob_killed_mp);
 

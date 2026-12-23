@@ -162,12 +162,6 @@ int hyr_target_pos_of(const ow_hy_rule_ctx *c, int32_t kind, int32_t idx, int32_
         for (k = 0; k < 3; k++)
             out[k] = w->player_pos[k];
         return 1;
-    case 2:
-        if (!w->has_mate)
-            return 0;
-        for (k = 0; k < 3; k++)
-            out[k] = w->mate_pos[k];
-        return 1;
     case 3:
         return (w->actor_pos != NULL) ? w->actor_pos(w->actor_user, idx, out) : 0;
     case 5:
@@ -203,9 +197,6 @@ int hyr_target_ang(const ow_hy_rule_ctx *c, int16_t out[3])
     switch (kind) {
     case 1:
         ang = w->player_ang;
-        break;
-    case 2:
-        ang = w->mate_ang;
         break;
     case 3:
         return w->actor_ang != NULL && w->actor_ang(w->actor_user, actor, out);
@@ -269,7 +260,9 @@ static int r_mate_first(ow_hy_rule_ctx *c, int64_t mate_mul, int64_t player_mul)
         return 0;
     if (w->mate_side == c->l->side)
         return 0;
-    c->l->target = 2;
+    /* +0x158 keeps pointing at him, also when he dies, until the next choice */
+    c->l->target = 3;
+    c->l->target_actor = w->mate_actor;
     if (w->target_kind != NULL)
         *w->target_kind = 1;
     return 1;
@@ -1034,6 +1027,10 @@ static void r_hunt_face(ow_hy_rule_ctx *c, const int32_t t[3], int flank)
     }
 }
 
+/* The original looks at whom the squad is after at that moment, not at whom
+ * the assassin holds: when the squad has turned to a marine meanwhile, it
+ * takes the grip from actor +0x214, which only that kind of grab sets, and the
+ * player stays held for the rest of the mission. Here he is let go. */
 void ow_hy_assassin_release(ow_hy_laborer *l, ow_hy_captive *p)
 {
     if (l == NULL || !l->holding)
@@ -1739,7 +1736,7 @@ static void r_look(ow_hy_rule_ctx *c, ow_hy_world *w)
     ow_hy_actor *a = c->a;
     int32_t t[3], to[3], d[3], dist, diff;
     int16_t ang[3];
-    int id, k;
+    int id = 0, k;
 
     if ((w->frame_count + (uint32_t)l->phase) % 5u != 0u)
         return;
@@ -1753,8 +1750,7 @@ static void r_look(ow_hy_rule_ctx *c, ow_hy_world *w)
     to[0] = t[0];
     to[1] = t[1];
     to[2] = hyr_wadd(t[2], 0xA0);
-    id = w->ray_hit != NULL ? w->ray_hit(w->ray_user, a->pos, to) : 0;
-    if (id != 0) {
+    if (w->ray_hit != NULL && w->ray_hit(w->ray_user, a->pos, to, &id) != 0) {
         if (l->threatened == 1)
             l->threat_frames++;
         l->sees_target = 0;
@@ -2086,6 +2082,7 @@ int hyr_floor_death(ow_hy_rule_ctx *c)
     const ow_mis_bound *bottom = c->w->bottom;
     ow_hy_actor *a = c->a;
     int32_t floor_z;
+    if (a->has_model && c->w->stands != NULL) c->w->stands(c->w->ray_user, a->model.pos);
     if (!bottom || !a->has_model) return 0;
     floor_z = hyr_wmul(bottom->value, 32);
     if (a->pos[2] >= floor_z) return 0;
@@ -2102,6 +2099,13 @@ int hyr_floor_death(ow_hy_rule_ctx *c)
     if (!ow_hy_queen_type(c->l->type)) /* what is left of her stays to be seen (0x476985) */
         a->model.dirty = 0;
     return c->l->hp < 1; /* 0x453D05 */
+}
+
+/* The end of the actor's own tick (0x453E16), before his class goes on */
+void hyr_burns(ow_hy_rule_ctx *c)
+{
+    if (c->w->burns != NULL)
+        c->w->burnt += c->w->burns(c->w);
 }
 
 void ow_hy_laborer_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
@@ -2165,6 +2169,7 @@ void ow_hy_laborer_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
              * current facing. The strict range check is at 0x41A26C. */
             ow_hy_fire_tick(&c);
         }
+        hyr_burns(&c);
     }
 
     /* 0x4487CA tests for lost HP before drawing at 0x4487F9 */

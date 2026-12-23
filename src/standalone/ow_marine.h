@@ -46,7 +46,7 @@ typedef struct ow_marine_gun {
 
 typedef struct ow_marine {
     int32_t hp;           /* +0x20 */
-    int     fallen;       /* he died on his feet: his visual stays there, and stops shots */
+    int     fallen;       /* he died on his feet: his visual stays there to be seen */
     int     female;       /* +0x360: whose motions he uses */
     int32_t number;       /* +0x361: his place in the player's roster */
     /* his order */
@@ -140,7 +140,8 @@ typedef struct ow_marine_common {
     int32_t turn_ticks;   /* 0x52BBC8 */
     int32_t mates[5];     /* the roster's ids by number (0xA04650, 28 bytes apart) */
     int32_t left;         /* what the actor updated before has left on the stack, where a
-                             marine's jet finds it (0x4A1124); 0 when a frame begins */
+                             marine's jet finds it (0x4A1124); what the script has when a frame
+                             begins */
     ow_marine_voice voice;
     ow_actor_noise noise[OW_ACTOR_NOISES]; /* the latest, at their count modulo that */
     uint32_t noises;      /* how many there have been */

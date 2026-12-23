@@ -1,0 +1,370 @@
+/* test_recordings.c - missions of the original, played again
+ *
+ * The files in traces/emulated/ come from the original's own program, which
+ * tools/emulate_game.py runs in an emulator. For each update they have the keys
+ * and the time, how many random numbers there were until the next, and 16 bits
+ * of a hash of what the recorder would have written down: the player, what the
+ * script did, every squad with its place, its hit points and its state, and the
+ * state of the random numbers. Here the engine plays the same missions, and
+ * each of its lines has to be the same.
+ *
+ * That needs the game's files (OW_TEST_GAME_DIR). Without them only the files
+ * themselves are looked at. OW_RECORDINGS=TEXT[,TEXT...] takes only those with
+ * one of the texts in their name. When one fails, make the whole recording
+ * again and let the tool say what is not the same:
+ *   python3 tools/emulate_game.py again GAME_DIR traces/emulated/FILE.txt --only NAME --out DIR
+ *   python3 tools/emulate_game.py compare GAME_DIR BUILD/openoutwars DIR/NAME.owtr */
+#include "standalone/ow_game.h"
+#include "standalone/ow_trace_replay.h"
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifndef OW_TEST_RECORDINGS_DIR
+#define OW_TEST_RECORDINGS_DIR "traces/emulated"
+#endif
+
+enum { MOST = 2000, CHANGE = 4096, LINE = 16384, STEPS = 26 };
+
+static const char *const FILES[] = {"arms", "fight", "special", "wild"};
+
+static int g_checks, g_bad;
+
+#define CHECK(cond, ...)                       \
+    do {                                       \
+        g_checks++;                            \
+        if (!(cond)) {                         \
+            g_bad++;                           \
+            fprintf(stderr, "FAIL ");          \
+            fprintf(stderr, __VA_ARGS__);      \
+            fputc('\n', stderr);               \
+        }                                      \
+    } while (0)
+
+/* ---- the files ------------------------------------------------------------ */
+
+typedef struct recording {
+    char     name[64], mission[64];
+    uint32_t count;                 /* updates */
+    int      driver;
+    uint32_t at_load, after_load, first;
+    char     change[CHANGE];        /* what is changed in the mission's file */
+    int32_t  keys[MOST][3];         /* with the mouse */
+    int32_t  steps[MOST][2];        /* the times there are: 70ths of a second, microseconds */
+    int32_t  clock[MOST][1];        /* what the mission's clock moved besides */
+    int32_t  draws[MOST][1];        /* random numbers until the next update */
+    uint16_t lines[MOST];
+    uint8_t  times[MOST];           /* which of the steps */
+    uint32_t keys_n, steps_n, times_n, clock_n, draws_n, lines_n;
+} recording;
+
+static char *read_file(const char *path, size_t *size)
+{
+    FILE *f = fopen(path, "rb");
+    char *data = NULL;
+    long n;
+    if (f == NULL) return NULL;
+    if (fseek(f, 0, SEEK_END) == 0 && (n = ftell(f)) >= 0 && fseek(f, 0, SEEK_SET) == 0 &&
+        (data = malloc((size_t)n + 1u)) != NULL) {
+        *size = fread(data, 1u, (size_t)n, f);
+        data[*size] = '\0';
+    }
+    fclose(f);
+    return data;
+}
+
+/* The values of one line: each is width numbers with commas between them, those
+ * at its end left out when they are 0, and *N when it comes N times. */
+static int take_values(const char *p, int width, int32_t *out, uint32_t *n)
+{
+    while (*p != '\0') {
+        int32_t v[3] = {0, 0, 0};
+        uint32_t times = 1u;
+        char *end;
+        int i;
+        for (i = 0; i < width; i++) {
+            v[i] = (int32_t)strtol(p, &end, 0);
+            if (end == p) return 0;
+            p = end;
+            if (*p != ',') break;
+            if (i + 1 < width) p++;
+        }
+        if (*p == '*') {
+            times = (uint32_t)strtoul(p + 1, &end, 10);
+            p = end;
+        }
+        if (times == 0u || times > MOST - *n) return 0;
+        while (times-- > 0u) memcpy(out + (size_t)width * (*n)++, v, (size_t)width * sizeof *v);
+        if (*p != ' ' && *p != '\0') return 0;
+        while (*p == ' ') p++;
+    }
+    return 1;
+}
+
+/* A letter for each update, and *N as above */
+static int take_times(const char *p, recording *r)
+{
+    while (*p != '\0') {
+        const int step = *p++ - 'a';
+        uint32_t times = 1u;
+        if (step < 0 || step >= STEPS || (uint32_t)step >= r->steps_n) return 0;
+        if (*p == '*') {
+            char *end;
+            times = (uint32_t)strtoul(p + 1, &end, 10);
+            p = end;
+        }
+        if (times == 0u || times > MOST - r->times_n) return 0;
+        while (times-- > 0u) r->times[r->times_n++] = (uint8_t)step;
+    }
+    return 1;
+}
+
+static int take_lines(const char *p, recording *r)
+{
+    for (; *p != '\0'; p += 4) {
+        char four[5] = {p[0], p[0] ? p[1] : '\0', p[0] && p[1] ? p[2] : '\0', '\0', '\0'};
+        char *end;
+        if (strlen(four) != 3u || p[3] == '\0' || r->lines_n >= MOST) return 0;
+        four[3] = p[3];
+        r->lines[r->lines_n++] = (uint16_t)strtoul(four, &end, 16);
+        if (*end != '\0') return 0;
+    }
+    return 1;
+}
+
+/* The next recording of a file that is all in memory. Returns NULL at its end;
+ * *good is 0 when it makes no sense. */
+static char *next_recording(char *text, recording *r, int *good)
+{
+    int got = 0;
+    memset(r, 0, sizeof *r);
+    while (*text != '\0') {
+        char *line = text, *end = strpbrk(line, "\r\n");
+        if (end != NULL) {
+            if (strncmp(line, "mission ", 8) == 0 && got) return text;
+            *end = '\0';
+            text = end + 1;
+        } else {
+            text = line + strlen(line);
+        }
+        if (line[0] == '\0' || line[0] == '#') continue;
+        if (strncmp(line, "mission ", 8) == 0) {
+            got = sscanf(line, "mission %63s %u driver %d at_load %x after_load %x first %x name %63s", r->mission,
+                         &r->count, &r->driver, &r->at_load, &r->after_load, &r->first, r->name) == 7;
+            *good = *good && got && r->count > 0u && r->count <= MOST;
+        } else if (strncmp(line, "change ", 7) == 0) {
+            const size_t had = strlen(r->change);
+            *good = *good && had + strlen(line + 7) + 2u < sizeof r->change;
+            if (*good) snprintf(r->change + had, sizeof r->change - had, "%s%s", had ? " " : "", line + 7);
+        } else if (strncmp(line, "keys ", 5) == 0) {
+            *good = *good && take_values(line + 5, 3, &r->keys[0][0], &r->keys_n);
+        } else if (strncmp(line, "times ", 6) == 0) {
+            *good = *good && take_times(line + 6, r);
+        } else if (strncmp(line, "steps ", 6) == 0) {
+            *good = *good && take_values(line + 6, 2, &r->steps[0][0], &r->steps_n);
+        } else if (strncmp(line, "clock ", 6) == 0) {
+            *good = *good && take_values(line + 6, 1, &r->clock[0][0], &r->clock_n);
+        } else if (strncmp(line, "draws ", 6) == 0) {
+            *good = *good && take_values(line + 6, 1, &r->draws[0][0], &r->draws_n);
+        } else if (strncmp(line, "lines ", 6) == 0) {
+            *good = *good && take_lines(line + 6, r);
+        } else {
+            *good = 0;
+        }
+        if (!*good) return text;
+    }
+    return got ? text : NULL;
+}
+
+/* ---- the engine ----------------------------------------------------------- */
+
+typedef struct watcher {
+    const recording *r;
+    uint32_t at, other, first;      /* updates so far, how many were not the same, and the first of them */
+    char     line[LINE], ours[LINE];
+} watcher;
+
+static void watch(void *user, const ow_trace_frame *fr)
+{
+    watcher *w = (watcher *)user;
+    ow_trace_frame own = *fr;
+    uint32_t h = 0x811C9DC5u;
+    size_t i, n;
+    own.has_rng = own.has_clock = own.has_rng_end = 0;
+    n = ow_trace_format_frame(w->line, sizeof w->line - 16u, &own);
+    if (n > 0u) n--;                /* the end of the line */
+    n += (size_t)snprintf(w->line + n, 16u, " e=0x%x", (unsigned)fr->rng_end);
+    for (i = 0u; i < n; i++) h = (h ^ (uint8_t)w->line[i]) * 0x01000193u;
+    if (w->at >= w->r->count || (uint16_t)(h ^ h >> 16) != w->r->lines[w->at]) {
+        if (w->other++ == 0u) {
+            w->first = w->at;
+            memcpy(w->ours, w->line, n + 1u);
+        }
+    }
+    w->at++;
+}
+
+/* The mission's file with the changes: where in the game's own, how many bytes
+ * go, and which come */
+static int write_changed(const char *game_dir, const recording *r, const char *path)
+{
+    static const char *const FORMS[] = {"%s/misn/%s.mis", "%s/misn/%s.MIS", "%s/MISN/%s.MIS"};
+    const char *p = r->change;
+    char *data = NULL;
+    size_t size = 0u, at = 0u, i;
+    FILE *f;
+    int good = 1;
+    for (i = 0u; data == NULL && i < sizeof FORMS / sizeof FORMS[0]; i++) {
+        char name[1024];
+        snprintf(name, sizeof name, FORMS[i], game_dir, r->mission);
+        data = read_file(name, &size);
+    }
+    f = data != NULL ? fopen(path, "wb") : NULL;
+    if (f == NULL) {
+        free(data);
+        return 0;
+    }
+    while (*p != '\0' && good) {
+        char *end;
+        const size_t where = strtoul(p, &end, 10);
+        size_t count;
+        if (*end != ':') break;
+        count = strtoul(end + 1, &end, 10);
+        good = *end == ':' && where >= at && where + count <= size;
+        if (!good) break;
+        good = fwrite(data + at, 1u, where - at, f) == where - at;
+        at = where + count;
+        for (p = end + 1; good && p[0] != ' ' && p[0] != '\0'; p += 2) {
+            const char two[3] = {p[0], p[1], '\0'};
+            good = p[1] != '\0' && fputc((int)strtoul(two, NULL, 16), f) != EOF;
+        }
+        while (*p == ' ') p++;
+    }
+    good = good && *p == '\0' && fwrite(data + at, 1u, size - at, f) == size - at;
+    free(data);
+    return fclose(f) == 0 && good;
+}
+
+static uint32_t draw(uint32_t state, int32_t count)
+{
+    while (count-- > 0) state = state * 0x41C64E6Du + 0x3039u;
+    return state;
+}
+
+static void play(const char *game_dir, const recording *r)
+{
+    static const char CHANGED[] = "test_recordings.mis";
+    static watcher w;
+    ow_game_config cfg;
+    ow_game *game = NULL;
+    ow_trace_file trace;
+    ow_trace_diff_opts opts;
+    ow_trace_diff_report rep;
+    uint32_t i, state = r->first;
+    int32_t clock = 0;
+
+    if (r->change[0] != '\0' && !write_changed(game_dir, r, CHANGED)) {
+        CHECK(0, "%s: the mission's file cannot be changed", r->name);
+        return;
+    }
+    memset(&trace, 0, sizeof trace);
+    snprintf(trace.mission, sizeof trace.mission, "%s", r->mission);
+    trace.schema_version = OW_TRACE_SCHEMA_V1;
+    trace.original_sim = 1;
+    trace.tick_rate = 60u;
+    trace.driver_id = r->driver;
+    trace.has_rng_at_load = trace.has_rng_after_load = 1;
+    trace.rng_at_load = r->at_load;
+    trace.rng_after_load = r->after_load;
+    trace.frame_count = r->count;
+    trace.frames = calloc(r->count, sizeof *trace.frames);
+    ow_game_config_defaults(&cfg);
+    cfg.game_dir      = game_dir;
+    cfg.headless      = 1;
+    cfg.offscreen     = 1;
+    cfg.enable_audio  = 0;
+    cfg.enable_input  = 0;
+    cfg.renderer_name = "none";
+    if (trace.frames == NULL || ow_game_create(&cfg, &game) != 0 ||
+        ow_game_load_mission(game, r->mission, r->change[0] != '\0' ? CHANGED : NULL, 1u) != 0) {
+        CHECK(0, "%s: the mission does not load", r->name);
+        free(trace.frames);
+        ow_game_destroy(game);
+        return;
+    }
+    for (i = 0u; i < r->count; i++) {
+        ow_trace_frame *fr = &trace.frames[i];
+        fr->tick = i;
+        fr->actions = (uint32_t)r->keys[i][0];
+        fr->mouse_dx = r->keys[i][1];
+        fr->mouse_dy = r->keys[i][2];
+        fr->dt_ticks = r->steps[r->times[i]][0];
+        fr->dt_us = (uint32_t)r->steps[r->times[i]][1];
+        clock += r->steps[r->times[i]][1] + r->clock[i][0];
+        fr->has_rng = fr->has_clock = 1;
+        fr->clock_us = clock;
+        fr->rng_state = state;
+        state = draw(state, r->draws[i][0]);
+    }
+    memset(&w, 0, sizeof w);
+    w.r = r;
+    ow_trace_diff_opts_defaults(&opts);
+    opts.frame = watch;
+    opts.frame_user = &w;
+    CHECK(ow_trace_replay_diff(ow_game_sim(game), &trace, &opts, &rep) == 0, "%s: no replay", r->name);
+    CHECK(rep.load_rng == 1, "%s: another number of random numbers as it loads", r->name);
+    CHECK(w.other == 0u, "%s: %u of %u updates are not the same, the first here is\n%s", r->name,
+          (unsigned)w.other, (unsigned)r->count, w.ours);
+    free(trace.frames);
+    ow_game_destroy(game);
+    if (r->change[0] != '\0') remove(CHANGED);
+}
+
+/* Whether one of the texts, with commas between them, is in the name */
+static int is_wanted(const char *name, const char *texts)
+{
+    while (texts != NULL && texts[0] != '\0') {
+        const size_t n = strcspn(texts, ",");
+        const char *p;
+        for (p = name; n > 0u && p[0] != '\0'; p++)
+            if (strncmp(p, texts, n) == 0) return 1;
+        texts += n + (texts[n] == ',');
+        if (texts[0] == '\0') return 0;
+    }
+    return 1;
+}
+
+int main(void)
+{
+    static recording r;
+    const char *game_dir = getenv("OW_TEST_GAME_DIR"), *only = getenv("OW_RECORDINGS");
+    unsigned played = 0u, updates = 0u;
+    size_t f;
+    if (game_dir != NULL && game_dir[0] == '\0') game_dir = NULL;
+    for (f = 0u; f < sizeof FILES / sizeof FILES[0]; f++) {
+        char path[1024];
+        char *text, *p;
+        size_t size = 0u;
+        int good = 1;
+        snprintf(path, sizeof path, "%s/%s.txt", OW_TEST_RECORDINGS_DIR, FILES[f]);
+        text = read_file(path, &size);
+        CHECK(text != NULL, "%s is not there", path);
+        if (text == NULL) continue;
+        for (p = text; (p = next_recording(p, &r, &good)) != NULL;) {
+            good = good && r.keys_n == r.count && r.times_n == r.count && r.clock_n == r.count &&
+                   r.draws_n == r.count && r.lines_n == r.count;
+            CHECK(good, "%s: %s makes no sense", path, r.name);
+            if (!good) break;
+            if (game_dir == NULL || !is_wanted(r.name, only)) continue;
+            play(game_dir, &r);
+            played++;
+            updates += r.count;
+        }
+        free(text);
+    }
+    if (game_dir == NULL) printf("SKIP the missions themselves (OW_TEST_GAME_DIR unset)\n");
+    printf("recordings: %u missions, %u updates played, %d checks, %d failed\n", played, updates, g_checks, g_bad);
+    return g_bad != 0;
+}
