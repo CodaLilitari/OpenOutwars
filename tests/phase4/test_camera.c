@@ -122,6 +122,8 @@ static void walk(const char *what, int32_t pos[3], int32_t tilt, int32_t far_off
         b.angles[1] = (int16_t)span(700);
         b.angles[2] = (int16_t)((b.angles[2] + turn[1] + 2047 + 4095) % 4095 - 2047);
         pick_moment(&b, &clk, t >= end);
+        /* or somebody else has turned him, and he aims as before */
+        if (t == 0 || pick(5) != 0) memcpy(b.aim, b.angles, sizeof b.aim);
         clk.frame_count = (uint32_t)t;
         ow_body_camera_key(&cam, &b, OW_VIEW_KEY_NONE);
         ow_body_camera_step(&cam, pos, &b, level, &clk);

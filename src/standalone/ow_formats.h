@@ -556,12 +556,6 @@ void ow_dpc_set_switch_state(ow_dpc_scene *scene, uint32_t switch_idx, uint8_t s
 /* Write a switch node's state byte (+7) in the raw image, as the original
  * writes it (no range check), and mirror it into the tracked switch. */
 void ow_dpc_set_node_switch_state(ow_dpc_scene *scene, uint32_t node_off, uint8_t state);
-/* node_command (0x4DF204) for a switch: it shows its first picture (0), its
- * next one (1, after the last the first) or its last (2). A switch can pass a
- * command on when it comes to a picture of its own (+8, +9, +0xC). */
-void ow_dpc_node_command(ow_dpc_scene *scene, uint32_t node_off, uint32_t command);
-/* The command that a zone (kind 13) gives when somebody stands in it (+6, +8) */
-void ow_dpc_zone_command(ow_dpc_scene *scene, uint32_t zone_off);
 /* Put the raw image back as loaded (the original reloads the file for each
  * mission) and reset every tracked switch to its initial state. */
 void ow_dpc_restore_raw(ow_dpc_scene *scene);

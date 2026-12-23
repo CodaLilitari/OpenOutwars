@@ -190,7 +190,7 @@ static void test_parser_boundaries(void)
         "- | -1,0,0,0,0,0x0", "- | 0,2147483648,0,0,0,0x0",
         "- | 0,0,0,0,0,0x100000000", "- | - | r=12", "- | - | e=0x123456789",
         "- | - | c=0x10", "- | - | c=-2147483649", "- | - | c=1e=0x1",
-        "- | - | e=0x2 c=3"
+        "- | - | e=0x2 c=3", "- | - | p=0x2 e=0x3", "- | - | p=12"
     };
     static const char *const bad_headers[] = {
         "driver=2", "rng_at_load=12", "rng_at_load=0x0z", "rng_after_load=0x1 rng_at_load=0x2"
@@ -200,14 +200,15 @@ static void test_parser_boundaries(void)
     size_t k;
 
     snprintf(text, sizeof(text),
-             "%s rng_after_load=0x0\n%s | - | - | r=0x1 c=-2147483648 e=0xFEDCBA98\n%s\n# end\n",
+             "%s rng_after_load=0x0\n%s | - | - | r=0x1 c=-2147483648 e=0xFEDCBA98 p=0x7\n%s\n# end\n",
              header, tick, footer);
     CHECK(ow_trace_parse(text, &tf) == 0 && tf.frame_count == 1u &&
           tf.has_rng_after_load && !tf.has_rng_at_load && tf.seed == UINT32_MAX &&
           tf.frames[0].pos[0] == 10 && tf.frames[0].dt_us == UINT32_MAX &&
           tf.frames[0].actions == UINT32_MAX && tf.frames[0].clock_us == INT32_MIN &&
-          tf.frames[0].has_rng_end && tf.frames[0].rng_end == 0xFEDCBA98u,
-          "parse decimal and hex boundaries, dump end state and optional load keys");
+          tf.frames[0].has_rng_end && tf.frames[0].rng_end == 0xFEDCBA98u &&
+          tf.frames[0].has_rng_picture && tf.frames[0].rng_picture == 7u,
+          "parse decimal and hex boundaries, dump end states and optional load keys");
     ow_trace_file_free(&tf);
 
     for (k = 0; k < sizeof(bad_sections) / sizeof(bad_sections[0]); ++k) {
@@ -442,8 +443,15 @@ static void test_self_replay_and_injected_divergence(void)
             dumped.frames[0].rng_end ^= 1u;
             ow_sim_reset(&sim_rep, 77u);
             CHECK(ow_trace_replay_diff(&sim_rep, &dumped, &opts, &rep) == 0 &&
-                  rep.draws_first_div == 0 && rep.draws_alike + 1u == tf.frame_count,
+                  rep.draws_first_div == 0 && rep.draws_alike + 1u == tf.frame_count &&
+                  rep.picture_first_div == -1 && rep.pictures_alike == tf.frame_count,
                   "the explicit end state takes priority over the next start");
+            dumped.frames[3].rng_picture ^= 1u;
+            dumped.frames[5].has_rng_picture = 0;
+            ow_sim_reset(&sim_rep, 77u);
+            CHECK(ow_trace_replay_diff(&sim_rep, &dumped, &opts, &rep) == 0 && rep.draws_first_div == 0 &&
+                  rep.picture_first_div == 3 && rep.pictures_alike + 2u == tf.frame_count,
+                  "the state after a picture is compared where there is one");
         }
         ow_trace_file_free(&dumped);
         (void)remove(dump_path);
@@ -499,8 +507,9 @@ static void test_self_replay_and_injected_divergence(void)
         CHECK(ow_trace_replay_diff(&sim_rep, &tf, &opts, &rep) == 0 && rep.load_rng == 1,
               "the load ends on rng_after_load");
         CHECK(ow_trace_format_report_json(&tf, &rep, jbuf, sizeof(jbuf)) > 0 &&
-              strstr(jbuf, "\"load\":{\"draws\":1,\"rng\":\"match\"}") != NULL,
-              "JSON reports the load check");
+              strstr(jbuf, "\"load\":{\"draws\":1,\"rng\":\"match\"}") != NULL &&
+              strstr(jbuf, "\"pictures\":{\"first_div\":-2,\"alike\":0}") != NULL,
+              "JSON reports the load check, and that no picture was recorded");
         tf.rng_after_load = after + 1u;
         ow_sim_reset(&sim_rep, 77u);
         opts.dump_path = "test_trace_load_rng.owtr";

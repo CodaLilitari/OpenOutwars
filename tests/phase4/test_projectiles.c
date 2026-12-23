@@ -509,6 +509,7 @@ static void test_camera(void)
             b.angles[0] = (int16_t)(pitch > 1000 ? 1000 : pitch < -1000 ? -1000 : pitch);
             b.angles[1] = (int16_t)roll;
             b.angles[2] = (int16_t)((b.angles[2] + turn[1] + 2047 + 4095) % 4095 - 2047);
+            memcpy(b.aim, b.angles, sizeof b.aim);
             b.glider_active = pick(5) == 0;
             b.quickturn = pick(9) == 0;
             b.dead = t >= end;

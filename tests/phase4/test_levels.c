@@ -260,8 +260,8 @@ static void test_commands(void)
 {
     stage *s = stage_new();
     small_level *l = &s->level;
+    ow_picture *seen = &s->sim->picture;
     uint32_t none[3], one, two;
-    ow_dpc_scene *d;
     int i;
     for (i = 0; i < 3; i++) none[i] = small_nothing(l);
     one = small_switch(l, 100u, 0u, 3u, none);
@@ -270,23 +270,483 @@ static void test_commands(void)
     small_hang(l, SMALL_THINGS, one);
     small_hang(l, SMALL_THINGS, two);
     stage_open(s, 0, 0, 100);
-    d = &s->sim->dpc;
-    OW_ASSERT_EQ_INT(d->zones_tell, 0);
-    ow_dpc_node_command(d, one, 2u);
+    stage_step(s, 0u);
+    OW_ASSERT_EQ_INT(s->sim->dpc.zones_tell, 0);
+    ow_anim_command(&seen->level, one, 2u, &seen->clock);
     OW_ASSERT_EQ_INT(picture(s, one), 2);
     OW_ASSERT_EQ_INT(picture(s, two), 0); /* it did not come past the second */
-    ow_dpc_node_command(d, one, 1u);
+    ow_anim_command(&seen->level, one, 1u, &seen->clock);
     OW_ASSERT_EQ_INT(picture(s, one), 0); /* after the last comes the first */
-    ow_dpc_node_command(d, one, 3u);
+    ow_anim_command(&seen->level, one, 3u, &seen->clock);
     OW_ASSERT_EQ_INT(picture(s, one), 0); /* nothing */
-    ow_dpc_node_command(d, one, 1u);
+    ow_anim_command(&seen->level, one, 1u, &seen->clock);
     OW_ASSERT_EQ_INT(picture(s, one), 1);
     OW_ASSERT_EQ_INT(picture(s, two), 2);
-    ow_dpc_node_command(d, two, 0u);
+    /* and that is what is drawn as well */
+    for (i = 0; (uint32_t)i < s->sim->dpc.switch_count; i++)
+        OW_ASSERT_EQ_INT(s->sim->dpc.switches[i].state, picture(s, s->sim->dpc.switches[i].node_offset));
+    OW_ASSERT(s->sim->dpc.switch_count >= 2u);
+    ow_anim_command(&seen->level, two, 0u, &seen->clock);
     OW_ASSERT_EQ_INT(picture(s, two), 0);
-    ow_dpc_node_command(d, one, 0u);
+    ow_anim_command(&seen->level, one, 0u, &seen->clock);
     OW_ASSERT_EQ_INT(picture(s, one), 0);
     stage_free(s);
+}
+
+/* ---- what moves by itself ------------------------------------------------- */
+
+/* A door that opens as soon as somebody looks at it, as in Anub01: it has four
+ * pictures, and on the last a command for the switch that it hangs from, which
+ * then shows nothing any more. Behind it is a wall with an open doorway. */
+static uint32_t put_show(small_level *l)
+{
+    const small_box shut = {-300, 300, 1000, 1100, 0, 500};
+    const small_box left = {-4000, -300, 1000, 1100, 0, 500}, right = {300, 4000, 1000, 1100, 0, 500};
+    uint32_t moves[4], pictures[2], door;
+    int i;
+    small_hang(l, SMALL_THINGS, small_solid(l, 0u, left));
+    small_hang(l, SMALL_THINGS, small_solid(l, 0u, right));
+    for (i = 0; i < 4; i++) moves[i] = small_solid(l, 0u, shut);
+    pictures[0] = small_moving(l, 5u, 4u, moves);
+    pictures[1] = small_nothing(l);
+    door = small_switch(l, 4901u, 0u, 2u, pictures);
+    small_moving_tells(l, pictures[0], 3u, 2u, door);
+    small_hang(l, SMALL_THINGS, small_group(l, 0, 1050, 250, 600u, door));
+    return door;
+}
+
+static void test_a_door_to_look_at(void)
+{
+    stage *s = stage_new();
+    const uint32_t door = put_show(&s->level);
+    int32_t waits;
+    int i;
+
+    /* He stands before it, and it goes through its four pictures. */
+    stage_open(s, 0, 0, 100);
+    for (i = 0; i < 3; i++) {
+        for (waits = 0; waits <= 5; waits += s->sim->clock.dt_ticks) {
+            OW_ASSERT_EQ_INT(picture(s, door), 0);
+            stage_step(s, 0u);
+        }
+    }
+    OW_ASSERT_EQ_INT(picture(s, door), 1);
+    for (i = 0; i < 400 && s->sim->player.pos[1] < 1300; i++) stage_step(s, OW_SIM_ACT_FORWARD);
+    OW_ASSERT(s->sim->player.pos[1] >= 1300);
+
+    /* When the mission begins again it is shut again. */
+    ow_sim_reset(s->sim, 5u);
+    OW_ASSERT_EQ_INT(picture(s, door), 0);
+    stage_step(s, 0u);
+    OW_ASSERT_EQ_INT(picture(s, door), 0);
+    stage_free(s);
+
+    /* With his back to it, it stays shut until he turns round. */
+    s = stage_new();
+    (void)put_show(&s->level);
+    stage_open(s, 0, 2500, 100);
+    stage_run(s, 100, 0u);
+    OW_ASSERT_EQ_INT(picture(s, door), 0);
+    for (i = 0; i < 200 && picture(s, door) == 0; i++) stage_step(s, OW_SIM_ACT_TURN_LEFT);
+    OW_ASSERT_EQ_INT(picture(s, door), 1);
+    stage_free(s);
+}
+
+/* Something breaks into eight pieces: twelve random numbers, and those of what
+ * moves in it, which goes on once if the last picture did not show it. There
+ * are places for the pieces of four. */
+static void test_pieces(void)
+{
+    stage *s = stage_new();
+    small_level *l = &s->level;
+    const int32_t at[3] = {0, 3000, 100};
+    uint32_t none[3], moving, seed;
+    int i, k;
+    for (i = 0; i < 3; i++) none[i] = small_nothing(l);
+    moving = small_moving(l, 0u, 3u, none);
+    l->raw[moving + 0x0Au] = 2u; /* any but the last */
+    small_hang(l, SMALL_THINGS, small_group(l, 0, -3000, 0, 100u, moving)); /* behind him */
+    stage_open(s, 0, 0, 100);
+    stage_run(s, 3, 0u);
+    for (i = 0; i < 5; i++) {
+        const int draws = i == 0 ? 13 : i < 4 ? 12 : 0;
+        seed = s->sim->rng_state;
+        for (k = 0; k < draws; k++) seed = seed * 0x41C64E6Du + 0x3039u;
+        ow_ai_break(s->sim, moving, at, 12, 40);
+        OW_ASSERT_EQ_U32(s->sim->rng_state, seed);
+    }
+    stage_free(s);
+}
+
+/* A mission that begins again finds everything as it was, in the level and in
+ * the suits, and goes the same way. */
+static void test_once_more(void)
+{
+    stage *s = stage_new();
+    small_level *l = &s->level;
+    const uint32_t nothing = small_nothing(l), shapes[5] = {nothing, nothing, nothing, nothing, nothing};
+    const uint32_t moves = small_moving(l, 0u, 5u, shapes);
+    uint8_t seen[2][30];
+    int again, i;
+    l->raw[moves + 0x0Au] = 2u; /* any but the last */
+    small_hang(l, SMALL_THINGS, small_group(l, 0, 3000, 100, 100u, moves));
+    stage_open(s, 0, 0, 100);
+    for (again = 0; again < 2; again++) {
+        ow_sim_reset(s->sim, 5u);
+        OW_ASSERT_EQ_INT(s->sim->dpc.raw_data[moves + 0x0Cu], 0);
+        OW_ASSERT(s->sim->picture.open == 0 && s->sim->picture.model_count == 0u && s->sim->picture.clock.frames == 0u);
+        for (i = 0; i < 30; i++) {
+            stage_step(s, 0u);
+            seen[again][i] = s->sim->dpc.raw_data[moves + 0x0Cu];
+        }
+        OW_ASSERT_EQ_INT((int)s->sim->picture.clock.frames, 30);
+    }
+    OW_ASSERT(memcmp(seen[0], seen[1], sizeof seen[0]) == 0);
+    for (i = 1; i < 30 && seen[0][i] == seen[0][0]; i++) {}
+    OW_ASSERT(i < 30);
+    stage_free(s);
+}
+
+/* A suit for a player: the wings, the jets' flame, the flash of his gun, how far
+ * the wings are open and the torso, with ids that go by its own, and something that moves on
+ * in every picture in which it is drawn, wherever that is */
+enum { SUIT = 200, STEPS = 120 };
+
+typedef struct small_suit {
+    small_level  file;
+    ow_dpc_scene scene;
+    uint32_t     flame, goes_on, wings, jets, flash, unfolds, torso;
+} small_suit;
+
+static small_suit *suit_new(int always)
+{
+    small_suit *u = (small_suit *)calloc(1u, sizeof *u);
+    small_level *l = &u->file;
+    uint32_t none[STEPS], two[2], i;
+    if (u == NULL) abort();
+    small_begin(l);
+    for (i = 0u; i < STEPS; i++) none[i] = i == 0u ? small_nothing(l) : none[0];
+    u->flame = small_moving(l, 0u, 8u, none);
+    l->raw[u->flame + 0x0Au] = 2u; /* any but the last */
+    u->goes_on = small_moving(l, 0u, STEPS, none);
+    l->raw[u->goes_on + 0x12u] = (uint8_t)always;
+    two[0] = none[0];
+    two[1] = u->flame;
+    u->wings = small_switch(l, SUIT + OW_SUIT_GLIDER, 0u, 2u, none);
+    u->jets = small_switch(l, SUIT + OW_SUIT_JETS, 0u, 2u, two);
+    u->flash = small_switch(l, SUIT + OW_SUIT_FLASH, 0u, 2u, none);
+    u->unfolds = small_switch(l, SUIT + OW_SUIT_WINGS, 0u, 9u, none);
+    u->torso = small_switch(l, SUIT + OW_SUIT_HURT, 0u, 2u, none);
+    small_hang(l, SMALL_THINGS, u->wings);
+    small_hang(l, SMALL_THINGS, u->jets);
+    small_hang(l, SMALL_THINGS, u->flash);
+    small_hang(l, SMALL_THINGS, u->unfolds);
+    small_hang(l, SMALL_THINGS, u->torso);
+    small_hang(l, SMALL_THINGS, u->goes_on);
+    wr_le16(l->raw + SMALL_THINGS + 2u, SUIT);
+    l->raw[SMALL_THINGS + 0x15u] = 4u; /* no look whether it is in view */
+    small_load(l, &u->scene);
+    u->scene.root_offset = SMALL_THINGS;
+    return u;
+}
+
+static void suit_free(small_suit *u)
+{
+    ow_dpc_free(&u->scene);
+    free(u);
+}
+
+/* The next picture: how many numbers it draws */
+static int next_picture(ow_sim *sim)
+{
+    uint32_t seed = sim->rng_state;
+    int n = 0;
+    ow_picture_step(sim);
+    for (; seed != sim->rng_state && n < 99; n++) seed = seed * 0x41C64E6Du + 0x3039u;
+    return n;
+}
+
+static void test_his_own_figure(void)
+{
+    stage *s = stage_new();
+    small_suit *suit = suit_new(0), *other = suit_new(1);
+    ow_sim *sim = s->sim;
+    ow_body_state *b = &sim->player.combat.body;
+    const ow_anim_model *seen;
+    int i, now = 0;
+    stage_open(s, 0, 0, 100);
+    sim->suit_model[sim->player.combat.gender != 0] = &suit->scene;
+    sim->suit_model[sim->player.combat.gender == 0] = &other->scene;
+    ow_picture_reset(sim);
+    sim->camera.view = OW_VIEW_NEAR;
+    b->jet_active = 0u;
+    for (i = 0; i < 3; i++) OW_ASSERT_EQ_INT(next_picture(sim), 0);
+    seen = ow_picture_model(sim, &suit->scene);
+    OW_ASSERT(seen != NULL && seen->raw != suit->scene.raw_data);
+    now = seen->raw[suit->goes_on + 0x0Cu];
+    OW_ASSERT(now >= 3); /* he and his shadow share it, and the first picture has only one mark */
+    OW_ASSERT_EQ_INT(ow_picture_model(sim, &other->scene)->raw[other->goes_on + 0x0Cu], 3); /* nobody wears that */
+
+    /* From his own eyes he is not to be seen, and one picture later neither is
+     * his shadow. (One picture more, and the mark of the last one that had him
+     * would still count for the next, here as in the original.) */
+    sim->camera.view = OW_VIEW_FIRST;
+    for (i = 0; i < 3; i++) (void)next_picture(sim);
+    OW_ASSERT_EQ_INT(seen->raw[suit->goes_on + 0x0Cu], now + 1);
+    sim->camera.view = OW_VIEW_FAR;
+    (void)next_picture(sim);
+    OW_ASSERT_EQ_INT(seen->raw[suit->goes_on + 0x0Cu], now + 2);
+    /* The dead are to be seen from everywhere, or if they are gone at least their shadows. */
+    sim->camera.view = OW_VIEW_FIRST;
+    b->dead = 1u;
+    for (i = 0; i < 4; i++) {
+        b->hidden = i >= 2;
+        (void)next_picture(sim);
+        OW_ASSERT_EQ_INT(seen->raw[suit->goes_on + 0x0Cu], now + 3 + i);
+    }
+    b->dead = b->hidden = 0u;
+    sim->camera.view = OW_VIEW_NEAR;
+
+    /* What he wears goes by what he does. */
+    for (i = 0; i < 8; i++) {
+        const int jets = i >> 2, open = i >> 1 & 1, hurt = i & 1;
+        b->jet_active = (uint8_t)jets;
+        b->glider_active = (uint8_t)open;
+        b->glider_anim_cnt = open ? 5 : 0;
+        sim->player.max_hp = 50;
+        sim->player.hp = hurt ? 24 : 25;
+        OW_ASSERT_EQ_INT(next_picture(sim), jets); /* the flame is any of its pictures */
+        OW_ASSERT_EQ_INT(seen->raw[suit->jets + 7u], jets);
+        OW_ASSERT_EQ_INT(seen->raw[suit->wings + 7u], open);
+        OW_ASSERT_EQ_INT(seen->raw[suit->unfolds + 7u], open ? 5 : 0);
+        OW_ASSERT_EQ_INT(seen->raw[suit->torso + 7u], hurt);
+    }
+    b->glider_active = 0u; /* they fold */
+    b->glider_anim_cnt = 2;
+    (void)next_picture(sim);
+    OW_ASSERT_EQ_INT(seen->raw[suit->wings + 7u], 1);
+    OW_ASSERT_EQ_INT(seen->raw[suit->unfolds + 7u], 2);
+    b->glider_active = 1u;
+    b->glider_anim_cnt = 0;
+    (void)next_picture(sim);
+    OW_ASSERT_EQ_INT(seen->raw[suit->wings + 7u], 1);
+    OW_ASSERT_EQ_INT(seen->raw[suit->unfolds + 7u], 0);
+
+    sim->suit_model[0] = sim->suit_model[1] = NULL; /* without the game's files there is nothing to see */
+    now = seen->raw[suit->goes_on + 0x0Cu];
+    (void)next_picture(sim);
+    OW_ASSERT_EQ_INT(seen->raw[suit->goes_on + 0x0Cu], now);
+    stage_free(s);
+    suit_free(suit);
+    suit_free(other);
+}
+
+/* An update. Returns how many shots of that unit it adds, from that weapon. */
+static int new_shots(stage *s, int32_t unit, int32_t weapon)
+{
+    int before[OW_SIM_MAX_PROJECTILES], i, n = 0;
+    for (i = 0; i < (int)OW_SIM_MAX_PROJECTILES; i++) before[i] = s->sim->projectiles[i].active;
+    stage_step(s, 0u);
+    for (i = 0; i < (int)OW_SIM_MAX_PROJECTILES; i++) {
+        const ow_sim_projectile *p = &s->sim->projectiles[i];
+        n += p->active && !before[i] && p->owner_unit == unit && p->weapon_id == weapon;
+    }
+    return n;
+}
+
+/* A squadmate's suit shows how he is, and what he does. */
+static void test_a_mates_figure(void)
+{
+    int glider, i, flashes = 0;
+    for (glider = 0; glider < 2; glider++) {
+        stage *s = stage_new();
+        small_suit *suit = suit_new(0);
+        const ow_anim_model *seen;
+        ow_ai_member_view v;
+        ow_ai_hit hit;
+        small_mission(s->mis, 0, glider ? -3000 : 0, glider ? 3000 : 100);
+        s->mis->squadmates[0] = 1;
+        s->mis->mission_start = glider ? 2 : 0;
+        (void)add_unit(s->mis, "Laborer", 1020, 1, 1u, 0u, 300, 1500, 100);
+        small_load(&s->level, &s->scene);
+        ow_sim_init(s->sim);
+        OW_ASSERT_EQ_INT(ow_sim_load(s->sim, "stage", s->mis, &s->scene, NULL, 5u), 0);
+        s->sim->suit_model[0] = s->sim->suit_model[1] = &suit->scene;
+        ow_picture_reset(s->sim);
+        memset(&hit, 0, sizeof hit);
+        hit.damage = hit.least = 1;
+        hit.side = 1;
+        for (i = 0; i < 60; i++) {
+            int fires;
+            s->sim->player.hp = s->sim->players[0].hp = 50;
+            s->sim->camera.view = OW_VIEW_FIRST; /* the player wears the same, but is not to be seen */
+            if (i > 20) ow_ai_hurt(s->sim, 0u, 0, &hit);
+            fires = new_shots(s, 0, 0); /* his first weapon, which alone has a flash */
+            seen = ow_picture_model(s->sim, &suit->scene);
+            OW_ASSERT_EQ_INT(ow_ai_member_get(s->sim, 0u, 0, &v), 1);
+            OW_ASSERT(seen != NULL && v.marine && v.shown);
+            OW_ASSERT_EQ_INT(v.gliding, glider);
+            OW_ASSERT_EQ_INT(seen->raw[suit->torso + 7u], v.hp < 25);
+            OW_ASSERT_EQ_INT(seen->raw[suit->jets + 7u], v.thrust != 0);
+            OW_ASSERT_EQ_INT(seen->raw[suit->wings + 7u], glider);
+            OW_ASSERT_EQ_INT(seen->raw[suit->unfolds + 7u], glider ? 8 : 7);
+            OW_ASSERT_EQ_INT(seen->raw[suit->flash + 7u], fires);
+            flashes += seen->raw[suit->flash + 7u];
+        }
+        OW_ASSERT(v.hp < 25);
+        stage_free(s);
+        suit_free(suit);
+    }
+    OW_ASSERT(flashes > 1);
+}
+
+/* A Hydran's model shows a motion and a frame of it, a queen's what is left of
+ * her, and twice how far she is open. */
+static void test_a_hydrans_figure(void)
+{
+    static const struct { uint16_t type; int motion, frame, again; } who[] = {{1020, 1, 2, 0}, {1170, 2, 4, 5}};
+    size_t w;
+    for (w = 0u; w < sizeof who / sizeof who[0]; w++) {
+        stage *s = stage_new();
+        small_suit *body = (small_suit *)calloc(1u, sizeof *body);
+        small_level *l;
+        const ow_anim_model *seen;
+        ow_ai_member_view v;
+        ow_ai_hit hit;
+        uint32_t none[32], part[OW_ANIM_PARTS], ui;
+        int i, k, motions = 0, frames = 0, last = -1;
+        OW_ASSERT(body != NULL);
+        l = &body->file;
+        small_begin(l);
+        for (i = 0; i < 32; i++) none[i] = i == 0 ? small_nothing(l) : none[0];
+        for (i = 1; i < OW_ANIM_PARTS; i++) {
+            part[i] = small_switch(l, (uint16_t)(who[w].type + i), 0u, 32u, none);
+            small_hang(l, SMALL_THINGS, part[i]);
+        }
+        small_hang(l, SMALL_THINGS, small_moving(l, 0u, 2u, none));
+        wr_le16(l->raw + SMALL_THINGS + 2u, who[w].type);
+        small_load(l, &body->scene);
+        body->scene.root_offset = SMALL_THINGS;
+
+        small_mission(s->mis, 0, 0, 100);
+        ui = add_unit(s->mis, "Hydran", (int16_t)who[w].type, 1, 1u, 0u, 300, 1500, 100);
+        small_load(&s->level, &s->scene);
+        ow_sim_init(s->sim);
+        OW_ASSERT_EQ_INT(ow_sim_load(s->sim, "stage", s->mis, &s->scene, NULL, 5u), 0);
+        s->sim->actor_model[ui] = &body->scene;
+        ow_picture_reset(s->sim);
+        memset(&hit, 0, sizeof hit);
+        hit.damage = hit.least = 30;
+        for (i = 0; i < 200; i++) {
+            s->sim->player.hp = s->sim->players[0].hp = 50;
+            if (i == 100) ow_ai_hurt(s->sim, ui, 0, &hit);
+            stage_step(s, 0u);
+            OW_ASSERT_EQ_INT(ow_ai_member_get(s->sim, ui, 0, &v), 1);
+            seen = ow_picture_model(s->sim, &body->scene);
+            OW_ASSERT(seen != NULL);
+            if (!v.shown) break;
+            k = who[w].again != 0 ? who[w].frame : who[w].frame + v.motion;
+            OW_ASSERT_EQ_INT(seen->raw[part[who[w].motion] + 7u], v.motion);
+            if (k < OW_ANIM_PARTS) OW_ASSERT_EQ_INT(seen->raw[part[k] + 7u], v.frame);
+            if (who[w].again != 0) OW_ASSERT_EQ_INT(seen->raw[part[who[w].again] + 7u], v.frame);
+            motions |= 1 << v.motion;
+            frames += v.frame != last;
+            last = v.frame;
+        }
+        OW_ASSERT(i >= 100 && frames > 5 && (motions != 1 || who[w].again != 0));
+        stage_free(s);
+        ow_dpc_free(&body->scene);
+        free(body);
+    }
+}
+
+/* His shadow is on the ground below him, and his figure where he is: here one
+ * of them only is in view. */
+static void test_his_shadow(void)
+{
+    int up;
+    for (up = 0; up < 2; up++) {
+        stage *s = stage_new();
+        small_suit *suit = suit_new(0);
+        ow_sim *sim = s->sim;
+        ow_body_state *b = &sim->player.combat.body;
+        const ow_anim_model *seen;
+        int32_t i, was;
+        stage_open(s, 0, 0, 100);
+        sim->suit_model[0] = sim->suit_model[1] = &suit->scene;
+        ow_picture_reset(sim);
+        suit->scene.raw_data[SMALL_THINGS + 0x15u] = 0u; /* now it has to be in view, */
+        wr_le32(suit->scene.raw_data + SMALL_THINGS + 0x10u, 60u); /* and is small */
+        sim->camera.view = OW_VIEW_DROP;
+        sim->camera.pos[0] = 0;
+        sim->camera.pos[1] = -2000;
+        sim->camera.pos[2] = 100;
+        b->view[0] = b->view[1] = b->view[2] = 0;
+        b->figure[0] = b->figure[1] = 0;
+        b->figure[2] = up ? 5000 : 100;
+        b->ground_z = up ? 100 : -5000;
+        for (i = was = 0; i < 6; i++) {
+            (void)next_picture(sim);
+            seen = ow_picture_model(sim, &suit->scene);
+            if (i == 1) was = seen->raw[suit->goes_on + 0x0Cu];
+        }
+        OW_ASSERT_EQ_INT(seen->raw[suit->goes_on + 0x0Cu], was + 4);
+        b->figure[2] = 5000;
+        b->ground_z = -5000; /* neither */
+        for (i = 0; i < 3; i++) (void)next_picture(sim);
+        OW_ASSERT_EQ_INT(seen->raw[suit->goes_on + 0x0Cu], was + 4);
+        stage_free(s);
+        suit_free(suit);
+    }
+}
+
+/* One sees as far as the mission says, and in ANUB05 the level only as far as
+ * the camera reaches (ow_body_camera). */
+static void test_how_far_one_sees(void)
+{
+    static const struct { uint32_t clip; int32_t reach, y; int level, figure; } cases[] = {
+        {1000u, 0, 3000, 1, 1}, {60u, 0, 3000, 0, 0}, {1000u, 60, 3000, 0, 1}, {60u, 1000, 3000, 1, 0}, {1000u, 0, -9000, 0, 0},
+    };
+    size_t c;
+    for (c = 0u; c < sizeof cases / sizeof cases[0]; c++) {
+        stage *s = stage_new();
+        small_level *l = &s->level;
+        small_suit *suit = suit_new(0);
+        ow_sim *sim = s->sim;
+        uint32_t none[STEPS], part, i;
+        int32_t was[2] = {0, 0};
+        const uint8_t *his;
+        for (i = 0u; i < STEPS; i++) none[i] = i == 0u ? small_nothing(l) : none[0];
+        part = small_moving(l, 0u, STEPS, none);
+        small_hang(l, SMALL_THINGS, small_group(l, 0, cases[c].y, 100, 100u, part));
+        stage_open(s, 0, 0, 100);
+        sim->suit_model[0] = sim->suit_model[1] = &suit->scene;
+        ow_picture_reset(sim);
+        suit->scene.raw_data[SMALL_THINGS + 0x15u] = 0u;
+        wr_le32(suit->scene.raw_data + SMALL_THINGS + 0x10u, 100u);
+        sim->mission.atmo_raw.clip_range = cases[c].clip;
+        sim->camera.reach = cases[c].reach;
+        sim->camera.view = OW_VIEW_DROP;
+        sim->camera.pos[0] = sim->camera.pos[1] = 0;
+        sim->camera.pos[2] = 100;
+        memset(sim->player.combat.body.view, 0, sizeof sim->player.combat.body.view);
+        sim->player.combat.body.figure[0] = 0;
+        sim->player.combat.body.figure[1] = cases[c].y;
+        sim->player.combat.body.figure[2] = 100;
+        sim->player.combat.body.ground_z = 100;
+        for (i = 0u; i < 5u; i++) {
+            (void)next_picture(sim);
+            his = ow_picture_model(sim, &suit->scene)->raw + suit->goes_on;
+            if (i == 1u) {
+                was[0] = sim->dpc.raw_data[part + 0x0Cu];
+                was[1] = his[0x0C];
+            }
+        }
+        OW_ASSERT_EQ_INT(sim->dpc.raw_data[part + 0x0Cu] - was[0], cases[c].level ? 3 : 0);
+        OW_ASSERT_EQ_INT(his[0x0C] - was[1], cases[c].figure ? 3 : 0);
+        stage_free(s);
+        suit_free(suit);
+    }
 }
 
 /* Everybody's figure gives them, not only the player (0x453C6A). */
@@ -728,6 +1188,7 @@ static void test_somebody_carries_him(void)
     ow_body_state *b;
     ow_body_camera cam;
     int32_t was[3], near_body[3], near_figure[3];
+    int16_t view[3], turned;
     stage_open(s, 0, 0, 100);
     stage_run(s, 30, 0u);
     b = &s->sim->player.combat.body;
@@ -744,6 +1205,26 @@ static void test_somebody_carries_him(void)
     ow_body_camera_step(&cam, was, b, NULL, &s->sim->clock);
     memcpy(near_body, cam.pos, sizeof near_body);
     OW_ASSERT(near_body[0] > near_figure[0] + 100);
+
+    /* When that turns him, the camera learns it with his own next update. */
+    turned = ow_body_angle_wrap_16(b->angles[2] + 1000);
+    for (cam.view = OW_VIEW_FIRST; cam.view <= OW_VIEW_HELICOPTER; cam.view++) {
+        ow_body_camera seen[2];
+        int i;
+        for (i = 0; i < 2; i++) {
+            seen[i] = cam;
+            b->carried_ang[2] = i == 0 ? b->angles[2] : turned;
+            memcpy(view, b->view, sizeof view);
+            ow_body_camera_step(&seen[i], was, b, NULL, &s->sim->clock);
+            OW_ASSERT(cam.view != OW_VIEW_FIRST || b->view[2] == b->angles[2]);
+            memcpy(b->view, view, sizeof view);
+        }
+        OW_ASSERT_EQ_INT(memcmp(seen[0].pos, seen[1].pos, sizeof seen[0].pos), 0);
+    }
+    OW_ASSERT(b->aim[2] != turned);
+    stage_step(s, 0u);
+    OW_ASSERT_EQ_INT(b->angles[2], turned);
+    OW_ASSERT_EQ_INT(b->aim[2], turned);
     stage_free(s);
 }
 
@@ -757,6 +1238,14 @@ int main(void)
     OW_RUN_TEST(test_the_lift_waits);
     OW_RUN_TEST(test_a_zone_shows_a_bridge);
     OW_RUN_TEST(test_commands);
+    OW_RUN_TEST(test_a_door_to_look_at);
+    OW_RUN_TEST(test_pieces);
+    OW_RUN_TEST(test_once_more);
+    OW_RUN_TEST(test_his_own_figure);
+    OW_RUN_TEST(test_a_mates_figure);
+    OW_RUN_TEST(test_a_hydrans_figure);
+    OW_RUN_TEST(test_his_shadow);
+    OW_RUN_TEST(test_how_far_one_sees);
     OW_RUN_TEST(test_a_squad_in_a_zone);
     OW_RUN_TEST(test_zones);
     OW_RUN_TEST(test_acid);

@@ -914,6 +914,7 @@ void ow_hy_ground_test(void *user, const int32_t pos[3], int32_t up_tiles,
 
     out->heightfield = ((ray.hit & 5) == 5) ? 1 : 0;
     out->rows = ray.rows;
+    out->row = ray.row;
     if (ray.hit != 0) {
         out->z = ray.hit_pos[2];
         for (i = 0; i < 3; i++)

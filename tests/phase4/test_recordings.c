@@ -2,11 +2,12 @@
  *
  * The files in traces/emulated/ come from the original's own program, which
  * tools/emulate_game.py runs in an emulator. For each update they have the keys
- * and the time, how many random numbers there were until the next, and 16 bits
- * of a hash of what the recorder would have written down: the player, what the
- * script did, every squad with its place, its hit points and its state, and the
- * state of the random numbers. Here the engine plays the same missions, and
- * each of its lines has to be the same.
+ * and the time, how many random numbers there were until the next, how many of
+ * those the picture took for what moves by itself, and 16 bits of a hash of what
+ * the recorder would have written down: the player, what the script did, every
+ * squad with its place, its hit points and its state, and the state of the
+ * random numbers. Here the engine plays the same missions, and each of its lines
+ * has to be the same, and so has what its own picture draws.
  *
  * That needs the game's files (OW_TEST_GAME_DIR). Without them only the files
  * themselves are looked at. OW_RECORDINGS=TEXT[,TEXT...] takes only those with
@@ -21,6 +22,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32
+#include <process.h>
+#define own_number() ((long)_getpid())
+#else
+#include <unistd.h>
+#define own_number() ((long)getpid())
+#endif
 
 #ifndef OW_TEST_RECORDINGS_DIR
 #define OW_TEST_RECORDINGS_DIR "traces/emulated"
@@ -55,9 +64,10 @@ typedef struct recording {
     int32_t  steps[MOST][2];        /* the times there are: 70ths of a second, microseconds */
     int32_t  clock[MOST][1];        /* what the mission's clock moved besides */
     int32_t  draws[MOST][1];        /* random numbers until the next update */
+    int32_t  moves[MOST][1];        /* the first of them, for what moves in the picture. -1: there was none */
     uint16_t lines[MOST];
     uint8_t  times[MOST];           /* which of the steps */
-    uint32_t keys_n, steps_n, times_n, clock_n, draws_n, lines_n;
+    uint32_t keys_n, steps_n, times_n, clock_n, draws_n, moves_n, lines_n;
 } recording;
 
 static char *read_file(const char *path, size_t *size)
@@ -168,6 +178,8 @@ static char *next_recording(char *text, recording *r, int *good)
             *good = *good && take_values(line + 6, 1, &r->clock[0][0], &r->clock_n);
         } else if (strncmp(line, "draws ", 6) == 0) {
             *good = *good && take_values(line + 6, 1, &r->draws[0][0], &r->draws_n);
+        } else if (strncmp(line, "moves ", 6) == 0) {
+            *good = *good && take_values(line + 6, 1, &r->moves[0][0], &r->moves_n);
         } else if (strncmp(line, "lines ", 6) == 0) {
             *good = *good && take_lines(line + 6, r);
         } else {
@@ -183,8 +195,24 @@ static char *next_recording(char *text, recording *r, int *good)
 typedef struct watcher {
     const recording *r;
     uint32_t at, other, first;      /* updates so far, how many were not the same, and the first of them */
+    uint32_t pictures, picture;     /* the same for the pictures after them */
+    int32_t  moved;                 /* and what that one took */
     char     line[LINE], ours[LINE];
 } watcher;
+
+static uint32_t draw(uint32_t state, int32_t count)
+{
+    while (count-- > 0) state = state * 0x41C64E6Du + 0x3039u;
+    return state;
+}
+
+/* How many random numbers there are from one state to the other */
+static int32_t draws_between(uint32_t from, uint32_t to)
+{
+    int32_t n = 0;
+    for (; from != to && n < 10000; n++) from = draw(from, 1);
+    return n;
+}
 
 static void watch(void *user, const ow_trace_frame *fr)
 {
@@ -192,7 +220,7 @@ static void watch(void *user, const ow_trace_frame *fr)
     ow_trace_frame own = *fr;
     uint32_t h = 0x811C9DC5u;
     size_t i, n;
-    own.has_rng = own.has_clock = own.has_rng_end = 0;
+    own.has_rng = own.has_clock = own.has_rng_end = own.has_rng_picture = 0;
     n = ow_trace_format_frame(w->line, sizeof w->line - 16u, &own);
     if (n > 0u) n--;                /* the end of the line */
     n += (size_t)snprintf(w->line + n, 16u, " e=0x%x", (unsigned)fr->rng_end);
@@ -201,6 +229,13 @@ static void watch(void *user, const ow_trace_frame *fr)
         if (w->other++ == 0u) {
             w->first = w->at;
             memcpy(w->ours, w->line, n + 1u);
+        }
+    }
+    if (w->at < w->r->count && w->r->moves[w->at][0] >= 0) {
+        const int32_t moved = draws_between(fr->rng_end, fr->rng_picture);
+        if (moved != w->r->moves[w->at][0] && w->pictures++ == 0u) {
+            w->picture = w->at;
+            w->moved = moved;
         }
     }
     w->at++;
@@ -247,16 +282,10 @@ static int write_changed(const char *game_dir, const recording *r, const char *p
     return fclose(f) == 0 && good;
 }
 
-static uint32_t draw(uint32_t state, int32_t count)
-{
-    while (count-- > 0) state = state * 0x41C64E6Du + 0x3039u;
-    return state;
-}
-
 static void play(const char *game_dir, const recording *r)
 {
-    static const char CHANGED[] = "test_recordings.mis";
     static watcher w;
+    char changed[64]; /* of this run alone, for several may go on in the same folder */
     ow_game_config cfg;
     ow_game *game = NULL;
     ow_trace_file trace;
@@ -265,7 +294,8 @@ static void play(const char *game_dir, const recording *r)
     uint32_t i, state = r->first;
     int32_t clock = 0;
 
-    if (r->change[0] != '\0' && !write_changed(game_dir, r, CHANGED)) {
+    snprintf(changed, sizeof changed, "test_recordings_%ld.mis", own_number());
+    if (r->change[0] != '\0' && !write_changed(game_dir, r, changed)) {
         CHECK(0, "%s: the mission's file cannot be changed", r->name);
         return;
     }
@@ -288,7 +318,7 @@ static void play(const char *game_dir, const recording *r)
     cfg.enable_input  = 0;
     cfg.renderer_name = "none";
     if (trace.frames == NULL || ow_game_create(&cfg, &game) != 0 ||
-        ow_game_load_mission(game, r->mission, r->change[0] != '\0' ? CHANGED : NULL, 1u) != 0) {
+        ow_game_load_mission(game, r->mission, r->change[0] != '\0' ? changed : NULL, 1u) != 0) {
         CHECK(0, "%s: the mission does not load", r->name);
         free(trace.frames);
         ow_game_destroy(game);
@@ -317,9 +347,11 @@ static void play(const char *game_dir, const recording *r)
     CHECK(rep.load_rng == 1, "%s: another number of random numbers as it loads", r->name);
     CHECK(w.other == 0u, "%s: %u of %u updates are not the same, the first here is\n%s", r->name,
           (unsigned)w.other, (unsigned)r->count, w.ours);
+    CHECK(w.pictures == 0u, "%s: %u pictures take another number of random numbers, the first after update %u %d and not %d",
+          r->name, (unsigned)w.pictures, (unsigned)w.picture, (int)w.moved, (int)r->moves[w.picture][0]);
     free(trace.frames);
     ow_game_destroy(game);
-    if (r->change[0] != '\0') remove(CHANGED);
+    if (r->change[0] != '\0') remove(changed);
 }
 
 /* Whether one of the texts, with commas between them, is in the name */
@@ -354,7 +386,7 @@ int main(void)
         if (text == NULL) continue;
         for (p = text; (p = next_recording(p, &r, &good)) != NULL;) {
             good = good && r.keys_n == r.count && r.times_n == r.count && r.clock_n == r.count &&
-                   r.draws_n == r.count && r.lines_n == r.count;
+                   r.draws_n == r.count && r.moves_n == r.count && r.lines_n == r.count;
             CHECK(good, "%s: %s makes no sense", path, r.name);
             if (!good) break;
             if (game_dir == NULL || !is_wanted(r.name, only)) continue;

@@ -164,7 +164,7 @@ static void camera_follow(ow_body_camera *cam, const int32_t pos[3], ow_body_sta
     const int32_t scale = clk->scale;
     const int v = cam->view == OW_VIEW_CLOSE ? 2 : cam->view == OW_VIEW_FAR;
     const int looks_on = b->dead || b->quickturn;
-    const int16_t aim[3] = {b->angles[0], 0, b->angles[2]};
+    const int16_t aim[3] = {b->aim[0], 0, b->aim[2]};
     int32_t *height = &cam->height[v];
     int32_t local[3], d[3], to[3], pitch, yaw;
     int k;
@@ -224,9 +224,9 @@ static void camera_follow(ow_body_camera *cam, const int32_t pos[3], ow_body_sta
         b->view_rate = b->glider_roll_lock ? 2 : ow_body_approach_i32(b->view_rate, 0x28, 2, scale);
         if (b->airborne && b->clearance > 0x140 && !b->glider_roll_lock)
             roll = b->glider_flip || b->roll_keys ? b->angles[1] : b->angles[1] >> 1;
-        camera_turn(b, 0, (int16_t)(b->angles[0] + (v == 1 ? 0x16 : 0x0B)), b->view_rate, scale);
+        camera_turn(b, 0, (int16_t)(b->aim[0] + (v == 1 ? 0x16 : 0x0B)), b->view_rate, scale);
         camera_turn(b, 1, roll, 6, scale);
-        camera_turn(b, 2, ow_body_angle_wrap_16(b->angles[2]), cam->rate, scale);
+        camera_turn(b, 2, ow_body_angle_wrap_16(b->aim[2]), cam->rate, scale);
     }
 }
 
@@ -238,7 +238,7 @@ static void camera_watch(ow_body_camera *cam, const int32_t pos[3], ow_body_stat
     const int32_t scale = clk->scale;
     int32_t pitch, yaw;
     if (cam->view == OW_VIEW_HELICOPTER) {
-        const int16_t aim[3] = {0, 0, b->angles[2]};
+        const int16_t aim[3] = {0, 0, b->aim[2]};
         int32_t m[9], d[3], to[3];
         int k;
         ow_col_angles_to_matrix(aim, m);
@@ -288,7 +288,7 @@ void ow_body_camera_step(ow_body_camera *cam, const int32_t pos[3], ow_body_stat
         cam->pos[0] = pos[0];
         cam->pos[1] = pos[1];
         cam->pos[2] = b_wadd(pos[2], 0x60);
-        memcpy(b->view, b->angles, sizeof b->view);
+        memcpy(b->view, b->aim, sizeof b->view);
     } else {
         if (cam->view == OW_VIEW_HELICOPTER || cam->view == OW_VIEW_DROP)
             camera_watch(cam, pos, b, level, clk);
@@ -1811,6 +1811,7 @@ void ow_body_control_tick(ow_body_state *b,
     /* player_sim_tick (0x47117C) copies the body matrix to the visual object
      * after the body tick (mission.c:26336); the next tick's probes use it. */
     memcpy(b->obj_rot, b->rot, sizeof(b->obj_rot));
+    memcpy(b->aim, b->angles, sizeof b->aim); /* 0x46F600 */
 
     if (fuel_inout != NULL && !adrift) {
         *fuel_inout = fuel;

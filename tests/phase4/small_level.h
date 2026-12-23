@@ -169,6 +169,30 @@ static inline void small_switch_tells(small_level *l, uint32_t at, uint8_t pictu
     wr_le32(l->raw + at + 0xCu, small_ptr(to));
 }
 
+/* A part that moves by itself (opcode 3): one picture after the other, each
+ * until more than so many ticks are over */
+static inline uint32_t small_moving(small_level *l, uint16_t pace, uint8_t count, const uint32_t *pictures)
+{
+    const uint32_t at = small_node(l, 0x20u + count * 4u);
+    uint8_t *n = l->raw + at;
+    uint32_t k;
+    n[0] = 3u;
+    wr_le16(n + 6u, pace);
+    n[9] = (uint8_t)(count - 1u);
+    n[0x0Bu] = count;
+    for (k = 0x14u; k < 0x1Cu; k += 2u) wr_le16(n + k, pace);
+    for (k = 0u; k < count; k++) wr_le32(n + 0x20u + k * 4u, small_ptr(pictures[k]));
+    return at;
+}
+
+/* When that comes to a picture it has a command as well. */
+static inline void small_moving_tells(small_level *l, uint32_t at, uint8_t picture, uint8_t command, uint32_t to)
+{
+    l->raw[at + 5u] = picture;
+    l->raw[at + 0x13u] = command;
+    wr_le32(l->raw + at + 0x1Cu, small_ptr(to));
+}
+
 /* A child at another place (opcode 4), with an id */
 static inline uint32_t small_place(small_level *l, uint16_t id, int32_t x, int32_t y, int32_t z, uint32_t child)
 {
@@ -210,6 +234,7 @@ static inline void small_mission(ow_mis_mission *mis, int32_t x, int32_t y, int3
     mis->units[0].world_pos[0] = x;
     mis->units[0].world_pos[1] = y;
     mis->units[0].world_pos[2] = z;
+    mis->atmo_raw.clip_range = 1000u; /* how many meters one sees */
 }
 
 static inline void small_load(small_level *l, ow_dpc_scene *scene)

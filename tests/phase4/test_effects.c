@@ -194,14 +194,18 @@ static void test_everything_falls(void)
 }
 
 /* Anub02's: its foot has a picture for standing, one for the fall and one for
- * afterwards. It takes 60 updates, whatever the time. */
+ * afterwards. It takes 60 updates, whatever the time. Then the tower breaks
+ * into pieces, and what moves by itself in it goes on, though he does not look
+ * there. */
 static void test_a_tower(void)
 {
     const small_box foot = {1000, 1200, 2000, 2200, 0, 300};
     stage *s = stage_new();
-    const uint32_t node = put_structure(&s->level, 0xFA2u, 3u, foot);
+    const uint32_t node = put_structure(&s->level, 0xFA2u, 3u, foot), nothing = small_nothing(&s->level);
+    const uint32_t shapes[3] = {nothing, nothing, nothing}, moves = small_moving(&s->level, 0u, 3u, shapes);
     int i;
-    small_hang(&s->level, SMALL_THINGS, small_place(&s->level, 0xFA9u, 1100, 2100, 300, small_nothing(&s->level)));
+    small_hang(&s->level, SMALL_THINGS, small_group(&s->level, 0, -3900, 300, 100u,
+                                                    small_place(&s->level, 0xFA9u, 0, -3900, 300, moves)));
     stage_open(s, 0, -2000, 100);
     stage_run(s, 5, 0u);
     ow_struct_damage(s->sim, 0, 39); /* 30 points and armour 10: one short of it */
@@ -212,11 +216,13 @@ static void test_a_tower(void)
     for (i = 0; i < 59; i++) {
         stage_step(s, 0u);
         OW_ASSERT_EQ_INT(picture(s, node), 1);
+        OW_ASSERT_EQ_INT(s->sim->dpc.raw_data[moves + 0x0Cu], 0);
     }
     OW_ASSERT_EQ_INT(s->sounds[0x69], 1);
     OW_ASSERT(s->sounds[0x4F] > 3);
     stage_step(s, 0u);
     OW_ASSERT_EQ_INT(picture(s, node), 2);
+    OW_ASSERT_EQ_INT(s->sim->dpc.raw_data[moves + 0x0Cu], 1);
     OW_ASSERT_EQ_INT((int)s->sim->structures.tower_falling, 0);
     stage_free(s);
 }

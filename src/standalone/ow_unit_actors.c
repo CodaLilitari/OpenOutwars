@@ -484,7 +484,7 @@ void ow_ua_carry(void *user, int32_t index, const int32_t pos[3], const int16_t 
     uint32_t s = 0;
     const ow_ua_member *found = ow_ua_actor(ua, index, &s);
     if (index == ua->actors && ua->carry_player != NULL)
-        ua->carry_player(ua->carry_user, pos, ang);
+        ua->carry_player(ua->user, pos, ang);
     if (found != NULL) {
         ow_hy_actor *a = &ua->squads[s].m[found - ua->squads[s].m].hy;
         memcpy(a->pos, pos, sizeof a->pos);
@@ -578,26 +578,6 @@ static ow_ua_wings *ua_wings_of(ow_unit_actors *ua, int32_t type)
     return type == 1040 ? &ua->wings[0] : type == 1060 ? &ua->wings[1] : NULL;
 }
 
-void ow_ua_wings_step(ow_unit_actors *ua, int32_t dt)
-{
-    ow_ua_wings *w;
-    if (ua == NULL)
-        return;
-    for (w = ua->wings; w < ua->wings + 2; w++) { /* 0x4DEF30 */
-        w->beat_ticks += dt;
-        if (w->beat_ticks > 4) {
-            w->beat = (w->beat + 1) % 10;
-            w->beat_ticks = 0;
-        }
-    }
-    w = &ua->wings[1];
-    w->glide_ticks += dt;
-    if (w->glide_ticks > 9) { /* 0x4DF040 */
-        w->glide = ow_unit_rand(&w->seed) % 4;
-        w->glide_ticks = 0;
-    }
-}
-
 /* The draw slots (vtable +0x1C) of the two with wings, 0x41CC04 and 0x432704.
  * They glide when they look down by 10 to 90 degrees. Each beat is heard. */
 static void ua_show_wings(ow_unit_actors *ua, ow_ua_member *mb)
@@ -673,9 +653,24 @@ static void ua_show(ow_ua_member *mb, int32_t type)
         ow_hy_motion_step(&mb->hy, type);
 }
 
-/* What there is to see and hear of a death, for somebody who was shown */
-static void ua_burst(ow_unit_actors *ua, ow_ua_member *mb, int32_t type, uint32_t *seed)
+/* The parts of a queen that break: the shell (0x4472BC, 0x4761B5), and what is
+ * left of her when she dies (0x447A40, 0x476933) */
+enum { UA_QUEEN_BODY = 6, UA_QUEEN_SHELL = 7 };
+
+/* His model breaks into pieces, or only one part of it (0x4E4B08). */
+static void ua_break(ow_unit_actors *ua, uint32_t s, int32_t m, int part, int32_t life, uint32_t *seed)
 {
+    ow_ua_member *mb = &ua->squads[s].m[m];
+    if (!mb->hy.has_model || !ow_hy_break(ua->shatters, mb->hy.model.pos, 12, life, seed)) return;
+    mb->lab.draws += 12;
+    if (ua->broken != NULL) ua->broken(ua->user, s, m, part);
+}
+
+/* What there is to see and hear of a death, for somebody who was shown */
+static void ua_burst(ow_unit_actors *ua, uint32_t s, int32_t m, uint32_t *seed)
+{
+    ow_ua_member *mb = &ua->squads[s].m[m];
+    const int32_t type = ua->squads[s].type;
     const ua_end end = ua_end_of(type);
     int i, k;
     if (ow_hy_queen_type(type)) {
@@ -688,7 +683,7 @@ static void ua_burst(ow_unit_actors *ua, ow_ua_member *mb, int32_t type, uint32_
         ow_actor_noise_add(&ua->marines, 0x48, mb->hy.pos, 0);
     }
     if (end.breaks)
-        ow_hy_shatter_actor(&mb->lab, &mb->hy, ua->shatters, seed, 40);
+        ua_break(ua, s, m, ow_hy_queen_type(type) ? UA_QUEEN_BODY : 0, 40, seed);
     /* The last living member's place stays the squad's. */
     mb->hy.pos[2] = (int32_t)((uint32_t)mb->hy.pos[2] + (uint32_t)end.rises);
     mb->hy.model.dirty = ow_hy_queen_type(type); /* what is left of her stays to be seen (0x476985) */
@@ -725,7 +720,7 @@ void ow_ua_member_die(ow_unit_actors *ua, uint32_t s, int32_t m, uint32_t *seed)
     if (type != 5012)
         ua->squads[s].living--;
     if (mb->hy.has_model && (mb->hy.model.dirty || ow_hy_queen_type(type)))
-        ua_burst(ua, mb, type, seed);
+        ua_burst(ua, s, m, seed);
     ua_show(mb, type); /* 0x453F1C, one last frame */
 }
 
@@ -827,8 +822,7 @@ static void ua_dies(void *user)
 static void ua_shatters(void *user, int32_t life)
 {
     const ua_who *who = (const ua_who *)user;
-    ow_ua_member *mb = &who->ua->squads[who->s].m[who->m];
-    ow_hy_shatter_actor(&mb->lab, &mb->hy, who->ua->shatters, who->seed, life);
+    ua_break(who->ua, who->s, who->m, UA_QUEEN_SHELL, life, who->seed);
 }
 
 /* 0x4333CF */
@@ -925,7 +919,6 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
     /* an event a member posts may change the squad's order: the members
      * after it read the new one (sw.order, which the callback rewrites) */
     if (ow_ua_runs_rules(sq->type) && sq->living > 0) {
-        ua->marines.left = OW_MARINE_LEFT_ADDRESS;
         for (m = 0; m < sq->members && m < OW_UA_MAX_MEMBERS; m++) {
             ow_ua_member *mb = &sq->m[m];
             const int32_t hp = mb->lab.hp;
@@ -934,7 +927,9 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
                 continue;
             who.m = m;
             sw.member = m;
-            sw.burnt = sw.left = 0;
+            sw.burnt = 0;
+            /* these two are plain actors (0x453C1C), whose routine lies too high for it */
+            sw.left = sq->type == 1100 || sq->type == 1240 ? ua->marines.left : OW_MARINE_LEFT_ADDRESS;
             mb->lab.drive.number = mb->rank;
             mb->lab.drive.living = sq->living;
             mb->lab.drive.arrived = (uint8_t)(sw.arrived >> m & 1u);
@@ -952,7 +947,7 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
                 mb->hy.model.ang[k] = ua->vis_ang[mb->visual][k];
             if (rules) {
                 ua_rules(mb, &sw, seed, ground, ground_user, scale);
-                ua->marines.left = sw.left != 0 ? sw.left : OW_MARINE_LEFT_ADDRESS;
+                ua->marines.left = sw.left;
                 if (mb->visual >= 0)
                     memcpy(ua->vis_ang[mb->visual], mb->hy.model.ang, sizeof mb->hy.model.ang);
                 if (sq->type == 1260)

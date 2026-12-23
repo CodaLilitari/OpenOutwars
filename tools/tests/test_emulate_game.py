@@ -28,19 +28,22 @@ SQUADS = "3,10,-20,30,16,0x3;7,1,2,3,0,0x0"
 
 
 def line(tick: int, before: int, after: int, clock: int, keys: str = "0x101", x: int = 5, fired: str = "-",
-         squads: str = SQUADS, mouse: str = "0 0", step: str = "2 32259") -> str:
+         squads: str = SQUADS, mouse: str = "0 0", step: str = "2 32259", picture: int | None = None) -> str:
     head = f"{tick} {step} {keys} {mouse} {x} -6 7 100 0 0 0 0 0 50 50 280 0 1 0x0 0"
-    return f"T {head} | {fired} | {squads} | r={before:#x} c={clock} e={after:#x}"
+    seen = "" if picture is None else f" p={picture:#x}"
+    return f"T {head} | {fired} | {squads} | r={before:#x} c={clock} e={after:#x}{seen}"
 
 
 def made_up(updates: int = 40) -> eg.Trace:
-    """A recording that nobody played: five numbers are drawn in each update and two before the next"""
+    """A recording that nobody played: five numbers are drawn in each update and two before the next, one of them now
+    and then by the picture. After the last update there is none."""
     lines, state, clock, r = [], 0x12345678, 0, random.Random(5)
     for t in range(updates):
         step = "2 0" if t == 0 else r.choice(("2 32259", "1 16667"))
         clock += int(step.split()[1]) + (600 if t == 0 else 0)
         lines.append(line(t, state, eg.draw(state, 5), clock, r.choice(("0x101", "0x2")), x=t * t, step=step,
-                          mouse=r.choice(("0 0", "3 -4"))))
+                          mouse=r.choice(("0 0", "3 -4")),
+                          picture=eg.draw(state, 5 + (t % 3 == 0)) if t + 1 < updates else None))
         state = eg.draw(state, 7)
     return eg.Trace({"mission": "Nowhere", "driver": "99", "rng_at_load": "0x10", "rng_after_load": "0x20"}, lines,
                     [(4, 2, b"\1\2\3")])
@@ -107,11 +110,19 @@ class FormTests(unittest.TestCase):
         self.assertEqual(run.states, [int(u.more["r"], 16) for u in ups])
         self.assertEqual(run.change, trace.change)
         self.assertEqual(one.hashes, [eg.line_hash(text) for text in trace.lines])
+        self.assertEqual(one.moves, [int(t % 3 == 0) for t in range(39)] + [-1])
         self.assertEqual(two.run.keys, run.keys[:9])
+
+    def test_an_older_small_recording_says_nothing_of_the_pictures(self):
+        text = eg.small(made_up(), "a")
+        older = "\n".join(part for part in text.splitlines() if not part.startswith("moves "))
+        self.assertEqual(eg.Small.read(older)[0].moves, [-1] * 40)
+        self.assertEqual(eg.Small.read(older)[0].hashes, eg.Small.read(text)[0].hashes)
 
     def test_the_hash_is_of_what_the_update_did(self):
         a = eg.line_hash(line(4, 0x10, 0x20, 900))
         self.assertEqual(a, eg.line_hash(line(4, 0x11, 0x20, 901)), "where it began is given to the engine")
+        self.assertEqual(a, eg.line_hash(line(4, 0x10, 0x20, 900, picture=0x99)), "what comes later has its own place")
         for other in (line(4, 0x10, 0x21, 900), line(4, 0x10, 0x20, 900, x=6), line(4, 0x10, 0x20, 900, fired="3")):
             self.assertNotEqual(a, eg.line_hash(other))
 
@@ -121,6 +132,10 @@ class FormTests(unittest.TestCase):
             eg.Small.read(text.replace("mission Nowhere 40", "mission Nowhere 41"))
         broken = made_up()
         broken.lines[7] = broken.lines[7].replace(" r=0x", " r=0x1")
+        with self.assertRaises(ValueError):
+            eg.small(broken, "a")
+        broken = made_up()
+        broken.lines[7] = broken.lines[7].replace(" p=0x", " p=0x1")
         with self.assertRaises(ValueError):
             eg.small(broken, "a")
 
@@ -134,6 +149,7 @@ class FormTests(unittest.TestCase):
                 missions.add(one.run.mission.lower())
                 updates += len(one.hashes)
                 self.assertLess(sum(len(new) for _, _, new in one.run.change), 300, one.name)
+                self.assertGreaterEqual(min(one.moves[:-1]), 0, "a picture after each update but the last")
         self.assertEqual(len(missions), 27, "every mission of the campaign")
         self.assertGreater(updates, 45000)
 
@@ -156,6 +172,15 @@ class DifferenceTests(unittest.TestCase):
     def test_an_older_recording_has_no_state_at_its_end(self):
         theirs = [line(0, 1, 2, 900).replace(" e=0x2", "")]
         self.assertEqual(eg.differences(theirs, [line(0, 1, 9, 900)]), [])
+
+    def test_what_the_picture_draws(self):
+        theirs = [line(0, 1, 2, 900, picture=eg.draw(2, 3))]
+        self.assertEqual(eg.differences(theirs, theirs), [])
+        self.assertEqual(eg.differences(theirs, [line(0, 1, 2, 900, picture=2)]),
+                         ["what the picture draws from update 0 (1 times): 3, here 0"])
+        self.assertEqual(eg.differences([line(0, 1, 2, 900)], theirs), [], "the original has not said")
+        self.assertEqual(eg.differences(theirs, [line(0, 1, 5, 900, picture=5)]),
+                         ["the random numbers from update 0 (1 times): 0x2, here 0x5"], "one follows from the other")
 
 
 class WindowsTests(unittest.TestCase):

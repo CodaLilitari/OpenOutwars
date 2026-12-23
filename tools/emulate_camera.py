@@ -16,8 +16,8 @@ places it is right behind him instead (0x0F). tests/phase4/test_camera.c makes t
 same scenes from the same seed.
 
 views    A body that moves and turns at random in the open, on foot and on the
-         wings, turns quickly, is hit, and dies in the end, while the view
-         changes now and then.
+         wings, turns quickly, is hit and turned by somebody else, and dies in the
+         end, while the view changes now and then.
 levels   Walks near the squads of every mission, through walls and all, in its
          level: the camera comes nearer when something is between it and the
          body (camera_wall_clip, 0x4A8458).
@@ -92,7 +92,7 @@ class Camera:
         self.put(0x03, "<B", b["view"])
         self.put(0x254, "<3i", *b["pos"])
         self.put(0x260, "<3h", *b["ang"])
-        self.put(0x268, "<3h", *b["ang"])          # the aim: nobody looks around
+        self.put(0x268, "<3h", *b["aim"])
         for at, name in ((0x05, "wings"), (0x2A, "quick"), (0x32, "dead"), (0x19, "airborne"), (0x21, "roll_lock"),
                          (0x1F, "flip"), (0x4B, "roll_left"), (0x4C, "roll_right"), (0x0C, "touches")):
             self.put(at, "<B", b[name])
@@ -210,7 +210,9 @@ def walk(cam: Camera, g: ScenePicks, pos: list[int], tilt: int, far: int, change
         b = moment(g, t >= end)
         if b["dead"] and view == FIRST:
             view = NEAR
-        b.update(pos=pos, ang=ang, view=view)
+        if t == 0 or g.pick(5) != 0:            # else somebody else has turned him, and he aims as before
+            aim = ang
+        b.update(pos=pos, ang=ang, aim=aim, view=view)
         out.append(cam.tick(t, b))
     return out
 

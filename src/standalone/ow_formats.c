@@ -1078,38 +1078,6 @@ static int dpc_at(uint32_t ptr, uint32_t base, size_t size, uint32_t *out_off)
     return 0;
 }
 
-void ow_dpc_node_command(ow_dpc_scene *scene, uint32_t node_off, uint32_t command)
-{
-    int hops;
-    if (scene == NULL || scene->raw_data == NULL) return;
-    for (hops = 0; hops < 16; hops++) {
-        const uint8_t *n = scene->raw_data + node_off;
-        uint8_t now;
-        uint32_t next;
-        if ((size_t)node_off + 0x10u > scene->raw_size || n[0] != 9u) return;
-        now = n[7];
-        if (command == 0u)
-            now = 0u;
-        else if (command == 1u)
-            now = (uint8_t)(now + 1u) < n[6] ? (uint8_t)(now + 1u) : 0u;
-        else if (command == 2u)
-            now = (uint8_t)(n[6] - 1u);
-        ow_dpc_set_node_switch_state(scene, node_off, now);
-        if (n[9] != now || dpc_at(rd_le32(n + 0xCu), scene->raw_base, scene->raw_size, &next) != 0) return;
-        command = n[8];
-        node_off = next;
-    }
-}
-
-void ow_dpc_zone_command(ow_dpc_scene *scene, uint32_t zone_off)
-{
-    uint32_t to;
-    if (scene == NULL || scene->raw_data == NULL || (size_t)zone_off + 0x10u > scene->raw_size) return;
-    if (scene->raw_data[zone_off] == 13u &&
-        dpc_at(rd_le32(scene->raw_data + zone_off + 8u), scene->raw_base, scene->raw_size, &to) == 0)
-        ow_dpc_node_command(scene, to, scene->raw_data[zone_off + 6u]);
-}
-
 static void mat3_mul(float a[3][3], float b[3][3], float out[3][3])
 {
     int r, c, k;
@@ -2765,8 +2733,8 @@ int32_t ow_dpc_eval_frame(const ow_dpc_scene *scene,
             break;
         }
 
-        case 3u: {
-            uint32_t sel = n->default_state;
+        case 3u: { /* the frame that it has come to (ow_anim.h) */
+            uint32_t sel = scene->raw_data != NULL ? scene->raw_data[n->node_offset + 0x0Cu] : n->default_state;
             if (sel < n->child_count) {
                 int32_t ch = scene->sg_children[n->first_child + sel];
                 if (ch >= 0) kids[nkids++] = ch;

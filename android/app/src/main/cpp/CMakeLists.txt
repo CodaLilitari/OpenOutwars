@@ -178,6 +178,8 @@ add_library(ow_android_core STATIC
     "${OW_REPO_ROOT}/src/standalone/ow_mission_core.c"
     "${OW_REPO_ROOT}/src/standalone/ow_doors.c"
     "${OW_REPO_ROOT}/src/standalone/ow_dpc_walk.c"
+    "${OW_REPO_ROOT}/src/standalone/ow_anim.c"
+    "${OW_REPO_ROOT}/src/standalone/ow_picture.c"
     "${OW_REPO_ROOT}/src/standalone/ow_script_fx.c"
     "${OW_REPO_ROOT}/src/standalone/ow_structures.c"
     "${OW_REPO_ROOT}/src/standalone/ow_hydran.c"

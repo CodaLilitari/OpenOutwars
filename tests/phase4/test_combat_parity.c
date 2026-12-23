@@ -807,7 +807,7 @@ static void test_default_listener(void)
     int i, k;
     ow_body_camera_init(&listener);
     ow_body_camera_spawn(&listener, start);
-    body.angles[2] = -1365;
+    body.angles[2] = body.aim[2] = -1365;
     for (i = 0; i < 3; ++i) {
         int32_t pos[3] = {23072, 22240, height[i]};
         ow_body_frame_clock_update(&clk, 2, usec[i]);

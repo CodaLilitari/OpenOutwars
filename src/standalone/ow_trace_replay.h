@@ -80,6 +80,10 @@ typedef struct ow_trace_frame {
      * for the standalone's frames; the recorder does not. */
     int32_t       has_rng_end;
     uint32_t      rng_end;
+    /* p=: the same once the picture after the tick has come by all that moves
+     * by itself (ow_picture.h). tools/emulate_game.py writes both as well. */
+    int32_t       has_rng_picture;
+    uint32_t      rng_picture;
 } ow_trace_frame;
 
 typedef struct ow_trace_file {
@@ -178,6 +182,9 @@ typedef struct ow_trace_diff_report {
      * draws_alike counts the ticks that end alike. */
     int32_t  draws_first_div;
     uint32_t draws_alike;
+    /* The same for the state after the tick's picture (p=) */
+    int32_t  picture_first_div;
+    uint32_t pictures_alike;
 } ow_trace_diff_report;
 
 void ow_trace_diff_opts_defaults(ow_trace_diff_opts *opts);

@@ -387,6 +387,10 @@ typedef struct world {
     int32_t calls[4096];
     int called;
     uint32_t heard; /* how many of the actors' noises the records have */
+    struct {
+        int32_t beat[2], glide;
+        uint32_t seed;
+    } flap; /* what the models of those with wings keep for them */
 } world;
 
 static world g_w;
@@ -688,6 +692,7 @@ static void begin_scene(void)
     memcpy(foe->world_pos, s->foes[0], sizeof foe->world_pos);
     g_w.seed = s->seed;
     (void)ow_ua_build(ua, &mis, 0, &g_w.seed);
+    memset(&g_w.flap, 0, sizeof g_w.flap);
     for (i = 0; i < s->members; i++) {
         ow_hy_laborer *l = &ua->squads[0].m[i].lab;
         if (s->guns < GUNS)
@@ -1073,6 +1078,24 @@ static void put_the_others(void)
     }
 }
 
+/* The wings beat in their models (ow_anim.h), which are not here: ten frames
+ * one after the other, each until 4 ticks are over, and for the assassin's
+ * glide one of four until 9 are. */
+static void flap(int32_t dt)
+{
+    int i;
+    for (i = 0; i < 2; i++) {
+        g_w.flap.beat[i] += dt;
+        if (g_w.flap.beat[i] <= 4) continue;
+        g_w.ua.wings[i].beat = (g_w.ua.wings[i].beat + 1) % 10;
+        g_w.flap.beat[i] = 0;
+    }
+    g_w.flap.glide += dt;
+    if (g_w.flap.glide <= 9) return;
+    g_w.ua.wings[1].glide = ow_unit_rand(&g_w.flap.seed) % 4;
+    g_w.flap.glide = 0;
+}
+
 static void put_squad(void)
 {
     const ow_ua_squad *sq = &g_w.ua.squads[0];
@@ -1195,7 +1218,7 @@ static void tick(const changes *c)
         (void)ow_ua_tick(ua, 0, world_ground, NULL, 20, w, &g_w.seed, NULL, NULL);
     memcpy(g_w.own_at, g_w.player, sizeof g_w.own_at);
     ow_ua_impact_step(ua, c->dt);
-    ow_ua_wings_step(ua, c->dt);
+    flap(c->dt);
     put_squad();
     end_row();
 }

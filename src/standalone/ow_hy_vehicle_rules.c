@@ -437,7 +437,8 @@ static void vh_settle(const vh_ctx *x)
     ow_hy_ground g;
     int32_t pitch, roll;
     x->ground(x->user, a->pos, 10, 30, &g);
-    x->r.w->left = g.rows;
+    if (g.rows != 0)
+        x->r.w->left = g.rows; /* of the terrain (0x4CA7C7) */
     if (hyr_wadd(g.z, a->height) > a->pos[2])
         a->pos[2] = hyr_wadd(g.z, a->height);
     ow_hy_slope(a->model.mat, g.n, &pitch, &roll);

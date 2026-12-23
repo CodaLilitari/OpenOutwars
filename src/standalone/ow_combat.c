@@ -937,7 +937,10 @@ static void combat_player_dies(ow_sim *sim, ow_body_state *b, int hurt)
     b->dead_init = 1u;
     b->dead      = 1u;
     if (b->glider_active != 0u) { /* 0x42F494 */
-        if ((int)ow_sim_next_rand(sim) < 10000) { /* he bursts */
+        if ((int)ow_sim_next_rand(sim) < 10000) {
+            /* He stops, and is not to be seen until the next update. The part of
+             * his model with the id 110 would break into pieces (body +0x108),
+             * but no file has one. */
             b->vel[0] = b->vel[1] = b->vel[2] = 0;
             b->hidden = 1u;
             return;
@@ -1192,7 +1195,7 @@ static void combat_body_place(void *user, int slot, int what, int32_t number)
         (void)ow_combat_give_item(sim, slot, number);
         break;
     case OW_BODY_PLACE_TELLS:
-        ow_dpc_zone_command(&sim->dpc, (uint32_t)number);
+        ow_picture_zone(sim, (uint32_t)number);
         break;
     default:
         break;
@@ -2670,6 +2673,7 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
     uint32_t s;
 
     if (!rp->active) return;
+    if (rp->combat.body.dead != 0u) rp->combat.body.hidden = 0u; /* 0x434010 */
 
     sp = ow_suit_get(rp->combat.suit_class);
     if (sp == NULL) sp = ow_suit_get(OW_SUIT_SCOUT);

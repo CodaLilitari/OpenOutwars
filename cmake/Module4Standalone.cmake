@@ -101,6 +101,8 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
         src/standalone/ow_mission_core.c
         src/standalone/ow_doors.c
         src/standalone/ow_dpc_walk.c
+        src/standalone/ow_anim.c
+        src/standalone/ow_picture.c
         src/standalone/ow_script_fx.c
         src/standalone/ow_structures.c
         src/standalone/ow_hydran.c
@@ -322,6 +324,14 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
             )
             target_link_libraries(test_hy_steer PRIVATE ow_standalone_core ow_warnings)
             add_test(NAME phase4_hy_steer COMMAND test_hy_steer)
+        endif()
+
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_anim.c")
+            add_executable(test_anim
+                tests/phase4/test_anim.c
+            )
+            target_link_libraries(test_anim PRIVATE ow_standalone_core ow_warnings)
+            add_test(NAME phase4_anim COMMAND test_anim)
         endif()
 
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_levels.c")

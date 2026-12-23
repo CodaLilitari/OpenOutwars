@@ -85,15 +85,11 @@ typedef struct ow_ua_impact {
 } ow_ua_impact;
 
 /* The wings of the flying berzerker and the flying assassin move in their
- * models, flyingberzerker.dpc and flyingassassin.dpc, with every frame of the
- * game and whether anybody sees them or not (0x4DF338). So all of a class beat
- * them alike. */
+ * models, with every frame of the game and whether anybody sees them or not
+ * (ow_anim.h). So all of a class beat them alike. */
 typedef struct ow_ua_wings {
-    int32_t  beat, beat_ticks;    /* ten frames, one after the other, each until 4 ticks are over */
-    int32_t  glide, glide_ticks;  /* the assassin's: one of four at random until 9 are */
-    uint32_t seed;                /* for the glide. The original takes rand() for it, once the
-                                     simulation has done all its draws; the port keeps what is
-                                     only shown out of them. */
+    int32_t beat;   /* which of its ten frames is shown */
+    int32_t glide;  /* the assassin's: one of four */
 } ow_ua_wings;
 
 typedef struct ow_unit_actors {
@@ -117,9 +113,12 @@ typedef struct ow_unit_actors {
      * goes with it, and his body stays his own. */
     uint8_t      player_placed;                 /* his +0x14 */
     void       (*carry_player)(void *user, const int32_t pos[3], const int16_t ang[3]);
-    void        *carry_user;
+    /* Member m of squad s has broken into pieces: his model, or the part of it
+     * with the id that many after the root's. */
+    void       (*broken)(void *user, uint32_t s, int32_t m, int part);
+    void        *user;
     ow_marine_common marines;
-    ow_ua_wings  wings[2];                      /* of 1040 and 1060 */
+    ow_ua_wings  wings[2];                      /* of 1040 and 1060, as the last picture has left them */
     ow_hy_convoy convoy;
 } ow_unit_actors;
 
@@ -150,8 +149,6 @@ void ow_ua_revive(ow_unit_actors *ua, uint32_t s, const int32_t pos[3], int32_t 
 void ow_ua_spawn_impacts(ow_unit_actors *ua, const int32_t pos[3], int count,
                          int type, uint32_t *seed);
 void ow_ua_impact_step(ow_unit_actors *ua, int32_t dt);
-/* The wings after a frame of so many ticks */
-void ow_ua_wings_step(ow_unit_actors *ua, int32_t dt);
 
 /* Makes every squad's members from the mission, with the load's draws
  * from *seed (ow_unit_load_draws), at their spawn positions
