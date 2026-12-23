@@ -1,0 +1,216 @@
+"""Tests for tools/emulate_game.py and tools/win32_emulator.py.
+
+Playing the game needs the unicorn module and its files; those tests run when
+both are present (OW_TEST_GAME_DIR names the game directory) and are skipped
+otherwise. Playing all of the small recordings again takes an hour, so here it
+is the beginning of one; see docs/traces.md for the rest.
+"""
+from __future__ import annotations
+
+import contextlib
+import io
+import os
+import random
+import struct
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+import emulate_game as eg  # noqa: E402
+import win32_emulator as w32  # noqa: E402
+
+GAME = Path(os.environ.get("OW_TEST_GAME_DIR", ""))
+SMALL = ROOT / "traces" / "emulated"
+SQUADS = "3,10,-20,30,16,0x3;7,1,2,3,0,0x0"
+
+
+def line(tick: int, before: int, after: int, clock: int, keys: str = "0x101", x: int = 5, fired: str = "-",
+         squads: str = SQUADS, mouse: str = "0 0", step: str = "2 32259") -> str:
+    head = f"{tick} {step} {keys} {mouse} {x} -6 7 100 0 0 0 0 0 50 50 280 0 1 0x0 0"
+    return f"T {head} | {fired} | {squads} | r={before:#x} c={clock} e={after:#x}"
+
+
+def made_up(updates: int = 40) -> eg.Trace:
+    """A recording that nobody played: five numbers are drawn in each update and two before the next"""
+    lines, state, clock, r = [], 0x12345678, 0, random.Random(5)
+    for t in range(updates):
+        step = "2 0" if t == 0 else r.choice(("2 32259", "1 16667"))
+        clock += int(step.split()[1]) + (600 if t == 0 else 0)
+        lines.append(line(t, state, eg.draw(state, 5), clock, r.choice(("0x101", "0x2")), x=t * t, step=step,
+                          mouse=r.choice(("0 0", "3 -4"))))
+        state = eg.draw(state, 7)
+    return eg.Trace({"mission": "Nowhere", "driver": "99", "rng_at_load": "0x10", "rng_after_load": "0x20"}, lines,
+                    [(4, 2, b"\1\2\3")])
+
+
+class PlanTests(unittest.TestCase):
+    def test_the_same_seed_gives_the_same_keys(self):
+        for kind in eg.PLANS:
+            self.assertEqual(eg.plan(kind, 300, 4), eg.plan(kind, 300, 4))
+            self.assertEqual(len(eg.plan(kind, 300, 4)), 300)
+        self.assertNotEqual(eg.plan("fight", 300, 4), eg.plan("fight", 300, 5))
+
+    def test_every_key_that_the_program_knows_is_pressed(self):
+        keys = 0
+        for down, _, _ in eg.plan("wild", 3000, 1):
+            keys |= down
+        self.assertEqual(keys, sum(1 << i for i, actions in enumerate(eg.ACTIONS) if actions and i != 10))
+        self.assertLessEqual(len({a for actions in eg.ACTIONS for a in actions}), len(eg.SPARE))
+
+    def test_keys_by_hand(self):
+        self.assertEqual(eg.plan("0x101*2,2*1", 5, 1), [(0x101, 0, 0)] * 2 + [(2, 0, 0)] + [(0, 0, 0)] * 2)
+        with self.assertRaises(ValueError):
+            eg.plan("dance", 5, 1)
+
+    def test_the_mouse_moves_only_when_it_is_asked_for(self):
+        self.assertEqual({k[1:] for k in eg.Run.new("Mik01", 400, "wild").keys}, {(0, 0)})
+        self.assertGreater(len({k[1:] for k in eg.Run.new("Mik01", 400, "wild", mouse=True).keys}), 5)
+
+    def test_a_man_or_a_woman(self):
+        for seed in range(1, 6):
+            self.assertEqual(eg.Run.new("Mik01", 1, seed=seed, woman=True).at_load >> 16 & 1, 1)
+            self.assertEqual(eg.Run.new("Mik01", 1, seed=seed, woman=False).at_load >> 16 & 1, 0)
+
+
+class FormTests(unittest.TestCase):
+    def test_what_is_changed_in_a_file(self):
+        r = random.Random(3)
+        for _ in range(50):
+            old = bytes(r.randrange(4) for _ in range(r.randrange(1, 60)))
+            new = bytearray(old)
+            for _ in range(r.randrange(4)):
+                at = r.randrange(len(new) + 1)
+                new[at:at + r.randrange(3)] = bytes(r.randrange(256) for _ in range(r.randrange(4)))
+            change = eg.changes(old, bytes(new))
+            self.assertEqual(eg.changed(old, change), bytes(new))
+            self.assertEqual(eg.change_parse(eg.change_text(change)), change)
+
+    def test_how_many_draws(self):
+        self.assertEqual(eg.draws_between(5, 5), 0)
+        self.assertEqual(eg.draws_between(5, eg.draw(5, 321)), 321)
+        self.assertIsNone(eg.draws_between(5, 6, 1000))
+        self.assertEqual(eg.draw(0), 0x3039)
+
+    def test_a_small_recording_is_read_as_it_was_written(self):
+        trace = made_up()
+        one, two = eg.Small.read(eg.small(trace, "a") + "\n" + eg.small(trace, "b", 9))
+        self.assertEqual((one.name, two.name, len(one.hashes), len(two.hashes)), ("a", "b", 40, 9))
+        ups = [eg.Update.parse(text) for text in trace.lines]
+        run = one.run
+        self.assertEqual((run.mission, run.at_load, run.keyboard, one.driver), ("Nowhere", 0x10, True, 99))
+        self.assertEqual(run.keys, [(int(u.head[2], 16), int(u.head[3]), int(u.head[4])) for u in ups])
+        self.assertEqual(run.steps, [int(u.head[1]) for u in ups])
+        self.assertEqual(run.clocks, [int(u.more["c"]) for u in ups])
+        self.assertEqual(run.states, [int(u.more["r"], 16) for u in ups])
+        self.assertEqual(run.change, trace.change)
+        self.assertEqual(one.hashes, [eg.line_hash(text) for text in trace.lines])
+        self.assertEqual(two.run.keys, run.keys[:9])
+
+    def test_the_hash_is_of_what_the_update_did(self):
+        a = eg.line_hash(line(4, 0x10, 0x20, 900))
+        self.assertEqual(a, eg.line_hash(line(4, 0x11, 0x20, 901)), "where it began is given to the engine")
+        for other in (line(4, 0x10, 0x21, 900), line(4, 0x10, 0x20, 900, x=6), line(4, 0x10, 0x20, 900, fired="3")):
+            self.assertNotEqual(a, eg.line_hash(other))
+
+    def test_what_makes_no_sense_is_refused(self):
+        text = eg.small(made_up(), "a")
+        with self.assertRaises(ValueError):
+            eg.Small.read(text.replace("mission Nowhere 40", "mission Nowhere 41"))
+        broken = made_up()
+        broken.lines[7] = broken.lines[7].replace(" r=0x", " r=0x1")
+        with self.assertRaises(ValueError):
+            eg.small(broken, "a")
+
+    def test_the_committed_ones(self):
+        """Each has as many of everything as it says, and what is changed in a mission is small."""
+        names, updates, missions = set(), 0, set()
+        for path in sorted(SMALL.glob("*.txt")):
+            for one in eg.Small.read(path.read_text(encoding="utf-8")):
+                self.assertNotIn(one.name, names)
+                names.add(one.name)
+                missions.add(one.run.mission.lower())
+                updates += len(one.hashes)
+                self.assertLess(sum(len(new) for _, _, new in one.run.change), 300, one.name)
+        self.assertEqual(len(missions), 27, "every mission of the campaign")
+        self.assertGreater(updates, 45000)
+
+
+class DifferenceTests(unittest.TestCase):
+    def test_what_is_not_the_same_is_named_in_its_order(self):
+        theirs = [line(t, 1, 2, 900 + t) for t in range(6)]
+        self.assertEqual(eg.differences(theirs, theirs), [])
+        ours = list(theirs)
+        ours[4] = line(4, 1, 3, 904, x=6)
+        ours[2] = line(2, 1, 2, 902, squads=SQUADS.replace("7,1,2,3,0", "7,1,2,4,1"))
+        ours[5] = line(5, 1, 2, 905, fired="2,8", squads="3,10,-20,30,16,0x3")
+        found = eg.differences(theirs, ours)
+        self.assertEqual([f.split(" from update ")[0] for f in found],
+                         ["a squad's place", "its hit points", "x", "the random numbers", "the script",
+                          "a squad is missing"])
+        self.assertIn("x from update 4 (1 times): 5, here 6", found)
+        self.assertEqual(eg.differences(theirs, theirs[:4])[0].split(" from ")[0], "the length")
+
+    def test_an_older_recording_has_no_state_at_its_end(self):
+        theirs = [line(0, 1, 2, 900).replace(" e=0x2", "")]
+        self.assertEqual(eg.differences(theirs, [line(0, 1, 9, 900)]), [])
+
+
+class WindowsTests(unittest.TestCase):
+    def test_every_function_that_is_answered_is_known(self):
+        methods = {name[2:] for name in dir(w32.Windows) if name.startswith("w_")}
+        self.assertEqual(methods - set(w32.ARGUMENTS), set())
+
+    def test_the_strings_of_a_library(self):
+        """A made-up owres.dll with one block of strings, 187 and 190"""
+        texts = {187: "Up", 190: "D\u00e9part"}
+        block = b"".join(struct.pack("<H", len(texts.get(176 + i, ""))) + texts.get(176 + i, "").encode("utf-16le")
+                         for i in range(16))
+        at = 0x1000
+
+        def table(*entries: tuple[int, int]) -> bytes:
+            return struct.pack("<3I2H", 0, 0, 0, 0, len(entries)) + b"".join(struct.pack("<2I", *e) for e in entries)
+
+        tree = (table((6, 0x80000018)) + table((176 // 16 + 1, 0x80000030)) + table((0x409, 0x48))
+                + struct.pack("<4I", at + 0x58, len(block), 0, 0) + block)
+        head = bytearray(0x200)
+        struct.pack_into("<I", head, 0x3C, 0x40)
+        struct.pack_into("<H", head, 0x40 + 6, 1)
+        struct.pack_into("<H", head, 0x40 + 20, 224)
+        struct.pack_into("<I", head, 0x40 + 24 + 96 + 16, at)
+        struct.pack_into("<4I", head, 0x40 + 24 + 224 + 8, len(tree), at, len(tree), 0x200)
+        self.assertEqual(w32.string_table(bytes(head) + tree), texts)
+
+
+@unittest.skipUnless(w32.uc is not None and (GAME / "outwars.exe").is_file(),
+                     "needs unicorn and OW_TEST_GAME_DIR with the game")
+class PlayingTests(unittest.TestCase):
+    def test_the_beginning_of_a_small_recording(self):
+        one = next(s for s in eg.Small.read((SMALL / "special.txt").read_text(encoding="utf-8")) if s.name == "door_Dead01")
+        self.assertTrue(one.run.change, "a changed mission")
+        run = one.run
+        run.keys, run.steps = run.keys[:60], run.steps[:60]
+        game = eg.Game(GAME, run)
+        self.assertIsNone(game.play())
+        lines = game.recording("a test", one.driver, 0).splitlines()
+        self.assertEqual([eg.line_hash(text) for text in lines if text.startswith("T ")], one.hashes[:60])
+
+    def test_the_same_run_twice_and_the_commands(self):
+        with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()) as said:
+            for name in ("a", "b"):
+                self.assertEqual(eg.main(["record", str(GAME), folder, "ANUB05", "--updates", "20", "--keys", "wild",
+                                          "--mouse", "--step", "vary", "--seed", "3", "--name", name]), 0)
+            a, b = ((Path(folder) / f"{name}.owtr").read_text(encoding="utf-8") for name in ("a", "b"))
+            self.assertEqual(a, b)
+            self.assertEqual(eg.main(["small", str(Path(folder) / "a.owtr")]), 0)
+            text = said.getvalue()
+            small = Path(folder) / "a.txt"
+            small.write_text(text[text.index("mission "):], encoding="utf-8")
+            self.assertEqual(eg.main(["again", str(GAME), str(small)]), 0)
+        self.assertIn("a: 20 of 20 updates, all the same", said.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()
