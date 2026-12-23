@@ -1619,9 +1619,10 @@ typedef struct web_sound {
 static int browser_gets(ow_audio_bridge *bridge, ow_sim *sim, size_t size, web_sound got[BROWSER])
 {
     static char json[16384];
-    const char *at = json;
-    int n = 0;
-    if (ow_audio_bridge_drain_web_events_json(bridge, sim, json, size) != (int)strlen(json) || strlen(json) >= size) return -1;
+    const char *at   = json;
+    const int length = ow_audio_bridge_drain_web_events_json(bridge, sim, json, size);
+    int n            = 0;
+    if (length != (int)strlen(json) || strlen(json) >= size) return -1;
     while ((at = strstr(at + 1, "{\"kind\"")) != NULL && n < BROWSER) {
         web_sound *const g = &got[n];
         n += sscanf(at, "{\"kind\":\"%15[a-z]\",\"sfx_id\":%d,\"positional\":%7[a-z],\"pos\":[%d,%d,%d],"

@@ -50,6 +50,14 @@ set(OW_TEST_GAME_DIR "" CACHE PATH
 
 # Warning flags helper applied to all Phase 3 targets (never third-party deps).
 add_library(ow_warnings INTERFACE)
+# A program has 1 MB of stack on Windows and 8 elsewhere. The simulation takes a
+# third of a megabyte, and a test may have a few of them.
+if(MSVC)
+    add_link_options("$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:/STACK:8388608>")
+elseif(WIN32)
+    add_link_options("$<$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>:-Wl,--stack,8388608>")
+endif()
+
 if(MSVC)
     target_compile_options(ow_warnings INTERFACE /W4)
     target_compile_definitions(ow_warnings INTERFACE _CRT_SECURE_NO_WARNINGS)
