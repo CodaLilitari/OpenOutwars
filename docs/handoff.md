@@ -5,6 +5,40 @@ what does not work yet, what to pick up next, and how to get set up. Read
 [AGENTS.md](../AGENTS.md) first for contribution rules, address conventions,
 and the no-game-files policy.
 
+**22 December 2026** · The original plays whole missions under emulation, and
+the port does the same (#47, by Red).
+
+- **What is new.** `tools/emulate_game.py` runs `outwars.exe` itself, with the
+  game's own files and without Windows, plays a mission with whatever keys it is
+  given, and writes down each update. `compare` plays the same keys in our engine
+  and says what is not the same. It is the game: it plays the eight recordings of
+  the real one with the same outcome in every field
+  ([Whole missions](reverse-engineering.md#whole-missions)).
+- **Where the port stands.** It does the same in all 27 missions of the campaign,
+  for up to a minute of walking, fighting, flying and pressing everything at once,
+  with every weapon in every suit, at the doors, the keys and the lift, and in the
+  effects of the scripts. 96 such runs are in `traces/emulated/`, and the test
+  `phase4_recordings` plays them in nine seconds, where the game's files are.
+- **What that has corrected** is a long list
+  ([What it found](reverse-engineering.md#whole-missions)). To be seen in play:
+  doors open, locked ones want a key, and the lift of oasis7 goes up; lava,
+  currents and updrafts do what they should; the scripts' nukes, bombs, lightning
+  and falling towers are the original's; napalm burns for twenty seconds whoever
+  stands in it; the dead no longer stop shots or lie in the way (#45 had said that
+  they do); he dies in one of six ways, and half the time says something; and suits
+  wear the camouflage of the mission's climate.
+- **Not in it, and next:** the animations inside levels and models. Some of them
+  open doors (Anub01, dead03) or drop shields (dead04), and the port shows only
+  their first frame, so there it may not go on. They also draw random numbers,
+  which is why the recordings of Rag03 stop early.
+- **Before a change to the simulation is merged** the small recordings should be
+  played, and for something new a recording of its own made
+  ([how](traces.md#5-recordings-made-under-emulation)).
+- **To carry on:** the [first two goals](roadmap.md#goal-the-original-under-emulation-plays-the-same)
+  of the roadmap, the same game and the same picture.
+- **The key F** and the bit for it in the agents' interface are gone. They worked
+  switches by a rule of our own, and the original has no such key.
+
 **22 December 2026** · The player's camera is the original's, with all of its
 views (#46, by Red).
 
@@ -45,8 +79,8 @@ original (#45, by Red).
 
 - **What is new.** The player no longer walks through Hydrans, turrets, vehicles
   and dropships. Each is as solid as its model says: he slides along a laborer or
-  a truck as along a wall, a squadmate who has fallen lies in the way, and a
-  queen is in the way until her shell is gone
+  a truck as along a wall, and a queen is in the way until her shell is gone. (Who
+  has fallen is not in the way, as this had it until #47.)
   ([What stops the player's body](reverse-engineering.md#what-stops-the-players-body),
   `ow_col_collide_crowd`).
 - **Against the original.** Its code gives the same contacts in 20,000 scenes
@@ -431,46 +465,27 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
 
 ## What does not work yet and open issues
 
-- **The standalone engine still differs from the original**
-  ([traces.md](traces.md), `python3 tools/replay_traces.py`):
-  - Every squad matches on every tick of all eight recordings. Materialized
-    squads move by their members' class ticks (26 vtables, 21 tick
-    functions; [Unit actors](reverse-engineering.md#unit-actors)). The
-    standalone builds the members and materializes them as the original
-    does, and the classes in the recordings run their own rules on the
-    orders they carry there (`ow_ua_runs_rules` in
-    `src/standalone/ow_unit_actors.c`). Other classes and orders still move
-    the standalone's own way. The "unit is threatened" and "unit receives
-    damage" trigger events come from the class code too.
-  - The actors draw from the game's `rand()`, which the original seeds from its
-    clock. The recorder now writes the generator's state on every tick line and
-    the standalone uses the same generator, resynced per tick in replays
-    ([traces.md](traces.md), section 3). Vespera recorded the eight traces
-    again with it on 15 December
-    ([handoff to Vespera](handoff-vespera-2026-12-15.md)), and once more in
-    round 2 (#33) with the state on either side of the mission load and the
-    mission clock after each tick. The load's draws are ported
-    (`src/standalone/ow_unit_setup.c`): they match the original's code run
-    under emulation for every class and the seven recorded missions, and the
-    load ends on the recorded state in all eight round 2 recordings
-    ([The load's draws](reverse-engineering.md#the-loads-draws)).
-  - In the round 2 recordings, `Mik01_route`'s player matches on all 1,874
-    ticks and wins on the original's tick.
-  - `rag02_idle` reproduces the sideways pushes on ticks 1 and 5.
-    Player health and armour now match through all six hits, starting at tick 165.
-  - `ANUB05_idle`'s first timer trigger came a tick late in the earlier
-    recordings, since a replay cannot rebuild the original's mission clock
-    from the frame times; with round 2's recorded clock it fires on the
-    original's tick ([traces.md](traces.md), section 2).
-  - Structures: the tower fall (`0x426C94`, `0x427324`) and the unlock of
-    `0xFAF` (`0x423768`) are not ported, and a blast damages units by the
-    standalone's own armour rule until the unit classes are ported
-    ([traces.md](traces.md), Stage 6).
-  - `ow_units_core.c` takes unit speeds measured from the traces, not ported
-    from the original's unit movement, and `ow_mission_core.c` covers only the
-    tick order, the mission clock and trigger matching. Treat both as partial.
-  - Eight traces are few. Missions where the driver fights for longer, dies in
-    combat, or uses each suit are not recorded yet.
+- **The standalone engine still differs from the original.** Its simulation does
+  the same as the original under emulation in all 27 missions of the campaign
+  ([Whole missions](reverse-engineering.md#whole-missions)), and matches the eight
+  recordings of the real game on every tick, but for this:
+  - Animations inside levels and models do not run. Some of them open doors and
+    drop shields ([Parts that command
+    others](reverse-engineering.md#parts-that-command-others)), so Anub01, dead03
+    and dead04 may not go on where they should.
+  - The mouse is our own: how far a count of it turns him, that on foot the look
+    up and down springs back, and that there are no keys to aim. The desktop
+    program does not hold the pointer in its window either.
+  - An update takes whole milliseconds, where the original has microseconds.
+  - What the original draws between two updates, for its picture, takes random
+    numbers that the port does not take. A recording says where they stand at the
+    beginning of each update; without that the two go apart after a while
+    ([free runs](traces.md#current-measurements)).
+  - Network games go by rules of our own in much. Players do not stop each other,
+    for one, and pickups come back by a clock of ours.
+  - The picture is far from the original's in many ways ([the
+    goal](roadmap.md#goal-the-picture-is-the-originals)), and so are sounds that go
+    on and on, and the script's changes of music.
 - **The `v0.1.0` release predates these fixes.** Its bundles contain the lobby
   build affected by #8 and lack `LICENSE-ADDENDUM.md`. The release workflow now
   stages and audits the addendum (#13); a new release needs Andrei's approval.
@@ -545,9 +560,9 @@ The steering matches the original on a scripted run under emulation
 (`tools/emulate_steering.py`), and the laborer's rules on 221 steps
 (`tools/emulate_laborer_rules.py`). The berzerkers (types 1150 and 1160)
 run the laborer's rules on Patrol & Evade, Patrol & Defend and Fire On.
-The [19 December review](review-2026-12-19.md#what-to-check-next) lists the next checks. More traces
-(item 4) come next, now that the units match these eight, and the classes and
-orders that no recording shows.
+The [19 December review](review-2026-12-19.md#what-to-check-next) lists the next checks. What came
+after it is at the top of this page, and what is next in the
+[roadmap](roadmap.md#goal-the-original-under-emulation-plays-the-same).
 
 ## Handoff of 15 December 2026 (evening)
 
