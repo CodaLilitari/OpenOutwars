@@ -344,16 +344,16 @@
     "combined_unobserved": 367,
     "by_classification": {
       "mapped original": {
-        "total": 99,
+        "total": 105,
         "observed": 29,
-        "unobserved": 70,
+        "unobserved": 76,
         "observed_in_mission": 4,
         "observed_outside_only": 25
       },
       "unresolved": {
-        "total": 264,
+        "total": 258,
         "observed": 115,
-        "unobserved": 149,
+        "unobserved": 143,
         "observed_in_mission": 0,
         "observed_outside_only": 115
       },

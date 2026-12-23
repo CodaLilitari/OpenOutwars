@@ -5,6 +5,51 @@ what does not work yet, what to pick up next, and how to get set up. Read
 [AGENTS.md](../AGENTS.md) first for contribution rules, address conventions,
 and the no-game-files policy.
 
+**23 December 2026** · The keys and the mouse are the original's, and so is how
+long a frame lasts (#52, by Red).
+
+- **What is new.** How far a count of the mouse turns him and how he leans with it,
+  what it does with his wings out, where he aims and the keys for that, those that
+  take or fire a certain weapon, and the one to turn round ([The player's keys and
+  mouse](reverse-engineering.md#the-players-keys-and-mouse)). What is left of [the
+  goal](roadmap.md#goal-the-original-under-emulation-plays-the-same) are the random
+  numbers that the picture takes, and network games.
+- **To be noticed in play.** Time passes as fast as it should: the desktop had been too
+  slow by as long as it takes to draw, and Android too fast. Each frame lasts as long
+  as in the original, and an update goes on by the time that has passed. The desktop's
+  window keeps the pointer during a mission and gives it back in the menus, which can
+  be clicked now. The view no longer springs back when he looks up or down. With his
+  wings out, up on the keys puts his nose down.
+- **What other keys do now** ([all of them](phase4.md#keys)): the right button is for
+  the jets and not for the second weapon, which has 8. The next weapon is on the full
+  stop, the wheel and the middle button, and no longer on E, which has him aim straight
+  ahead again. The scores have N, because Tab is there to aim. W, A, S and D walk as
+  before; a new page of the options can have them aim as in the original, and sets how
+  fast the mouse is.
+- **How it was checked.** The tool's mouse had never done anything: without a registry
+  the game takes it that there is none. It does now, and a new way to play, `aim`, uses
+  every key for that. The port does the same in 147 recordings with a mouse, in all 27
+  missions, up to a minute long. Nine are in `traces/emulated/aim.txt`.
+  `tests/phase4/test_controls.c` looks up each key in the original's own table, and
+  with a window that nobody sees it points, clicks, turns the wheel, presses keys and
+  plugs in a pad, in the menus and in a mission. The same was tried by hand in a window
+  on a virtual screen, where 150 frames took the 4.84 seconds that they should.
+- **For whoever adds an action:** `ow_sim_input.actions` has 64 bits, and a mouse moves
+  by whole counts. A program that reads its own devices goes through
+  `ow_game_move_mouse`, `ow_game_press_mouse` and `ow_game_read_gamepad`, and asks
+  `ow_frame_timer.h` how long to wait. A client tells the host where he aims, so both
+  need this version (3 of the protocol).
+- **What else has been corrected.** A pad's left stick walked forward when it was moved
+  to the left. A click or a key that is over within one frame counts. Fine wheels lose
+  nothing. Who chooses another folder for the game keeps his other settings. The MCP's
+  `send_input` names what it does not know, and `use`, `reload` and `crouch_toggle`,
+  which never did anything, are gone.
+  On Android a finger reaches the menus, where the touch controls had lain over them.
+- **Not in it:** a stick as the original has it, keys that can be changed, and his
+  upper body, which turns to where he aims.
+- **Next** is [the picture](roadmap.md#goal-the-picture-is-the-originals), beginning
+  with one way through a model.
+
 **23 December 2026** · A sound from beside or behind him is what the original's
 library makes of it (#51, by Red).
 
@@ -534,7 +579,7 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
 - **Phase 2 hook DLL (`src/hook/`, `dinput.dll`):** Runs C replacements inside
   the original 32-bit GOG 1.0 `outwars.exe`. The
   [symbol map](../symbols/outwars_gog_1.00.csv) marks 993 functions as
-  reimplemented through batch 181, and almost 1,600 have a name by now. That is a
+  reimplemented through batch 181, and 1,603 have a name by now. That is a
   count of names, not a share of the whole binary. [coverage-audit.md](coverage-audit.md) measures it in
   bytes: 381,737 of the 1,046,722 bytes of game code (36%) are replaced, out of
   3,171 functions recovered from the exe (`tools/code_coverage_audit.py`). With the settings
@@ -598,10 +643,6 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
   the same as the original under emulation in all 27 missions of the campaign
   ([Whole missions](reverse-engineering.md#whole-missions)), and matches the eight
   recordings of the real game on every tick, but for this:
-  - The mouse is our own: how far a count of it turns him, that on foot the look
-    up and down springs back, and that there are no keys to aim. The desktop
-    program does not hold the pointer in its window either.
-  - An update takes whole milliseconds, where the original has microseconds.
   - What the original draws between two updates, for its picture, takes random
     numbers that the port does not take. A recording says where they stand at the
     beginning of each update; without that the two go apart after a while

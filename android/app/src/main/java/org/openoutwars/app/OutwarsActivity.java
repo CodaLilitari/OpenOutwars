@@ -88,6 +88,8 @@ public class OutwarsActivity extends SDLActivity {
     public static native void nativeSetDataDir(String internalFilesDir);
     public static native void nativeOnAssetPathSelected(String localPath);
     public static native void nativeSetTouchInput(int actionsMask, float lookDx, float lookDy);
+    /** Whether a menu is open, which a finger points at. */
+    public static native boolean nativeInMenu();
     public static native void nativeSelectVisualMode(int mode);
     public static native String nativeUpdaterGetVersion();
     public static native String nativeUpdaterEvaluateReleaseJson(String releaseJson, boolean prerelease);
@@ -161,6 +163,15 @@ public class OutwarsActivity extends SDLActivity {
                     nativeSetTouchInput(actionsMask, lookDx, lookDy);
                 } catch (UnsatisfiedLinkError ignored) {
                     /* Native library still initializing */
+                }
+            }
+
+            @Override
+            public boolean inMenu() {
+                try {
+                    return nativeInMenu();
+                } catch (UnsatisfiedLinkError ignored) {
+                    return false;
                 }
             }
         });

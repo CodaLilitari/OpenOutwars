@@ -12,7 +12,7 @@
  *   - cmake/Stage2_MpDogfood.cmake (defines OW_STAGE2_HAVE_MP_PROTO=1)
  *
  * Wire protocol over ow_net_transport ("ow-rel" reliable + "ow-unrel" 30Hz unreliable):
- *   - Magic: 0x4F575032 ("OWP2"), version 2, 12-byte little-endian header
+ *   - Magic: 0x4F575032 ("OWP2"), version 3, 12-byte little-endian header
  *   - Reliable:   HELLO, WELCOME, MISSION_CHANGE, LOADOUT, SPAWN, DAMAGE_EVENT,
  *                 KILL_EVENT, FLAG_EVENT, SCORE_SYNC, CHAT, MATCH_END
  *   - Unreliable: CLIENT_INPUT (seq, actions, yaw, pitch, weapon_slot),
@@ -31,7 +31,7 @@ extern "C" {
 #endif
 
 #define OW_NET_PROTO_MAGIC        0x4F575032u /* "OWP2" */
-#define OW_NET_PROTO_VERSION      2u
+#define OW_NET_PROTO_VERSION      3u
 #define OW_NET_PROTO_HEADER_BYTES 12u
 #define OW_NET_SNAP_HZ            30u
 #define OW_NET_MAX_SNAP_PROJS     32u
@@ -95,9 +95,10 @@ typedef struct ow_msg_loadout {
 
 typedef struct ow_msg_client_input {
     uint32_t seq;
-    uint32_t actions;
+    uint64_t actions;
     float    yaw_deg;
     float    pitch_deg;
+    int16_t  aim[2];       /* how far he aims away from that, down and to the right, in 4096ths */
     int32_t  weapon_slot;
     uint32_t client_tick;
 } ow_msg_client_input;

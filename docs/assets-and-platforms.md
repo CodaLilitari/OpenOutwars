@@ -43,6 +43,8 @@ OpenOutwars stores user settings and asset paths atomically in `config.ini`:
 | **Linux** | `$XDG_CONFIG_HOME/openoutwars/config.ini` (or `~/.config/openoutwars/config.ini`) | `$XDG_DATA_HOME/openoutwars/game` (or `~/.local/share/openoutwars/game`) |
 | **Android** | `<app filesDir>/config.ini` (`$OW_ANDROID_DATA_DIR`) | `<app filesDir>/game` |
 
+It has the game's folder or image under `[assets]`, the way to draw and the sound under `[runtime]`, how fast the mouse is and what W, A, S and D do under `[controls]` ([the page for them](phase4.md#keys)), and the update checks under `[updates]`. Who chooses another folder in the menus keeps the rest.
+
 Environment variable overrides (useful for portable installs and CI):
 - `OW_GAME_DIR` — highest-priority retail Outwars folder override
 - `OW_CONFIG_DIR` — override `config.ini` directory

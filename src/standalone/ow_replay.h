@@ -33,9 +33,9 @@ extern "C" {
 
 typedef struct ow_replay_keyframe {
     uint64_t frame;
-    uint32_t actions;
-    float    mouse_dx;
-    float    mouse_dy;
+    uint64_t actions;
+    int32_t  mouse_dx;
+    int32_t  mouse_dy;
     uint32_t dt_ms; /* 0 = use default dt_ms */
 } ow_replay_keyframe;
 

@@ -5,6 +5,7 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -128,14 +129,24 @@ static int parse_u32_tok(const char **pp, uint32_t *out)
     return 0;
 }
 
-static int parse_hex_tok(const char **pp, uint32_t *out)
+static int parse_hex64_tok(const char **pp, uint64_t *out)
 {
     const char *p = skip_ws(*pp);
     char *end;
-    unsigned long v;
+    unsigned long long v;
     if (p[0] != '0' || p[1] != 'x' || !isxdigit((unsigned char)p[2])) return -1;
-    v = strtoul(p, &end, 16);
-    if (end - p > 10 || !tok_end(*end)) return -1; /* at most 8 hex digits */
+    v = strtoull(p, &end, 16);
+    if (end - p > 18 || !tok_end(*end)) return -1; /* at most 16 hex digits */
+    *out = (uint64_t)v;
+    *pp = end;
+    return 0;
+}
+
+static int parse_hex_tok(const char **pp, uint32_t *out)
+{
+    const char *p = skip_ws(*pp), *end = p;
+    uint64_t v;
+    if (parse_hex64_tok(&end, &v) != 0 || end - p > 10) return -1; /* at most 8 of them */
     *out = (uint32_t)v;
     *pp = end;
     return 0;
@@ -226,7 +237,7 @@ static int parse_tick_line(const char *line, ow_trace_frame *fr)
     if (parse_u32_tok(&p, &fr->tick) != 0 || fr->tick > INT32_MAX) return -1;
     if (parse_i32_tok(&p, &fr->dt_ticks) != 0) return -1;
     if (parse_u32_tok(&p, &fr->dt_us) != 0) return -1;
-    if (parse_hex_tok(&p, &fr->actions) != 0) return -1;
+    if (parse_hex64_tok(&p, &fr->actions) != 0) return -1;
     if (parse_i32_tok(&p, &fr->mouse_dx) != 0) return -1;
     if (parse_i32_tok(&p, &fr->mouse_dy) != 0) return -1;
     if (parse_i32_tok(&p, &fr->pos[0]) != 0) return -1;
@@ -509,7 +520,7 @@ static int32_t i32_abs_diff(int32_t a, int32_t b)
 
 void ow_trace_capture_sim_frame(const ow_sim *sim, uint32_t tick,
                                 int32_t dt_ticks, uint32_t dt_us,
-                                uint32_t actions, int32_t mdx, int32_t mdy,
+                                uint64_t actions, int32_t mdx, int32_t mdy,
                                 const uint32_t *prev_trig_counts,
                                 ow_trace_frame *out)
 {
@@ -632,9 +643,9 @@ size_t ow_trace_format_frame(char *buf, size_t cap, const ow_trace_frame *fr)
         pos += (size_t)n;                                                  \
     } while (0)
 
-    TR_PUT("T %u %d %u 0x%x %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d 0x%x %d | ",
+    TR_PUT("T %u %d %u 0x%" PRIx64 " %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d 0x%x %d | ",
            (unsigned)fr->tick, (int)fr->dt_ticks, (unsigned)fr->dt_us,
-           (unsigned)fr->actions, (int)fr->mouse_dx, (int)fr->mouse_dy,
+           fr->actions, (int)fr->mouse_dx, (int)fr->mouse_dy,
            (int)fr->pos[0], (int)fr->pos[1], (int)fr->pos[2],
            (int)fr->yaw, (int)fr->pitch, (int)fr->roll,
            (int)fr->vel[0], (int)fr->vel[1], (int)fr->vel[2],
@@ -972,6 +983,19 @@ int ow_trace_compare_frames(const ow_trace_frame *orig,
     return (mask != 0u) ? 1 : 0;
 }
 
+/* The recorder has one bit for each pair of the original's actions of which one is for him on foot
+ * and one for his wings, as his body reads them (0x428B0C to 0x428C1C) */
+static uint64_t trace_actions(uint64_t bits)
+{
+    static const uint64_t WINGS[6] = {OW_SIM_ACT_NOSE_UP, OW_SIM_ACT_NOSE_DOWN, OW_SIM_ACT_ROLL_LEFT,
+                                      OW_SIM_ACT_ROLL_RIGHT, OW_SIM_ACT_BANK_LEFT, OW_SIM_ACT_BANK_RIGHT};
+    uint64_t acts = bits;
+    int k;
+    for (k = 0; k < 6; k++)
+        if (bits & OW_SIM_ACT(k)) acts |= WINGS[k];
+    return acts;
+}
+
 int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
                          const ow_trace_diff_opts *opts,
                          ow_trace_diff_report *out_report)
@@ -1067,9 +1091,9 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
         /* OW_TR_DRIVER_IDLE through OW_TR_DRIVER_SCRIPT inject the merged
          * keys after the device poll. Manual recordings keep live input. */
         in.scripted = trace->driver_id >= 0 && trace->driver_id <= 2;
-        in.actions  = orig->actions;
-        in.mouse_dx = (float)orig->mouse_dx;
-        in.mouse_dy = (float)orig->mouse_dy;
+        in.actions  = trace_actions(orig->actions);
+        in.mouse_dx = orig->mouse_dx;
+        in.mouse_dy = orig->mouse_dy;
         if (orig->actions & OW_SIM_ACT_CAMERA_TOGGLE) {
             /* The recorder's bit is the key for the view before (0x49), and a
              * key goes before the action. */

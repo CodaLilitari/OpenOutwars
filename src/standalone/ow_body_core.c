@@ -1320,6 +1320,134 @@ static void body_posture_step(ow_body_state *b, int input, int32_t dt, int landi
 }
 
 /* ---------------------------------------------------------------------------
+ * The mouse and the keys (0x4289AF to 0x428C1C)
+ * --------------------------------------------------------------------------- */
+
+/* What turns him one way or the other: 1 from a key, or as far as the mouse has gone, which
+ * counts before the keys. One count of it alone does nothing but keep him from what he does when
+ * nothing turns him. The original has a byte for it. More than 127 in an update turned him any
+ * way there, and does not here. */
+typedef struct body_press {
+    int32_t by;
+    int     mouse;
+} body_press;
+
+static body_press body_pressed(int key, int32_t mouse)
+{
+    const body_press p = {mouse != 0 ? mouse : key != 0, mouse != 0};
+    return p;
+}
+
+static ow_body_mouse body_mouse(int32_t dx, int32_t dy)
+{
+    const int32_t most = 1000; /* half a turn */
+    ow_body_mouse m;
+    if (dx > most) dx = most;
+    if (dx < -most) dx = -most;
+    if (dy > most) dy = most;
+    if (dy < -most) dy = -most;
+    m.left  = dx < 0 ? -dx : 0;
+    m.right = dx > 0 ? dx : 0;
+    m.up    = dy < 0 ? -dy : 0;
+    m.down  = dy > 0 ? dy : 0;
+    return m;
+}
+
+/* He leans to the side to which the mouse turns him, the more the faster it goes */
+static void body_lean_by_mouse(ow_body_state *b, int right, int32_t by, int32_t most, int32_t scale)
+{
+    const int32_t lean = ((by < most ? by : most) << 12) / 360;
+    b->angles[1] = (int16_t)ow_body_approach_i32(b->angles[1], right ? -lean : lean, 10, scale);
+}
+
+/* On foot (0x42D930): two 4096ths of a turn for each count */
+static void body_turn_by_mouse(ow_body_state *b, const body_press turn[2], int32_t scale)
+{
+    int k;
+    b->angles[2]  = (int16_t)(b->angles[2] + 2 * (turn[1].by - turn[0].by));
+    b->ang_vel[2] = 0;
+    b->turn_l     = turn[0].by != 0;
+    b->turn_r     = turn[1].by != 0;
+    if (b->own_eyes || (b->airborne == 0u && b->walk_speed >= b->vel[1])) return;
+    for (k = 0; k < 2; k++)
+        if (turn[k].by != 0) body_lean_by_mouse(b, k, turn[k].by, b->airborne != 0u ? 85 : 42, scale);
+}
+
+/* The same by the keys (0x42DD84). In a grip the last ones go on (0x42AC1C). */
+static void body_turn_by_keys(ow_body_state *b, int left, int right, int adrift, int32_t scale)
+{
+    /* he does not lean in the view from his eyes (0x42DDEC) */
+    const int leans = (!b->own_eyes || adrift) && (b->airborne != 0u || b->vel[1] > b->walk_speed);
+    const int32_t rate = b->airborne != 0u ? b->air_yaw_rate : b->ground_yaw_rate;
+    int k;
+    b->turn_l = left && !right;
+    b->turn_r = right != 0;
+    for (k = 0; k < 2; k++) {
+        if (!(k ? right : left)) continue;
+        b->ang_vel[2] = ow_body_approach_i32(b->ang_vel[2], k ? rate : -rate, b->airborne != 0u ? 10 : 6, scale);
+        if (leans)
+            b->angles[1] = (int16_t)ow_body_approach_i32((int32_t)b->angles[1], k ? -0x1DD : 0x1DD,
+                                                         adrift && k && b->airborne != 0u ? 6 : 10, scale); /* 0x42ACD7 */
+    }
+}
+
+/* With his wings out (0x42BF94): one for each count, and up to a third less the faster he flies */
+static void body_bank_by_mouse(ow_body_state *b, int32_t bank[2], int32_t scale)
+{
+    int k;
+    for (k = 0; k < 2; k++) bank[k] -= bank[k] * b->vel[1] / b->glider_max / 3;
+    b->angles[2]  = (int16_t)(b->angles[2] + bank[1] - bank[0]);
+    b->ang_vel[2] = 0;
+    for (k = 0; k < 2; k++) {
+        if (bank[k] == 0 || b->glider_inverted || b->glider_roll_lock || b->glider_flip) continue;
+        b->ang_vel[1] = 0;
+        body_lean_by_mouse(b, k, bank[k], 85, scale);
+    }
+}
+
+/* And by the keys (0x42C314). Upside down neither does anything. */
+static void body_bank_by_keys(ow_body_state *b, int left, int right, int32_t scale)
+{
+    const int16_t rate = (int16_t)(b->air_yaw_rate - ((b->air_yaw_rate * b->vel[1]) / b->glider_max) / 3);
+    int k;
+    for (k = 0; k < 2; k++) {
+        if (!(k ? right : left)) continue;
+        b->ang_vel[2] = ow_body_approach_i32(b->ang_vel[2], k ? rate : -(int32_t)rate, 10, scale);
+        if (b->glider_roll_lock || b->glider_flip) continue;
+        b->ang_vel[1] = 0;
+        b->angles[1]  = (int16_t)ow_body_approach_i32((int32_t)b->angles[1], k ? -0x31C : 0x31C, 10, scale);
+    }
+}
+
+/* Where he aims (0x46F2C5 to 0x46F658): the mouse, or how far it has gone down when nothing else
+ * has taken that, and the keys take it away from where he looks, up to 88 degrees. In a grip he can
+ * only bring it back. */
+static void body_aims(ow_body_state *b, uint64_t keys, int32_t down, int adrift, int32_t scale)
+{
+    const int32_t step = 8 * (scale > 0 && scale < 60 ? 60 / scale : 1), most = 1000; /* 0x47119B */
+    int k;
+    if (b->death_timer_4610 != 0) {
+        /* he is dead */
+    } else if ((keys & OW_SIM_ACT_AIM_CENTER) != 0u) {
+        memset(b->aim_off, 0, sizeof b->aim_off);
+    } else if (b->aim_only || b->aim_free) {
+        b->aim_off[0] += b->look.down - b->look.up;
+        b->aim_off[2] += b->look.right - b->look.left;
+    } else if (!adrift) {
+        b->aim_off[0] += down;
+        if ((keys & OW_SIM_ACT_AIM_UP) != 0u) b->aim_off[0] -= step;
+        if ((keys & OW_SIM_ACT_AIM_DOWN) != 0u) b->aim_off[0] += step;
+        if ((keys & OW_SIM_ACT_AIM_LEFT) != 0u) b->aim_off[2] -= step;
+        if ((keys & OW_SIM_ACT_AIM_RIGHT) != 0u) b->aim_off[2] += step;
+    }
+    for (k = 0; k < 3; k++) {
+        if (b->aim_off[k] > most) b->aim_off[k] = most;
+        if (b->aim_off[k] < -most) b->aim_off[k] = -most;
+        b->aim[k] = (int16_t)(b->angles[k] + b->aim_off[k]);
+    }
+}
+
+/* ---------------------------------------------------------------------------
  * Main Control Tick: 0x428980 (player_body_control_tick, mission.c:24065-25370)
  * --------------------------------------------------------------------------- */
 
@@ -1329,9 +1457,9 @@ void ow_body_control_tick(ow_body_state *b,
                           int32_t max_fuel,
                           int jets_enabled,
                           int anti_jump_active,
-                          uint32_t actions,
-                          float mouse_dx,
-                          float mouse_dy,
+                          uint64_t actions,
+                          int32_t mouse_dx,
+                          int32_t mouse_dy,
                           int is_local_slot,
                           const ow_body_clock *clk,
                           const ow_dpc_scene *scene,
@@ -1348,6 +1476,8 @@ void ow_body_control_tick(ow_body_state *b,
     float   f60      = (clk != NULL)                      ? clk->frames_60hz : 0.0f;
     uint32_t fcnt    = (clk != NULL)                      ? clk->frame_count : 0u;
     int32_t fuel     = (fuel_inout != NULL) ? *fuel_inout : 0;
+    const uint64_t keys = actions;
+    ow_body_mouse mouse = body_mouse(mouse_dx, mouse_dy);
 
     /* Action byte mappings matching src/hook/trace.c:952-975 & mission.c:24087-24112 */
     int landing = 0;
@@ -1355,13 +1485,13 @@ void ow_body_control_tick(ow_body_state *b,
     int k_jet    = ((actions & OW_SIM_ACT_JUMP)   != 0u && jets_enabled && !anti_jump_active) ? 1 : 0; /* body[0x3B] */
     int k_fwd    = ((actions & OW_SIM_ACT_FORWARD)      != 0u) ? 1 : 0;
     int k_back   = ((actions & OW_SIM_ACT_BACK)         != 0u) ? 1 : 0;
-    int k_turn_l = ((actions & OW_SIM_ACT_TURN_LEFT)    != 0u) ? 1 : 0;
-    int k_turn_r = ((actions & OW_SIM_ACT_TURN_RIGHT)   != 0u) ? 1 : 0;
     int k_strf_l = ((actions & OW_SIM_ACT_STRAFE_LEFT)  != 0u) ? 1 : 0;
     int k_strf_r = ((actions & OW_SIM_ACT_STRAFE_RIGHT) != 0u) ? 1 : 0;
     int k_fire   = ((actions & OW_SIM_ACT_FIRE_PRIMARY) != 0u) ? 1 : 0;
 
-    int gliding, adrift, n;
+    int gliding, adrift, n, turned[2], turns;
+    int32_t down;
+    body_press turn[2], nose[2]; /* to the left and to the right, and up (+0x47) and down (+0x48) */
     /* The number under which his jets are heard (0x42AA26, 0x42F6B1). Under 1 they
      * fall silent once, under the others in every update (0x42A225, 0x42B12A). */
     int32_t slot, jets;
@@ -1376,9 +1506,46 @@ void ow_body_control_tick(ow_body_state *b,
     adrift = b->held != 0u;
     slot   = ctx != NULL ? ctx->slot : 0;
     jets   = is_local_slot && !adrift ? 1 : slot + 10;
+
+    /* While he only aims with it, the mouse does nothing else */
+    if (!adrift && (keys & OW_SIM_ACT_AIM_TOGGLE) != 0u) {
+        if (b->aim_key == 0u) b->aim_free = b->aim_free == 0u;
+        b->aim_key = 1u;
+    } else {
+        b->aim_key = 0u;
+    }
+    b->aim_only = !adrift && (keys & OW_SIM_ACT_AIM_ONLY) != 0u;
+    if (b->aim_only || b->aim_free) {
+        b->look = adrift ? body_mouse(0, 0) : mouse;
+        mouse   = body_mouse(0, 0);
+    }
+    down = gliding ? 0 : mouse.down - mouse.up; /* on foot nothing else takes that */
+    /* +0x43 and +0x44 are the keys of somebody on foot. Whoever falls to his death still has them,
+     * and they keep him from being turned along what he touches (0x428C1D). */
+    turned[0] = !gliding && !adrift && ((keys & OW_SIM_ACT_TURN_LEFT) != 0u || mouse.left != 0);
+    turned[1] = !gliding && !adrift && ((keys & OW_SIM_ACT_TURN_RIGHT) != 0u || mouse.right != 0);
+    if (ctx != NULL && ctx->helpless) {
+        actions = 0u;
+        mouse   = body_mouse(0, 0);
+        k_walk  = k_jet = k_fwd = k_back = k_strf_l = k_strf_r = k_fire = 0;
+    }
+
+    turn[0] = body_pressed((actions & (gliding ? OW_SIM_ACT_BANK_LEFT : OW_SIM_ACT_TURN_LEFT)) != 0u, mouse.left);
+    turn[1] = body_pressed((actions & (gliding ? OW_SIM_ACT_BANK_RIGHT : OW_SIM_ACT_TURN_RIGHT)) != 0u, mouse.right);
+    nose[0] = body_pressed((actions & OW_SIM_ACT_NOSE_UP) != 0u, mouse.down);
+    nose[1] = body_pressed((actions & OW_SIM_ACT_NOSE_DOWN) != 0u, mouse.up);
+    if (gliding) {
+        k_fwd    = nose[0].by != 0;
+        k_back   = nose[1].by != 0;
+        k_strf_l = (actions & OW_SIM_ACT_ROLL_LEFT) != 0u;
+        k_strf_r = (actions & OW_SIM_ACT_ROLL_RIGHT) != 0u;
+        if (k_back && !adrift) b->nose_by_mouse = (uint8_t)nose[1].mouse;
+    }
     if (adrift) {
-        k_turn_l = b->turn_l;
-        k_turn_r = b->turn_r;
+        turn[0]  = body_pressed(b->turn_l, 0);
+        turn[1]  = body_pressed(b->turn_r && (gliding || !b->turn_l), 0);
+        nose[0]  = body_pressed(b->pitch_u, 0);
+        nose[1]  = body_pressed(b->pitch_d, 0);
         k_strf_l = gliding ? b->roll_l : b->strafe_l;
         k_strf_r = gliding ? b->roll_r : b->strafe_r;
         k_fwd    = gliding ? b->pitch_u : (b->walk_flag || b->run_flag) && !b->back_flag;
@@ -1389,49 +1556,36 @@ void ow_body_control_tick(ow_body_state *b,
     }
     b->roll_keys = (uint8_t)(gliding && !adrift && (k_strf_l || k_strf_r));
 
-    /* Standalone mouse delta support (preserves exact mouse_dx * 0.25f, mouse_dy * 0.20f) */
-    if (b->dead == 0u) {
-        if (isfinite(mouse_dx) && mouse_dx != 0.0f) {
-            double dyaw_steps = (double)mouse_dx * 0.25 * (4096.0 / 360.0);
-            b->angles[2]  = ow_body_angle_wrap_16((int32_t)b->angles[2] + b_d_to_i32((double)llround(dyaw_steps)));
-            b->ang_vel[2] = 0;
-        }
-        if (isfinite(mouse_dy) && mouse_dy != 0.0f) {
-            /* Standalone mouse_dy: +dy pitches down -> +ow_pitch */
-            double dpitch_steps = (double)mouse_dy * 0.20 * (4096.0 / 360.0);
-            int32_t np = (int32_t)b->angles[0] + b_d_to_i32((double)llround(dpitch_steps));
-            if (np > 0x355)  np = 0x355;  /* +75 deg */
-            if (np < -0x355) np = -0x355; /* -75 deg */
-            b->angles[0]  = (int16_t)np;
-            b->ang_vel[0] = 0;
-        }
-    }
-
     /* Movement control: Glider (body[0x05] != 0) vs Walking/Jumpjet (body[0x05] == 0).
      * What reads a pair of opposite keys (0x42C314, 0x42CAE4, 0x42D094 and
-     * 0x42DD84) takes both of them, but it is called for each that is down. */
+     * 0x42DD84), or the mouse, takes both of them, but it is called for each that is down. */
     if (b->glider_active != 0u) {
         if (b->dead != 0u) {
             body_dead_tick(b, pos, scale, ctx, is_local_slot ? 1 : slot + 10);
         } else {
-            /* Glider yaw (0x42C314, mission.c:21855-21894 & 24120-24166) */
-            int32_t turn_rate = b->air_yaw_rate -
-                ((b->air_yaw_rate * b->vel[1]) / b->glider_max) / 3;
-            int16_t tr16 = (int16_t)turn_rate;
-
-            b->turn_l = k_turn_l && b->glider_inverted == 0u;
-            b->turn_r = k_turn_r && b->glider_inverted == 0u;
-            for (n = 0; n < (adrift ? 1 : b->turn_l + b->turn_r); n++) {
-                for (int right = 0; right < 2; right++) {
-                    if (!(right ? k_turn_r : k_turn_l)) continue;
-                    b->ang_vel[2] = ow_body_approach_i32(b->ang_vel[2], right ? tr16 : -(int32_t)tr16, 10, scale);
-                    if (b->glider_roll_lock != 0u || b->glider_flip != 0u) continue;
-                    b->ang_vel[1] = 0;
-                    b->angles[1]  = (int16_t)ow_body_approach_i32((int32_t)b->angles[1], right ? -0x31C : 0x31C, 10, scale);
+            /* To the left and to the right (0x428C53 to 0x428E35) */
+            int32_t bank[2] = {turn[0].by, turn[1].by};
+            if (adrift) {
+                b->turn_l = b->turn_l && !b->glider_inverted;
+                b->turn_r = b->turn_r && !b->glider_inverted;
+                body_bank_by_keys(b, b->turn_l, b->turn_r, scale);
+                turns = b->turn_l || b->turn_r;
+            } else {
+                for (n = 0; n < 2; n++) {
+                    const int banks = bank[n] != 0 && !b->glider_inverted;
+                    *(n ? &b->turn_r : &b->turn_l) = (uint8_t)banks;
+                    if (banks && bank[n] > 1) {
+                        body_bank_by_mouse(b, bank, scale);
+                    } else if (banks && !turn[n].mouse) {
+                        bank[0] = turn[0].by;
+                        bank[1] = turn[1].by;
+                        body_bank_by_keys(b, bank[0] != 0, bank[1] != 0, scale);
+                    }
                 }
+                turns = turn[0].by != 0 || turn[1].by != 0;
             }
 
-            if (!k_turn_l && !k_turn_r) {
+            if (!turns) {
                 if (b->ang_vel[2] != 0) {
                     b->ang_vel[2] = ow_body_approach_i32(b->ang_vel[2], 0, 0x1A, scale);
                 }
@@ -1440,19 +1594,24 @@ void ow_body_control_tick(ow_body_state *b,
                 }
             }
 
-            /* Glider pitch (0x42CAE4, mission.c:21897-21918 & 24169-24252)
-             * Note: k_fwd -> 0x29 (body[0x47] pull nose up), k_back -> 0x28 (body[0x48] nose down) */
+            /* Up (0x47, the action 0x29) and down (0x48, 0x28): 0x42CAE4, mission.c:21897-21918 & 24169-24252 */
             if (b->glider_inverted == 0u) {
                 b->pitch_u = k_fwd && !k_walk;
                 b->pitch_d = k_back != 0;
-                /* with both keys down his nose goes up, and that twice as fast */
-                for (n = 0; n < b->pitch_u + b->pitch_d; n++) {
+                for (n = 0; n < 2; n++) {
+                    /* with both keys down his nose goes up, and that twice as fast */
                     const int up = b->pitch_u != 0u && (n == 0 || !adrift);
-                    b->ang_vel[0] = ow_body_approach_i32(b->ang_vel[0], up ? -b->glider_pitch_rate : b->glider_pitch_rate,
-                                                         10, scale);
+                    if (!(n ? b->pitch_d : b->pitch_u)) continue;
+                    if (nose[n].by > 1) {
+                        b->angles[0]  = (int16_t)(b->angles[0] + nose[1].by - nose[0].by);
+                        b->ang_vel[0] = ow_body_approach_i32(b->ang_vel[0], 0, 10, scale);
+                    } else if (!nose[n].mouse) {
+                        b->ang_vel[0] = ow_body_approach_i32(b->ang_vel[0], up ? -b->glider_pitch_rate : b->glider_pitch_rate,
+                                                             10, scale);
+                    }
                 }
                 /* Exact 0x428980 line 24228: damps vpitch when neither yaw key is held! */
-                if (!k_turn_l && !k_turn_r && b->ang_vel[0] != 0 &&
+                if (!turns && b->ang_vel[0] != 0 &&
                     b->glider_stalled == 0u && b->glider_inverted == 0u) {
                     b->ang_vel[0] = ow_body_approach_i32(b->ang_vel[0], 0, 0x1A, scale);
                 }
@@ -1460,6 +1619,8 @@ void ow_body_control_tick(ow_body_state *b,
                 b->ang_vel[0] = ow_body_approach_i32(b->ang_vel[0], -b->glider_pitch_rate, 2, scale);
                 if (adrift) {
                     /* 0x429FD1 leaves that out */
+                } else if (b->nose_by_mouse && nose[1].by <= 50) {
+                    /* a small move of the mouse does not turn him over (0x429208) */
                 } else if (k_strf_l || k_back) {
                     body_glider_flip_angles(b, 0);
                 } else if (k_strf_r) {
@@ -1469,7 +1630,7 @@ void ow_body_control_tick(ow_body_state *b,
 
             /* Glider roll (0x42D094, mission.c:21921-21944 & 24255-24325) */
             if (b->glider_inverted == 0u && b->glider_roll_lock == 0u &&
-                b->glider_stalled == 0u && !k_turn_l && !k_turn_r) {
+                b->glider_stalled == 0u && !turns) {
                 b->roll_l = k_strf_l != 0;
                 b->roll_r = k_strf_r != 0;
                 for (n = 0; n < (adrift ? 1 : b->roll_l + b->roll_r); n++) {
@@ -1485,7 +1646,7 @@ void ow_body_control_tick(ow_body_state *b,
                 }
             }
 
-            if ((!k_turn_l && !k_turn_r && !k_strf_l && !k_strf_r && b->glider_stalled == 0u) ||
+            if ((!turns && !k_strf_l && !k_strf_r && b->glider_stalled == 0u) ||
                 b->glider_roll_lock != 0u) {
                 b->ang_vel[1] = ow_body_approach_i32(b->ang_vel[1], 0, 0x0A, scale);
                 b->angles[1]  = (int16_t)ow_body_approach_i32((int32_t)b->angles[1], 0, 0x0A, scale);
@@ -1563,26 +1724,22 @@ void ow_body_control_tick(ow_body_state *b,
             b->ang_vel[0] = (int32_t)(int16_t)ow_body_approach_i32(b->ang_vel[0], 0, 0x1A, scale);
             b->angles[0]  = (int16_t)ow_body_approach_i32((int32_t)b->angles[0], 0, 6, scale);
 
-            /* Turn left / right (0x42DD84, mission.c:21947-22014 & 24596-24652). He
-             * leans to that side, but not in the view from his eyes (0x42DDEC). */
-            const int leans = (!b->own_eyes || adrift) && (b->airborne != 0u || b->vel[1] > b->walk_speed);
-            b->turn_r = k_turn_r != 0;
-            b->turn_l = k_turn_l && !k_turn_r;
-            for (n = 0; n < (adrift ? 1 : (k_turn_l != 0) + (k_turn_r != 0)); n++) {
-                for (int right = 0; right < 2; right++) {
-                    const int32_t rate = b->airborne != 0u ? b->air_yaw_rate : b->ground_yaw_rate;
-                    if (!(right ? k_turn_r : k_turn_l)) continue;
-                    b->ang_vel[2] = ow_body_approach_i32(b->ang_vel[2], right ? rate : -rate,
-                                                         b->airborne != 0u ? 10 : 6, scale);
-                    if (leans) b->angles[1] = (int16_t)ow_body_approach_i32(
-                        (int32_t)b->angles[1], right ? -0x1DD : 0x1DD,
-                        adrift && right && b->airborne != 0u ? 6 : 10, scale); /* 0x42ACD7 */
+            /* Turn left / right (mission.c:21947-22014 & 24596-24652) */
+            if (adrift) {
+                body_turn_by_keys(b, turn[0].by != 0, turn[1].by != 0, 1, scale);
+            } else {
+                for (n = 0; n < 2; n++) {
+                    if (turn[n].by == 0)
+                        *(n ? &b->turn_r : &b->turn_l) = 0u;
+                    else if (turn[n].by > 1)
+                        body_turn_by_mouse(b, turn, scale);
+                    else if (!turn[n].mouse)
+                        body_turn_by_keys(b, turn[0].by != 0, turn[1].by != 0, 0, scale);
                 }
             }
+            turns = turn[0].by != 0 || turn[1].by != 0;
 
-            if ((!k_turn_l && !k_turn_r) ||
-                (b->strafe_l != 0u && !k_turn_r) ||
-                (b->strafe_r != 0u && !k_turn_l)) {
+            if (!turns || (b->strafe_l != 0u && turn[1].by == 0) || (b->strafe_r != 0u && turn[0].by == 0)) {
                 if (b->ang_vel[2] != 0) {
                     b->ang_vel[2] = ow_body_approach_i32(
                         b->ang_vel[2], 0, b->airborne != 0u ? 0x1A : 0x28, scale);
@@ -1700,6 +1857,19 @@ void ow_body_control_tick(ow_body_state *b,
                 b->pitch_tilt = ow_body_approach_i32(b->pitch_tilt, 0, 2, scale);
             }
 
+            /* He turns round, all at once, and does so with his feet afterwards (0x42A9A5) */
+            if (!adrift && (actions & OW_SIM_ACT_QUICK_TURN) != 0u && b->quickturn == 0u) {
+                b->quickturn     = 1u;
+                b->quickturn_cnt = 0;
+                b->angles[2]     = (int16_t)(b->angles[2] + 0x800);
+            }
+            if (!adrift && b->quickturn != 0u) {
+                b->quickturn_cnt = (int16_t)(b->quickturn_cnt + dt_ticks);
+                b->view_rate     = 2;
+                ev->quick_turn   = 1;
+                if (b->quickturn_cnt > 100) b->quickturn = 0u;
+            }
+
             /* Jumpjet thrust / recharge / gravity (mission.c:24814-24868) */
             if (k_jet && b->dead == 0u && (fuel > 0 || b->infinite_fuel != 0u || adrift)) {
                 b->walk_flag  = 0u;
@@ -1709,7 +1879,7 @@ void ow_body_control_tick(ow_body_state *b,
                 body_sound(ctx, 1, 0x52, jets, -1);
                 b->jet_active = 1u;
                 b->vel[2] = ow_body_approach_i32(b->vel[2], b->air_speed, 6, scale);
-                if (k_fwd || k_back || k_turn_l || k_turn_r || adrift) {
+                if (k_fwd || k_back || turns || adrift) {
                     b->move_angles[2] = (int16_t)ow_body_angle_approach_i16(
                         (int32_t)b->move_angles[2], (int32_t)b->angles[2], 0x12, scale);
                 }
@@ -1747,13 +1917,7 @@ void ow_body_control_tick(ow_body_state *b,
 
     body_angles_integrate(b, f60);
     body_pos_integrate(b, pos, f60, scale);
-    /* +0x43 and +0x44 are the keys of somebody on foot. With his wings out he
-     * is turned along what he touches even while he steers (0x428C1D). Whoever
-     * falls to his death still has the keys, and they keep him from it. */
-    if (ctx != NULL) actions |= ctx->keys;
-    const uint32_t turns = (gliding || adrift) ? 0u : actions;
-    body_physics_collide(b, pos, (turns & OW_SIM_ACT_TURN_LEFT) != 0u, (turns & OW_SIM_ACT_TURN_RIGHT) != 0u, scale,
-                         dt_ticks, scene, ramps, rng_fn, rng_user, ctx, ev);
+    body_physics_collide(b, pos, turned[0], turned[1], scale, dt_ticks, scene, ramps, rng_fn, rng_user, ctx, ev);
 
     /* Save post-collision pose for next tick's swept collision (mission.c:25098-25100) */
     b->prev_pos[0]    = pos[0];
@@ -1854,9 +2018,9 @@ void ow_body_control_tick(ow_body_state *b,
     if (is_local_slot) {
         /* 0x4CDC6C checks device activity before testing the merged keys.
          * Scripted actions move the player without a physical key press. */
-        int key_input = actions != 0u && (!ctx || !ctx->scripted);
-        body_posture_step(b, key_input || mouse_dx != 0.0f || mouse_dy != 0.0f,
-                          dt_ticks, landing, rng_fn, rng_user, ev);
+        int key_input = keys != 0u && (!ctx || !ctx->scripted);
+        key_input |= b->look.left | b->look.right | b->look.up | b->look.down;
+        body_posture_step(b, key_input != 0, dt_ticks, landing, rng_fn, rng_user, ev);
     }
 
     /* 0x42B7AF rolls before checking the low bit of the water flag.
@@ -1873,7 +2037,7 @@ void ow_body_control_tick(ow_body_state *b,
     /* player_sim_tick (0x47117C) copies the body matrix to the visual object
      * after the body tick (mission.c:26336); the next tick's probes use it. */
     memcpy(b->obj_rot, b->rot, sizeof(b->obj_rot));
-    memcpy(b->aim, b->angles, sizeof b->aim); /* 0x46F600 */
+    body_aims(b, keys, down, adrift, scale);
 
     /* 0x4713F1: his wings open a little more, or fold */
     if (b->glider_active != 0u) {

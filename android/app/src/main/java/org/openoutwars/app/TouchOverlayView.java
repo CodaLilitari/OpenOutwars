@@ -33,8 +33,14 @@ public class TouchOverlayView extends View {
     public static final int ACT_GLIDER         = 1 << 12;
     public static final int ACT_WEAP_NEXT      = 1 << 14;
 
+    /** For each pixel that the finger goes, as many counts of a mouse: each turns him by 360 / 2048 degrees. */
+    private static final float LOOK_COUNTS = 0.92f;
+
     public interface Listener {
         void onTouchInput(int actionsMask, float lookDx, float lookDy);
+
+        /** Whether a menu is open. A finger that comes down then is for that. */
+        boolean inMenu();
     }
 
     private static final class PadButton {
@@ -222,6 +228,9 @@ public class TouchOverlayView extends View {
         float lookDy = 0f;
         boolean handled = false;
 
+        if (action == MotionEvent.ACTION_DOWN && listener != null && listener.inMenu()) {
+            return false; /* and what is below this view gets all of it */
+        }
         switch (action) {
             case MotionEvent.ACTION_DOWN:
             case MotionEvent.ACTION_POINTER_DOWN: {
@@ -263,8 +272,8 @@ public class TouchOverlayView extends View {
                         updateDpadFromPoint(x, y);
                         handled = true;
                     } else if (curId == lookPointerId) {
-                        lookDx += (x - lastLookX) * 0.65f;
-                        lookDy += (y - lastLookY) * 0.65f;
+                        lookDx += (x - lastLookX) * LOOK_COUNTS;
+                        lookDy += (y - lastLookY) * LOOK_COUNTS;
                         lastLookX = x;
                         lastLookY = y;
                         handled = true;

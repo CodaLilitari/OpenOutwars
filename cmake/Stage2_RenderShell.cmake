@@ -73,6 +73,18 @@ function(ow_stage2_register_render_shell_tests)
             ENVIRONMENT "${_ow_item7_env}"
         )
     endif()
+
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_controls.c")
+        add_executable(test_controls tests/phase4/test_controls.c)
+        target_link_libraries(test_controls PRIVATE ow_standalone_core ow_warnings)
+        add_test(NAME phase4_controls COMMAND test_controls)
+        # It writes the settings, but not over anybody's own.
+        set(_ow_controls_env "OW_CONFIG_DIR=${CMAKE_BINARY_DIR}/test_tmp_controls")
+        if(OW_TEST_GAME_DIR)
+            list(APPEND _ow_controls_env "OW_TEST_GAME_DIR=${OW_TEST_GAME_DIR}")
+        endif()
+        set_tests_properties(phase4_controls PROPERTIES ENVIRONMENT "${_ow_controls_env}")
+    endif()
 endfunction()
 
 list(APPEND OW_STAGE2_TEST_SETUP ow_stage2_register_render_shell_tests)

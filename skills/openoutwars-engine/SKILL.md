@@ -24,7 +24,7 @@ Use this skill when testing, debugging, or verifying Outwars missions (shipped G
 | --- | --- | --- |
 | `load_mission` | `game_dir`, `mission_name`, `mission_file?`, `seed?`, `headless?` | Mission metadata, entity/heightfield/DPC counts, initial `player_pos`, initial `state_hash` |
 | `step_frames` | `count`, `dt_ms?` (default `33`) | `tick`, `sim_time_ms`, `mission_result` (`0`=running, `1`=he is dead, `4`=victory, `5`=failed), `player_pos`, `state_hash` |
-| `send_input` | `keys?` (`["W","SPACE"]` or DIK ints), `mouse_dx?`, `mouse_dy?`, `actions?` | Confirms queued actions & mouse turn deltas |
+| `send_input` | `keys?` (`["W","SPACE"]` or DIK ints), `mouse_dx?`, `mouse_dy?`, `actions?` | `actions` (all bits together), `mouse_dx`, `mouse_dy`, and `unknown` with each name that there is not |
 | `read_state` | `{}` | JSON snapshot including `seed`, `rng_state`, unit type, active order index and materialization, `tick`, `player` (XYZ, vel, angles, HP/armor, grounded, jets, heightfield contact), `target` (his target or null), `squad` (his squadmates, their order, cease fire), `flags`, `counters`, `fired_triggers`, `units`, `text_log`, `state_hash` |
 | `run_replay` | `replay_csv` (inline CSV text or `.csv` file path), `seed?`, `dt_ms?`, `stop_on_end?` | `frames_executed`, `mission_result`, `victory`, `fired_trigger_count`, `final_pos`, `state_hash`, `trajectory[]` |
 | `capture_frame` | `out_png`, `visual_mode?` (`classic_sw` \| `classic_d3d` \| `enhanced`), `width?`, `height?` | Offscreen GL3 PNG written + `sha256`, `width`, `height`, `non_black_pct`, `mean_rgb` |
@@ -32,17 +32,17 @@ Use this skill when testing, debugging, or verifying Outwars missions (shipped G
 
 For original recordings use `compare_trace` directly. Check `report.matched`, first differences, load RNG and draw agreement independently. Divide `report.draws.alike` by `rng_coverage.recorded_ends + rng_coverage.next_starts` only when nonzero. Report the count of synchronized ticks. For examples see the [agent protocol](../../docs/phase4.md#drive-the-simulation).
 
-In `keys`, G opens and folds the wings (only in the missions that begin on them), R reloads, E/Q select next/previous weapons, X detonates a remote charge, and ENTER and BACKSPACE lock on to a target and let it go. C opens the menu of commands to the squad, where A, E, R, H, W and F mean attack, hunt, rejoin, hold, withdraw and cease fire. F3 and F4 go to the next view and the one before, and F5 to F9 pick one (`player.view` in `read_state`). Without the menu, pass `"actions":["squad_attack"]`, `squad_hunt`, `squad_rejoin`, `squad_hold`, `squad_withdraw` or `squad_fire`, each once per command, and `lock_target` or `unlock_target`. Named and numeric keys share the engine mapping. For the use action pass `"actions":["use"]`.
+`keys` are the original's ([the table](../../docs/phase4.md#keys)), but W, A, S and D walk and X detonates a remote charge. G opens and folds the wings (only in the missions that begin on them), 1 to 6 take a weapon, 7 to = fire one, and ENTER and BACKSPACE lock on to a target and let it go. On the wings UP and W put the nose down. C opens the menu of commands to the squad, where A, E, R, H, W and F mean attack, hunt, rejoin, hold, withdraw and cease fire. F3 and F4 go to the next view and the one before, and F5 to F9 pick one (`player.view` in `read_state`). Without the menu, pass `"actions":["squad_attack"]`, `squad_hunt`, `squad_rejoin`, `squad_hold`, `squad_withdraw` or `squad_fire`, each once per command, and `lock_target` or `unlock_target`. Named and numeric keys share the engine mapping. To turn the player by an angle, `mouse_dx` is easiest: 5.7 for each degree to the right, up to 1,000 in one frame, but a single 1 does nothing. `mouse_dy` moves his aim up and down, 11.4 for each degree, and more is down. `aim_center` sets it straight again.
 
 
 ## CSV Replay Format
-Keyframe rows hold `actions_hex` until the next row; `mouse_dx`/`mouse_dy` apply only on that exact frame (`yaw_deg += mouse_dx * 0.25`):
+Keyframe rows hold `actions_hex` until the next row; `mouse_dx`/`mouse_dy` apply only on that exact frame, in counts (each turns him by 360/2048 degrees):
 ```csv
 frame,actions_hex,mouse_dx,mouse_dy,dt_ms
-0,0x01,590.35,0.0,33
-2200,0x00,0.0,0.0,33
+0,0x01,840,0,33
+2200,0x00,0,0,33
 ```
-Action bitmask (`OW_SIM_ACT_*`): `0x01` forward, `0x02` back, `0x04` strafe left, `0x08` strafe right, `0x10` turn left, `0x20` turn right, `0x40` jump/jets, `0x100` primary fire, `0x200` secondary fire, `0x400` the next view (first person, near, far, helicopter, drop camera and round again), `0x200000` squad attack, `0x400000` hunt, `0x800000` rejoin, `0x1000000` hold, `0x2000000` withdraw, `0x4000000` cease fire, `0x8000000` lock on a target, `0x10000000` let it go.
+Action bitmask (`OW_SIM_ACT_*`): `0x01` forward, `0x02` back, `0x04` strafe left, `0x08` strafe right, `0x10` turn left, `0x20` turn right, `0x40` jump/jets, `0x100` primary fire, `0x200` secondary fire, `0x400` the next view (first person, near, far, helicopter, drop camera and round again), `0x200000` squad attack, `0x400000` hunt, `0x800000` rejoin, `0x1000000` hold, `0x2000000` withdraw, `0x4000000` cease fire, `0x8000000` lock on a target, `0x10000000` let it go. On the wings bits 29 to 34 count and not the first six: nose down, nose up, bank left, bank right, roll left, roll right. Bits 35 to 41 aim, 42 to 47 take a weapon and 48 to 53 fire one (`src/standalone/ow_sim.h`).
 
 ## Recommended Verification Workflow
 1. Call `load_mission` with `headless: true` and a fixed `seed`.

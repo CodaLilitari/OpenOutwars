@@ -491,7 +491,7 @@ From the side to behind him it goes round, three degrees `a` for each place: str
 - The browser has no music.
 - The disc is the real one here, with 31 tracks, and files play without one as well.
 
-**The check.** `tools/emulate_game.py` writes down what each update and each frame asks for (`s=` and `f=` in [traces.md](traces.md#5-recordings-made-under-emulation)), and the test `phase4_recordings` compares it in 160 small recordings: 770,838 requests, with 146 of the 164 sounds. Most of the others belong to the menus. One sound is left out there, dead03's comets, because the port's picture does not draw all the random numbers that come before them. Theirs are the last two of a frame, and in the original's recording of 65 comets the place and the time until the next follow from them as here. `tests/phase4/test_sounds.c` has each weapon's shot, the player's sounds and the voices in small levels, compares the tables with the program's own, the places in the levels too, and plays into the mixer without a device: how many of a sound there are at once, what goes on and what ends, who waits for whom, and what the music plays.
+**The check.** `tools/emulate_game.py` writes down what each update and each frame asks for (`s=` and `f=` in [traces.md](traces.md#5-recordings-made-under-emulation)), and the test `phase4_recordings` compares it in 169 small recordings: 830,745 requests, with 146 of the 164 sounds. Most of the others belong to the menus. One sound is left out there, dead03's comets, because the port's picture does not draw all the random numbers that come before them. Theirs are the last two of a frame, and in the original's recording of 65 comets the place and the time until the next follow from them as here. `tests/phase4/test_sounds.c` has each weapon's shot, the player's sounds and the voices in small levels, compares the tables with the program's own, the places in the levels too, and plays into the mixer without a device: how many of a sound there are at once, what goes on and what ends, who waits for whom, and what the music plays.
 
 What the mixer makes of the requests is compared with the library itself. `tools/emulate_mixer.py --golden` has that play noise from sixty directions, and then for nine seconds up to three sounds at once that come and go, move, and get louder and softer, while whoever listens turns, looks up and down and walks about. `tests/phase3/test_audio_mixer.c` does the same with ours, at 22,050 frames a second, at twice and at four times as many. From one frame to the next it is within 12 of 32,768 of the library's, and within 260 while something moves.
 
@@ -774,6 +774,61 @@ Two things came up there. The game computes in double precision (its runtime loa
 
 **Not ported:** the clouds, lights and trails of the explosions, which the renderer approximates. One contact is an approximation: a player in another suit than the mission's, as there can be in a network game, is hit by his size and not by his model.
 
+### The player's keys and mouse
+
+**What does what** stands in a table at `0x527CAC`: 74 rows of five bytes, each with an action, a key, what the mouse does, what a stick does, and a second key. The game goes by copies of it, `0x1355BC4` with two keys for each action and `0x1355DC8` for the mouse. Its menu changes those, and the registry keeps them. Of the mouse it knows seven things: to the right, to the left, towards him, away from him, and three buttons. `player_body_control_tick` (`0x428B0C` to `0x428C1C`) and `player_local_actions_tick` ask for one action after the other. The mouse counts before a stick there, and a stick before a key.
+
+| Actions | What he does | Keys | Mouse |
+| --- | --- | --- | --- |
+| `0x22`, `0x23` | on foot: forward, back | Up, Down; keypad 8, 2 | |
+| `0x24`, `0x25` | on foot: turn left, right | Left, Right; keypad 4, 6 | to that side |
+| `0x26`, `0x27` | on foot: step to the left, right | End, Page Down; keypad 1, 3 | |
+| `0x28`, `0x29` | on his wings: nose down, up | Up, Down; keypad 8, 2 | away from him, towards him |
+| `0x2A`, `0x2B` | on his wings: bank left, right | Left, Right; keypad 4, 6 | to that side |
+| `0x2C`, `0x2D` | on his wings: roll left, right | End, Page Down; keypad 1, 3 | |
+| `0x2E` | jump, and the jets | Space; keypad 5 | right button |
+| `0x2F` | walk and not run | either Shift | |
+| `0x30` | [the wings](#the-players-wings) | G | |
+| `0x31` | fire | either Ctrl | left button |
+| `0x32`, `0x33` | the next weapon, the one before | . and Delete; , and Insert | middle button; none |
+| `0x34` to `0x39` | take one of the six weapons | 1 to 6 | |
+| `0x3A` to `0x3F` | fire one of them | 7, 8, 9, 0, -, = | |
+| `0x40`, `0x41` | [a target](#the-players-target), and none | Enter, Backspace; keypad Enter, * | |
+| `0x42` to `0x45` | aim up, down, left, right | W, S, A, D | away from him, towards him, left, right |
+| `0x46` | aim straight ahead | E | |
+| `0x47` | only aim, as long as it is down | Tab | |
+| `0x48` | only aim, until it is pressed again | Caps Lock | |
+| `0x5B` | [the commands](#the-players-commands) to his squad | C | |
+| `0x61` | turn round | / | |
+
+The next section has the keys for the views. The rest of the 74 are for the display, the chat, the camera and the menu of the commands.
+
+**How far the mouse has gone** since the last update is multiplied by 0.2 and by a speed, and what comes after the point is lost (`0x51001C`, `0x510058`). There is one speed for sideways (`0x1356178`) and one for up and down (`0x135617C`). The slider goes from 1 to 10 and stands at 5, which leaves the number as it is. Each direction has a byte (`0x1355EC8`), and whoever reads it empties it (`0x4F3C7C`), so what has turned him does not move his aim as well. A byte is taken for a number up to 127. More than that turns him by something else: 300 counts are 44.
+
+**On foot** (`0x42D930`) each count turns him by two 4096ths at once, and what a key has set turning stops. One count alone turns nobody (`0x42A408`). He leans to that side by a degree for each count: up to 42 when he runs, up to 85 in the air, and not at all when he walks or stands or when one sees with his eyes.
+
+**On his wings** (`0x42BF94`) it is one 4096th for each count, and up to a third less the faster he flies. He banks up to 85°. Up and down the mouse moves his nose by one for each count (`0x429460`, `0x429551`), and one alone does nothing there either (`0x429457`). Upside down he turns over again when the mouse goes away from him, but not for 50 counts or less (`0x429208`).
+
+**Where he aims** can lie away from where he looks, by up to 1,000 4096ths to each side (`0x46F2C5` to `0x46F658`; player `+0x560` is down, `+0x568` to the right). On foot nobody else has read how far the mouse has gone up or down, so that moves his aim without any key. The keys do it by 8 in each 60th of a second (`0x47119B`). While he only aims, the mouse does nothing else. His shots go there and the camera looks there. Death changes nothing about it, and neither does the next life (`0x4732C0`). Who looks around like that does not get bored, though one whom the mouse turns does (`0x42B61B`). How far it went last stays where it was written (`0x428A64`), so somebody who stops aiming while the mouse still moves never gets bored after that.
+
+**A weapon by its number.** Of the keys that take one the first that is down counts (`0x46EBAB`), as long as neither of those for the next one and the one before is. An empty weapon can be taken too. Where he has none it clicks. The keys that fire one do so whatever he has in his hand.
+
+**Turning round** (`0x42A9A5`) happens at once. For 100 ticks his feet do it too, he cannot do it again, and the camera follows him more slowly (`+0x388` is 6, and `+0x38C` is 2).
+
+**How long a frame lasts.** At its end `mission_run` waits until 1,000,000, divided by the microseconds since it has begun, is 30 or less (`0x47AB22`; the 30 is at `0x5299C8`, and nothing changes it). In whole numbers that is 32,259 microseconds at least, 31 frames in a second. `frame_clock_update` (`0x4CC38C`) then takes the time since it was called last, and the next update goes on by that.
+
+**In the port** `ow_sim_resolve_actions` has the table and `ow_body_control_tick` the rest. The desktop, the browser and Android read the mouse, its buttons and a pad in the same way (`ow_game_move_mouse`, `ow_game_press_mouse`, `ow_game_read_gamepad`), and their frames last as long as the original's (`src/standalone/ow_frame_timer.h`), as closely as a browser's pictures allow. This is not as there, and meant so:
+
+- W, A, S and D walk, as everybody is used to today, and with his wings out they dive, pull up and bank. A line on the page for the controls has them aim.
+- What is left after the point waits for the next update, and so does a count alone that would do nothing. A slow hand turns him too.
+- More than 127 counts turn him as far as they say, up to half a turn.
+- A wheel changes his weapon by one for each notch. The original does not know any.
+- X sets off the remote mine.
+
+**Not ported:** the routines for a stick (`0x42DAD4`, `0x42C108`, `0x42CA2C`, `0x42CFE4`), which turns him the faster the further it is moved. A pad's left stick does what W, A, S and D do and the right one what the mouse does. The keys cannot be changed. And the picture does not show yet where he aims: in the original his upper body turns that way (`0x474640`).
+
+**The check.** The tool below moves the mouse and presses all of these keys in the original, and the port does the same with them in every mission ([Whole missions](#whole-missions)). `tests/phase4/test_controls.c` reads the table out of the original's program, if it is there, and asks the port for each key. It also goes the whole way from SDL, with a window that nobody sees: the pointer, clicks, the wheel, keys and a pad, in the menus and in a mission. What a single count, a turn or an aim does is in `tests/phase4/test_player.c`, which needs none of the game's files.
+
 ### The player's camera
 
 `camera_tick` (`0x4A690C`) moves the camera at the end of every update, for whoever sits at the computer. It is a part of his body, with the view at byte `+3`, its place at `+0x364` and its turn at `+0x35C`. It goes by the place where his body is at that moment (`+0x254`), but by the way he aims (`+0x268`), which only his own update sets (`0x46F625`). So when somebody [takes him along](#the-walking-assassin) it is an update behind with the turn.
@@ -840,7 +895,7 @@ A dead player finds nobody new. The spared side is 0 in single player, even when
 
 **Pairs of keys.** What reads a pair of opposite keys takes both of them, but is called once for each that is down: `0x42C314` and `0x42DD84` for turning, `0x42CAE4` for the nose, `0x42D094` for rolling. So left and right all but cancel each other out, and with up and down together the nose goes up twice as fast.
 
-**Weapon keys.** The key for the next weapon and the one for the weapon before share a latch (`+0x55E`): both must be up before either works again. They pass over what is spent (`0x4753F0`), though never over the first weapon. The keys `0x3A` to `0x3F` fire a certain weapon, whatever he has in his hand; the port has the one for the second. An empty weapon clicks (`0x7A`). A swarm launcher goes on until five have left (`+0x460A`), even when he dies in between.
+**Weapon keys.** The key for the next weapon and the one for the weapon before share a latch (`+0x55E`): both must be up before either works again. They pass over what is spent (`0x4753F0`), though never over the first weapon. There are [others](#the-players-keys-and-mouse) that take or fire a certain one. An empty weapon clicks (`0x7A`). A swarm launcher goes on until five have left (`+0x460A`), even when he dies in between.
 
 **His motions.** `0x416434` picks one and `0x41580C` moves it on, by 8 a tick, 11 while he goes sideways and half of that in water. Whoever dies in the air (14) goes over to 15 within 96 units of the ground.
 
@@ -1651,11 +1706,11 @@ In the port `ow_ua_member_damage`, `ow_ua_member_die` and `ow_ua_revive` (`src/s
 
 ### Whole missions
 
-The checks above each run one part of the program in a world made of arithmetic. `tools/emulate_game.py` runs all of it: `outwars.exe` from its first instruction, in Unicorn, with the game's own files. `tools/win32_emulator.py` stands in for Windows, DirectDraw, DirectInput and the sound library, as far as the program asks for them. The tool has it load a mission, presses keys and moves the mouse, sets its clock, and writes down each update as [the recorder in the real game](traces.md) does: the player, the script, every squad, the generator's state. `compare` then plays the same keys in this repository's engine and says what is not the same.
+The checks above each run one part of the program in a world made of arithmetic. `tools/emulate_game.py` runs all of it: `outwars.exe` from its first instruction, in Unicorn, with the game's own files. `tools/win32_emulator.py` stands in for Windows, DirectDraw, DirectInput and the sound library, as far as the program asks for them. The tool has it load a mission, presses keys and moves the mouse (for which it has to be given the defaults, because without a registry the program takes it that there is none), sets its clock, and writes down each update as [the recorder in the real game](traces.md) does: the player, the script, every squad, the generator's state. `compare` then plays the same keys in this repository's engine and says what is not the same.
 
 **Is that the game?** `again` plays the eight recordings of the real one, with their keys and their clocks. All 6,882 updates come out the same in every field. In two updates of Anub01 another number of draws went before, for something that the real game's picture drew.
 
-**What it has played.** All 27 missions of the campaign, dozens of times for up to a minute each and once for up to four, with a player who stands, walks, fights, flies and presses everything at once, at an even pace and at one that varies from 11 to 60 frames a second; every weapon, and every suit; and, with missions that begin somewhere else or whose script does something at once, doors in each level that has any, both locks with and without their key, the lift, all of the script's effects, the squad that joins him in Rag01, his own turning on him, targets that he keeps with the key for it, and structures that he or the script destroys. On 23 December these were 980 recordings with 692,595 updates, some of them of missions that had been given another one's music, and the port does the same in all of them, from the first update to the last. (In the long ones he is whole again before every update.)
+**What it has played.** All 27 missions of the campaign, dozens of times for up to a minute each and once for up to four, with a player who stands, walks, fights, flies and presses everything at once, at an even pace and at one that varies from 11 to 60 frames a second; every weapon, and every suit; and, with missions that begin somewhere else or whose script does something at once, doors in each level that has any, both locks with and without their key, the lift, all of the script's effects, the squad that joins him in Rag01, his own turning on him, targets that he keeps with the key for it, and structures that he or the script destroys. On 23 December these were 1,119 recordings with 731,344 updates, 147 of them with a mouse and some of missions that had been given another one's music, and the port does the same in all of them, from the first update to the last. (In the long ones he is whole again before every update.)
 
 **What it does not show.** The comparison has the player, the script, the squads, the generator's state after the update and after what moves by itself in the picture, the picture's view, and since 23 December [what is heard](#what-is-heard) with the music. How things look is not in it, and there the port still has [ways of its own](roadmap.md#goal-the-original-under-emulation-plays-the-same).
 
@@ -1687,6 +1742,7 @@ The checks above each run one part of the program in a world made of arithmetic.
 - The wings opened an update too early and never folded, which the sound of a slow flight has told. And whoever folded them while he rolled had a camera that leaned too far from then on.
 - Joint 1 of a suit, by which it is solid, was a unit or an angle beside its place at some times of a motion, and more than that for a player who walks sideways ([Marine suit contact](#marine-suit-contact)).
 - The view of a mission's first update begins with the angle that the mission's file has, from 0 to 4,095 (`0x472CE6`), and is one 4096th beside its place in some of them.
+- On his wings the keys for up and down were the wrong way round. Those that aim, turn him round, and take or fire a certain weapon were missing, and a count of the mouse turned him by a measure of our own ([The player's keys and mouse](#the-players-keys-and-mouse)).
 - A ray of more than 46,340 units, which is 1,448 meters, meets nothing: the square of its length has 32 bits and is negative then, and the root of that is an error and 0 (`0x4C9154` to `0x4C9175`). So a marine takes the straight way to a goal that is far enough away, whatever stands in it.
 
 **What cannot be the same.** A few things in the original depend on where something lies in memory. The tool and the port agree on an answer for them:
@@ -1695,7 +1751,7 @@ The checks above each run one part of the program in a world made of arithmetic.
 - An assassin that is after somebody else when it lets go frees nobody ([Whole squads](#whole-squads)), and the player stays held for good. The port lets him go.
 - A register or a word on the stack that nobody has written: a marine's step without a divisor ([Marines](#marines)) and the player's front probe are kept, because what lies there is always one of a few things.
 
-**For a change to the simulation** the test `phase4_recordings` plays all 160 small recordings of `traces/emulated/` in 17 seconds, if the game's files are there. When one fails, `emulate_game.py again --out` writes it out whole and `compare` says what is not the same ([traces.md](traces.md#5-recordings-made-under-emulation)).
+**For a change to the simulation** the test `phase4_recordings` plays all 169 small recordings of `traces/emulated/` in 17 seconds, if the game's files are there. When one fails, `emulate_game.py again --out` writes it out whole and `compare` says what is not the same ([traces.md](traces.md#5-recordings-made-under-emulation)).
 
 ## Names from the developers' logs
 

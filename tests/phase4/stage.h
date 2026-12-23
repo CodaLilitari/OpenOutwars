@@ -57,13 +57,16 @@ static inline void stage_free(stage *s)
     free(s);
 }
 
-static inline void stage_step(stage *s, uint32_t actions)
+/* An update with these keys, and with the mouse that far to the right and towards him */
+static inline void stage_look(stage *s, uint64_t actions, int32_t right, int32_t down)
 {
     ow_sim_audio_event heard[OW_SIM_MAX_AUDIO_EVENTS];
     ow_sim_input in;
     uint32_t n, i;
     memset(&in, 0, sizeof in);
-    in.actions = actions;
+    in.actions  = actions;
+    in.mouse_dx = right;
+    in.mouse_dy = down;
     ow_sim_set_input(s->sim, &in);
     ow_sim_step(s->sim, 33u);
     n = ow_sim_drain_audio_events(s->sim, heard, OW_SIM_MAX_AUDIO_EVENTS);
@@ -80,7 +83,9 @@ static inline void stage_step(stage *s, uint32_t actions)
     }
 }
 
-static inline void stage_run(stage *s, int updates, uint32_t actions)
+static inline void stage_step(stage *s, uint64_t actions) { stage_look(s, actions, 0, 0); }
+
+static inline void stage_run(stage *s, int updates, uint64_t actions)
 {
     while (updates-- > 0) stage_step(s, actions);
 }

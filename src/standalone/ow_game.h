@@ -30,6 +30,15 @@ struct ow_net_session;
 struct ow_audio_bridge;
 struct ow_render_scene;
 struct ow_updater;
+struct ow_input_ctx;
+
+/* How he plays: how fast the mouse turns him, how fast it goes up and down, both 1 to 10 as on the
+ * original's slider, where 5 makes one of each count, and whether W, A, S and D aim as they do
+ * there. Else he walks with them. */
+typedef struct ow_game_controls {
+    int32_t mouse_x, mouse_y;
+    int     letters_aim;
+} ow_game_controls;
 
 typedef struct ow_game_config {
     const char *game_dir;          /* Read-only base Outwars data directory */
@@ -62,6 +71,7 @@ typedef struct ow_game_config {
     int32_t     mp_mode;           /* -1 = mission default, else ow_mp_mode (0..5) */
     int32_t     suit_class;        /* -1 = mission default, else ow_suit_class (0..4) */
     int32_t     hud_style;         /* ow_hud_style: 0=auto, 1=classic, 2=enhanced */
+    ow_game_controls controls;
 
     /* Detail level & rendering controls (Item 6: matching 0x46D7A8/0x46D844/0x46D8D8) */
     int32_t     detail_level;      /* 0=Low, 1=Medium, 2=High (default 2) */
@@ -107,6 +117,7 @@ int  ow_game_load_mission(ow_game *game, const char *mission_name,
 
 /* Single non-blocking frame tick (shared by desktop loop, headless CLI, MCP, and WASM). */
 int  ow_game_step(ow_game *game, uint32_t dt_ms);
+int  ow_game_step_us(ow_game *game, uint32_t dt_us);
 
 /* Live visual mode & HUD style switching (classic_sw / classic_d3d / enhanced). */
 int  ow_game_set_visual_mode(ow_game *game, int32_t visual_mode, int32_t width, int32_t height);
@@ -140,12 +151,39 @@ int  ow_game_get_last_render_stats(const ow_game *game,
 /* Inject input for the next simulation step (used by headless, MCP, and WASM). */
 void ow_game_set_input(ow_game *game, const ow_sim_input *in);
 
+/* Whether a menu is there, and the mission waits */
+int ow_game_in_menu(const ow_game *game);
+
 /* What the keyboard's keys do: 0x80 for each that is down. One that has just
  * gone down goes to the menus and the chat first, while there are any, and one
  * that they have taken does nothing in the game until it is let go: those are
  * cleared in keys. Without them Escape quits. F10 changes the visual mode and
  * F11 the level of detail, to the next one and from the last to the first. */
 void ow_game_read_keys(ow_game *game, uint8_t keys[256]);
+
+/* How he plays. For no game: as it is at first. */
+void ow_game_set_controls(ow_game *game, const ow_game_controls *controls);
+void ow_game_get_controls(const ow_game *game, ow_game_controls *out);
+
+/* The mouse has gone so far to the right and towards him. That is added to in, as fast as he wants
+ * it and in whole counts. What is less than one waits for the next time, and so does a single one
+ * that the original would do nothing with. */
+void ow_game_move_mouse(ow_game *game, float right, float down, ow_sim_input *in);
+
+/* Its buttons (bit 0 the left one, 1 the right one and 2 the middle one) do what they do in the
+ * original: they fire, lift him with his jets and take the next weapon. One that has gone down in a
+ * menu does nothing until it is let go. The original does not know a wheel: here each notch down
+ * takes the next weapon and each notch up (wheel > 0) the one before. */
+void ow_game_press_mouse(ow_game *game, uint32_t buttons, int32_t wheel, ow_sim_input *in);
+
+/* A pad: the left stick moves him, the right one does what the mouse does */
+void ow_game_read_gamepad(ow_game *game, const ow_p3_gamepad_state *pad, ow_sim_input *in);
+
+/* All that the keyboard, the mouse and a pad have done since the last time is added to in, and the
+ * menus get theirs. While he plays, the window keeps the pointer. Returns 0 when the player wants
+ * to end the game. A game that has them itself (enable_input) does this in each step. Only there
+ * with SDL's input (OW_STANDALONE_HAVE_INPUT). */
+int ow_game_read_input(ow_game *game, struct ow_input_ctx *input, ow_sim_input *in);
 
 /* Audio mute/unmute helper. */
 void ow_game_set_audio_muted(ow_game *game, int muted);

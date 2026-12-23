@@ -11,7 +11,7 @@
  *   3. Bottom-left suit badge, HP & Armor bars, Jetpack fuel & Glider airspeed/stall gauge
  *   4. Center reticle & 3D-projected Target Lock Brackets with distance & HP bar
  *   5. Top-left mission header, nav bearing/distance, countdown & radio log
- *   6. MP Scoreboard (Tab) & Chat feed / live input overlay
+ *   6. MP Scoreboard (N) & Chat feed / live input overlay
  */
 
 #include "standalone/ow_shell.h"
@@ -1214,7 +1214,7 @@ static void hud_render_classic(ow_hud *hud, const ow_sim *sim, const ow_shell *s
         hud_draw_text(hud, fb_w / 2 - 56, 62, "MISSION FAILED", c_red, 16);
     }
 
-    /* 10. MP Chat & Scoreboard (Tab / T) */
+    /* 10. MP Chat & Scoreboard (T / N) */
     if (shell != NULL) {
         ow_shell_chat_line lines[4];
         uint32_t n = ow_shell_get_chat(shell, lines, 4u);
@@ -1614,7 +1614,7 @@ int ow_hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
         hud_draw_text(hud, bx + 36, 59, "MISSION FAILED", c_red, 16);
     }
 
-    /* 8. Multiplayer Scoreboard (Tab or Match Over) */
+    /* 8. Multiplayer Scoreboard (N or Match Over) */
     if (scoreboard_open || sim->mp_match_over) {
         int32_t sw = (fb_w >= 720) ? 460 : (fb_w - 40);
         int32_t sh = 210;

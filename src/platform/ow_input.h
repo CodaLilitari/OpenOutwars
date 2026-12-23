@@ -64,16 +64,22 @@ void ow_input_eval_gamepad_raw(const ow_gamepad_raw *raw,
 int  ow_input_create(ow_input_ctx **out_ctx, int init_sdl_subsystems);
 void ow_input_destroy(ow_input_ctx *ctx);
 
-/* Attach an SDL_Window* (passed as void* to keep header SDL-free) to toggle
- * raw relative mouse mode (SDL_SetWindowRelativeMouseMode). */
-int  ow_input_set_relative_mouse(ow_input_ctx *ctx, void *sdl_window, int enabled);
+/* The window that has the keys keeps the pointer, which then only tells how far it goes, or lets
+ * it go again. Returns whether it is kept. When another window comes to the front SDL gives it
+ * back, and takes it again afterwards. */
+int  ow_input_hold_pointer(ow_input_ctx *ctx, int hold);
+
+/* Where the pointer is in the window under it, and how large that is, both in pixels. Returns 0
+ * when it is over none. */
+int  ow_input_pointer_place(const ow_input_ctx *ctx, float place[2], int32_t size[2]);
 
 /* Pump pending SDL3 keyboard/mouse/gamepad/quit events.
  * Returns 1 while running, 0 if SDL_EVENT_QUIT was received. */
 int  ow_input_pump_events(ow_input_ctx *ctx);
 
-/* Immediate 256-byte DIK state (0x80 down / 0x00 up, matching 0x4DCAA0). */
-void ow_input_read_dik_state(const ow_input_ctx *ctx, uint8_t out_keys[256]);
+/* Immediate 256-byte DIK state (0x80 down / 0x00 up, matching 0x4DCAA0). A key that has gone down
+ * and up again since the last time counts as down once more. */
+void ow_input_read_dik_state(ow_input_ctx *ctx, uint8_t out_keys[256]);
 
 /* Special keys state matching Outwars 0x4F3870 (Pause, PrintScreen, F10). */
 void ow_input_read_special_keys(const ow_input_ctx *ctx, ow_special_keys *out_special);
@@ -84,7 +90,7 @@ uint32_t ow_input_read_dik_events(ow_input_ctx *ctx, ow_p3_dik_event *out_events
                                   uint32_t max_events);
 
 /* Read accumulated raw relative mouse motion + wheel + 5 buttons,
- * consuming the per-frame rel_x/rel_y/wheel_y deltas. */
+ * consuming the per-frame rel_x/rel_y/wheel_y deltas. The buttons are as the keys above. */
 void ow_input_read_pointer(ow_input_ctx *ctx, ow_p3_pointer_state *out_ptr);
 
 /* Peek current pointer state without consuming deltas (for action evaluation). */

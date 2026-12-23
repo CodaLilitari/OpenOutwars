@@ -220,9 +220,15 @@ address,name,kind,confidence,comment
 00428980,player_body_control_tick,func,confirmed,"EAX body, DX slot: full player movement/physics controller; polls local bindings (0x4CDCF8/0x4CDC84) or reads pre-populated remote body fields directly, runs walking/swimming/jetpack/glider acceleration, pitch/turn/roll/strafe/stall recovery, gravity, fall damage (0x472728/vtable+0x08), landing thud (0x49), flashlight (0x56), sex-change (0x65), underwater bubble spawn (0x431E0C), integration/collision/posture (0x42B9D4/0x42BBCC/0x42F8E0/0x416434), and shadow/CTF/thruster attachments; reimplemented src/hook/mission.c"
 0042B9D4,player_angles_integrate,func,confirmed,"EAX body: clamps frame_dt_sec (0x4CC52C) at 10.0, scales angular velocities +0x7C..84 by sc*0.015625 (halved underwater), wraps +0x260 via 0x4C6324 and builds matrices +0x28C/+0x2BC via 0x4C5DB0; reimplemented src/hook/mission.c"
 0042BBCC,player_pos_integrate,func,confirmed,"EAX body: clamps frame_dt_sec (0x4CC52C) at 10.0, computes local delta at 0x6488A0 (dead approach_i32/16, underwater >>1, or sc*0.0625), transforms via 0x4C6684 into 0x6488AC and adds to +0x254..25C; reimplemented src/hook/mission.c"
+0042BF94,mouse_bank_read,func,confirmed,"EAX body: i8[+0x49/4A], how far the mouse has gone to the left and to the right; each less by a third of vy/max (+0x74/+0xCC), then yaw +0x264 += right - left, yaw rate +0x84 = 0, and roll +0x262 approaches min(n, 85) degrees; ported src/standalone/ow_body_core.c (body_bank_by_mouse)"
+0042C108,stick_bank_read,func,confirmed,"EAX body: the same for a stick, 0 to 127 to each side: yaw rate +0x84 approaches n/127 of +0xF4, and roll +0x262 n/127 of min(n, 85) degrees"
 0042C314,kbd_turn_read,func,confirmed,"EAX body: reads |i8[+0x49/4A]| into 0x648899/9A and diff into 0x648898, computes speed-scaled turn rate from +0xF4/+0x74/+0xCC, and approaches yaw rate +0x84 and roll +0x262 (+/-0x31C) via 0x4C650C; reimplemented src/hook/mission.c"
+0042CA2C,stick_pitch_read,func,confirmed,"EAX body: for a stick with the wings out, pitch rate +0x7C approaches n/127 of +0xEC"
 0042CAE4,kbd_walk_read,func,confirmed,"EAX body: reads |i8[+0x47/48]| into 0x64889B/9C and diff into 0x648898, and when !u8[+0x20] approaches pitch rate +0x7C toward -/+i32[+0xEC] via 0x4C650C; reimplemented src/hook/mission.c"
+0042CFE4,stick_roll_read,func,confirmed,"EAX body: i8[+0x4B/4C] of a stick: roll rate +0x80 approaches n/127 of +0xF0"
 0042D094,kbd_pitch_read,func,confirmed,"EAX body: reads |i8[+0x4B/4C]| into 0x648899/9A and diff into 0x648898, stepping and clamping i32[+0x80] by i32[+0xD8] within +/-i32[+0xF0]; reimplemented src/hook/mission.c"
+0042D930,mouse_turn_read,func,confirmed,"EAX body: i8[+0x43/44], how far the mouse has gone to the left and to the right: yaw +0x264 += 2 * (right - left), yaw rate +0x84 = 0, and roll +0x262 approaches min(n, 85) degrees in the air, min(n, 42) when he runs, nothing in the first person; ported src/standalone/ow_body_core.c (body_turn_by_mouse)"
+0042DAD4,stick_turn_read,func,confirmed,"EAX body: the same for a stick on foot: yaw rate +0x84 approaches n/127 of +0xE8, in the air of +0xF4, and roll +0x262 min(n, 42) degrees"
 0042DD84,kbd_airborne_read,func,confirmed,"EAX body: reads |i8[+0x43/44]| into 0x648899/9A and diff into 0x648898, sets turn flags +0x28/29, approaches yaw rate +0x84 (+/-+0xF4 airborne, +/-+0xE8 grounded) and banks +0x262 (+/-0x1DD when i8[+3]!=10); reimplemented src/hook/mission.c"
 0042EAF4,player_body_setup,func,confirmed,"EAX body, EBX player slot, ECX the suit's type (100 to 450): fills in the body for a new life; at the end +0xF8 becomes his visual (0x435EB0), which is made solid (+0x10 = 1) and gets its points (0x431A60), and the visual at +0x100 is hidden"
 0042F494,player_die_gliding,func,confirmed,"EAX body: he dies with his wings out. Below 10000 in a draw he stops and is hidden until 0x434010 shows him again in the next update, and would break into the pieces of the node at +0x108, which is always 0: env_walk_callback sets it for a node with the id 110 (0x420C5F), and no file has one. Else he tumbles on, the way that he was turning; ported src/standalone/ow_combat.c"
@@ -1899,12 +1905,15 @@ address,name,kind,confidence,comment
 005277D0,g_motionDelays,data,confirmed,"30 signed bytes: per-slot motion start delay, read sign-extended by motion_set_start"
 005278E0,g_motionNamesMale,data,confirmed,30 pointers to the male motion names (motion\m*.mc)
 00527958,g_motionNamesFemale,data,confirmed,30 pointers to the female motion names (motion\f*.mc)
+00527B40,g_aimToggleKeyUp,data,confirmed,"0 while the key to aim until the next press (action 0x48) is held, so that it counts once"
 00527C34,g_wingsKeyUp,data,confirmed,"i16; 0 while the key for the wings (action 0x30) is held, so that it counts once"
 00527C3C,g_viewKeysUp,data,confirmed,"byte; 0 while one of the seven keys for the views (actions 0x49 to 0x4F) is held, so that it counts once"
+00527CAC,g_defaultBindings,data,confirmed,"74 rows of 5 bytes: action, key, mouse (1 right, 2 left, 3 towards him, 4 away, 5 to 7 its buttons), stick, second key; ported src/standalone/ow_sim.c (KEYS)"
 00527E48,g_queenJugCries,data,confirmed,"3 x i32: the sounds of type 1270, 0xA0, 0xA2 and 0xA3"
 005292C0,g_squadMenuKeyUp,data,confirmed,"int; 1 once the key of the menu of commands (action 0x5B) has been let go, so that holding it opens or closes the menu only once"
 00529364,g_playerFieldTable,data,confirmed,40-byte entries read by player_set_field per value/type index
 005299A4,g_queenCries,data,confirmed,"3 x i32: the sounds of type 1170, 0xA0, 0xA2 and 0xA3"
+005299C8,g_mostFrames,data,confirmed,"int 30, never written: mission_run ends a frame once 1,000,000 / microseconds is not above it (0x47AB22); ported src/standalone/ow_frame_timer.h"
 005299DC,g_railCarRoars,data,confirmed,"2 x i32: the roars of type 1140, 0x93 and 0x94"
 0052A040,g_sptKeywords,data,confirmed,87 records of {u8 id; char name[80]}
 0052BBC8,g_marineTurnTicks,data,confirmed,"ticks until another marine's turn to stop and fire on Patrol & Defend, 45 to 74"
@@ -1933,6 +1942,7 @@ address,name,kind,confidence,comment
 0064AF40,g_watching,data,likely,"i32; which player he watches in a network game, 0 for himself; a key for a view clears it"
 0064AF44,g_squadMenuShown,data,confirmed,"byte; the menu of the squad's commands on the screen: 0 not shown, 1 shown, 2 shown while the squad holds its fire"
 00656B48,g_world,data,likely,"pointer to the world struct: ramps at +0, groups at +0x9C40, ramp count +0xB540, group count +0xB548"
+00656DAC,g_aimsFreely,data,confirmed,"1 from one press of the key for action 0x48 to the next: the mouse only aims"
 00657424,g_bolt_thresholds,data,confirmed,lightning kind records stride 8: signed threshold byte at +4 of each (77/101/150 for kinds 0-2) read by lightning_bolt_spawn via the unaligned dword at +1 sar 18h
 00657600,g_queenJugCried,data,confirmed,"u8: a type 1270 has cried when she was first hurt; never set back"
 00657604,g_queenJugBurst,data,confirmed,"a type 1270 has burst; never set back"
@@ -2030,6 +2040,7 @@ address,name,kind,confidence,comment
 00F8C2B8,g_listener,data,confirmed,"3 x i32: where the camera was when the last frame was drawn (sound_frame, 0x4AE960), by which the actors decide who hears them"
 00F8C2D8,g_music_wish,data,confirmed,"i32: the piece that the menu wants (row 0x1A)"
 00F8FFF0,g_frameCount,data,confirmed,"the frame counter: zeroed by 0x4CC210 at the loading screen, one more each frame_clock_update (0x4CC38C), read by frame_count_get (0x4CC55C); in the recordings it agrees with the tick index modulo 5"
+00FA2B45,g_mouseThere,data,confirmed,"byte: 1 there is a mouse, 2 there is none; kept in the registry as InputMouseStatus"
 00FA2B6C,g_searchPathCount,data,confirmed,number of alternate data directories ff_open walks when the direct CreateFileA fails (re-read after each attempt)
 00FA2B70,g_searchPaths,data,confirmed,"char* array of alternate data directories, contiguous with g_searchPathCount"
 00FA3470,g_fileBuffer,data,confirmed,shared whole-file read buffer pointer (set by file_set_buffer with the companion at 0xFA3474); world_load_ramps parses out of it
@@ -2054,4 +2065,9 @@ address,name,kind,confidence,comment
 0132AB18,g_fontVga8x8,data,confirmed,"address of the 0x800 bytes of VGA8X8.FNT (0x4E739C). It follows the sine table, so sin_cos (0x4C5440) reads it as the cosine of an angle of exactly -4096"
 01353045,g_display565,data,likely,1 when the display's 16-bit pixel format is 565
 01353B38,g_displayDevice,data,likely,"the display device struct: +0x04 IDirectDraw* (transient), +0x08 IDirectDraw2*, +0x0C/+0x10/+0x14 surfaces, +0x24 IDirect3D2*, +0x28 IDirect3DDevice2*, +0x2C viewport, +0x34 device GUID, +0x54 hwnd, +0x58/+0x5C/+0x64 width/height/bpp"
+01355BC4,g_keyBindings,data,confirmed,"2 bytes for each action: the keys for it"
+01355DC8,g_mouseBindings,data,confirmed,"a byte for each action: what of the mouse does it; kept in the registry as InputMouseMap"
+01355EC8,g_mouseMoved,data,confirmed,"8 bytes by what the mouse does: how far it has gone each way since the last update, and which buttons are down. Whoever reads one empties it (0x4F3C7C)"
+01356178,g_mouseSpeedX,data,confirmed,"int, 1 to 10, 5 at first: how fast it is sideways; kept in the registry as mouseHSensitivity"
+0135617C,g_mouseSpeedY,data,confirmed,"int, the same for up and down; mouseVSensitivity"
 013FAE24,g_renderFlags,data,likely,renderer flag word/bytes tested across the mesh code (byte +1 bit 0x20 suppresses the depth bias; bit 0x01/0x10/0x80 and the 0x4081 mask gate polygon paths)

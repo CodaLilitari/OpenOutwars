@@ -419,33 +419,62 @@ static int32_t sim_body_rand15(void *user)
     return (int32_t)(ow_sim_next_rand((ow_sim *)user) & 0x7FFFu);
 }
 
-uint32_t ow_sim_resolve_actions(const ow_sim_input *in)
+typedef struct sim_key {
+    uint8_t  key;
+    uint64_t acts;
+} sim_key;
+
+/* The original's keys (0x527CAC). The views have theirs in sim_view_key, and the squad's menu its
+ * letters in sim_squad_letters. */
+static const sim_key KEYS[] = {
+    {OW_DIK_UP, OW_SIM_STICK_UP},                 {OW_DIK_NUMPAD8, OW_SIM_STICK_UP},
+    {OW_DIK_DOWN, OW_SIM_STICK_DOWN},             {OW_DIK_NUMPAD2, OW_SIM_STICK_DOWN},
+    {OW_DIK_LEFT, OW_SIM_ACT_TURN_LEFT | OW_SIM_ACT_BANK_LEFT},
+    {OW_DIK_NUMPAD4, OW_SIM_ACT_TURN_LEFT | OW_SIM_ACT_BANK_LEFT},
+    {OW_DIK_RIGHT, OW_SIM_ACT_TURN_RIGHT | OW_SIM_ACT_BANK_RIGHT},
+    {OW_DIK_NUMPAD6, OW_SIM_ACT_TURN_RIGHT | OW_SIM_ACT_BANK_RIGHT},
+    {OW_DIK_END, OW_SIM_ACT_STRAFE_LEFT | OW_SIM_ACT_ROLL_LEFT},
+    {OW_DIK_NUMPAD1, OW_SIM_ACT_STRAFE_LEFT | OW_SIM_ACT_ROLL_LEFT},
+    {OW_DIK_NEXT, OW_SIM_ACT_STRAFE_RIGHT | OW_SIM_ACT_ROLL_RIGHT},
+    {OW_DIK_NUMPAD3, OW_SIM_ACT_STRAFE_RIGHT | OW_SIM_ACT_ROLL_RIGHT},
+    {OW_DIK_SPACE, OW_SIM_ACT_JUMP},              {OW_DIK_NUMPAD5, OW_SIM_ACT_JUMP},
+    {OW_DIK_LSHIFT, OW_SIM_ACT_CROUCH},           {OW_DIK_RSHIFT, OW_SIM_ACT_CROUCH},
+    {OW_DIK_G, OW_SIM_ACT_GLIDER},                {OW_DIK_SLASH, OW_SIM_ACT_QUICK_TURN},
+    {OW_DIK_LCONTROL, OW_SIM_ACT_FIRE_PRIMARY},   {OW_DIK_RCONTROL, OW_SIM_ACT_FIRE_PRIMARY},
+    {OW_DIK_PERIOD, OW_SIM_ACT_WEAP_NEXT},        {OW_DIK_DELETE, OW_SIM_ACT_WEAP_NEXT},
+    {OW_DIK_COMMA, OW_SIM_ACT_WEAP_PREV},         {OW_DIK_INSERT, OW_SIM_ACT_WEAP_PREV},
+    {OW_DIK_1, OW_SIM_ACT_WEAPON(0)},             {OW_DIK_2, OW_SIM_ACT_WEAPON(1)},
+    {OW_DIK_3, OW_SIM_ACT_WEAPON(2)},             {OW_DIK_4, OW_SIM_ACT_WEAPON(3)},
+    {OW_DIK_5, OW_SIM_ACT_WEAPON(4)},             {OW_DIK_6, OW_SIM_ACT_WEAPON(5)},
+    {OW_DIK_7, OW_SIM_ACT_FIRE_WEAPON(0)},        {OW_DIK_8, OW_SIM_ACT_FIRE_WEAPON(1)},
+    {OW_DIK_9, OW_SIM_ACT_FIRE_WEAPON(2)},        {OW_DIK_0, OW_SIM_ACT_FIRE_WEAPON(3)},
+    {OW_DIK_MINUS, OW_SIM_ACT_FIRE_WEAPON(4)},    {OW_DIK_EQUALS, OW_SIM_ACT_FIRE_WEAPON(5)},
+    {OW_DIK_RETURN, OW_SIM_ACT_LOCK},             {OW_DIK_NUMPADENTER, OW_SIM_ACT_LOCK},
+    {OW_DIK_BACK, OW_SIM_ACT_UNLOCK},             {OW_DIK_MULTIPLY, OW_SIM_ACT_UNLOCK},
+    {OW_DIK_E, OW_SIM_ACT_AIM_CENTER},            {OW_DIK_TAB, OW_SIM_ACT_AIM_ONLY},
+    {OW_DIK_CAPITAL, OW_SIM_ACT_AIM_TOGGLE},      {OW_DIK_C, OW_SIM_ACT_SQUAD_MENU},
+    {OW_DIK_X, OW_SIM_ACT_REMOTE_DET} /* which is ours */
+};
+
+/* W, A, S and D are the original's to aim. With a mouse nobody needs them for that, and he walks
+ * with them unless somebody wants it as it was. */
+static const sim_key LETTERS[2][4] = {
+    {{OW_DIK_W, OW_SIM_STICK_UP}, {OW_DIK_S, OW_SIM_STICK_DOWN}, {OW_DIK_A, OW_SIM_STICK_LEFT}, {OW_DIK_D, OW_SIM_STICK_RIGHT}},
+    {{OW_DIK_W, OW_SIM_ACT_AIM_UP}, {OW_DIK_S, OW_SIM_ACT_AIM_DOWN},
+     {OW_DIK_A, OW_SIM_ACT_AIM_LEFT}, {OW_DIK_D, OW_SIM_ACT_AIM_RIGHT}}};
+
+uint64_t ow_sim_resolve_actions(const ow_sim_input *in)
 {
-    uint32_t acts;
-    if (!in) return 0;
-    acts = in->actions;
-    if (in->has_dik) {
-        if ((in->dik_keys[OW_DIK_W] & 0x80u) || (in->dik_keys[OW_DIK_UP] & 0x80u)) {
-            acts |= OW_SIM_ACT_FORWARD;
-        }
-        if ((in->dik_keys[OW_DIK_S] & 0x80u) || (in->dik_keys[OW_DIK_DOWN] & 0x80u)) {
-            acts |= OW_SIM_ACT_BACK;
-        }
-        if (in->dik_keys[OW_DIK_A] & 0x80u) acts |= OW_SIM_ACT_STRAFE_LEFT;
-        if (in->dik_keys[OW_DIK_D] & 0x80u) acts |= OW_SIM_ACT_STRAFE_RIGHT;
-        if (in->dik_keys[OW_DIK_LEFT] & 0x80u) acts |= OW_SIM_ACT_TURN_LEFT;
-        if (in->dik_keys[OW_DIK_RIGHT] & 0x80u) acts |= OW_SIM_ACT_TURN_RIGHT;
-        if (in->dik_keys[OW_DIK_SPACE] & 0x80u) acts |= OW_SIM_ACT_JUMP;
-        if (in->dik_keys[OW_DIK_LCONTROL] & 0x80u) acts |= OW_SIM_ACT_FIRE_PRIMARY;
-        if (in->dik_keys[OW_DIK_G] & 0x80u) acts |= OW_SIM_ACT_GLIDER;
-        if (in->dik_keys[OW_DIK_R] & 0x80u) acts |= OW_SIM_ACT_RELOAD;
-        if (in->dik_keys[OW_DIK_E] & 0x80u) acts |= OW_SIM_ACT_WEAP_NEXT;
-        if (in->dik_keys[OW_DIK_Q] & 0x80u) acts |= OW_SIM_ACT_WEAP_PREV;
-        if (in->dik_keys[OW_DIK_X] & 0x80u) acts |= OW_SIM_ACT_REMOTE_DET;
-        if (in->dik_keys[OW_DIK_C] & 0x80u) acts |= OW_SIM_ACT_SQUAD_MENU;
-        if (in->dik_keys[OW_DIK_RETURN] & 0x80u) acts |= OW_SIM_ACT_LOCK;
-        if (in->dik_keys[OW_DIK_BACK] & 0x80u) acts |= OW_SIM_ACT_UNLOCK;
-    }
+    const sim_key *letters;
+    uint64_t acts;
+    size_t k;
+    if (!in) return 0u;
+    acts    = in->actions;
+    letters = LETTERS[in->letters_aim != 0];
+    for (k = 0u; k < sizeof KEYS / sizeof KEYS[0] && in->has_dik; k++)
+        if (in->dik_keys[KEYS[k].key] & 0x80u) acts |= KEYS[k].acts;
+    for (k = 0u; k < 4u && in->has_dik; k++)
+        if (in->dik_keys[letters[k].key] & 0x80u) acts |= letters[k].acts;
     return acts;
 }
 
@@ -458,7 +487,7 @@ int32_t ow_sim_sensor_percent(const ow_sim *sim)
 /* The player's commands to his squad: the letter of each in the menu, as the
  * lines of the menu have it, and what the squad is told */
 static const struct {
-    uint32_t act;
+    uint64_t act;
     uint8_t  key, command;
 } SQUAD_COMMANDS[6] = {
     {OW_SIM_ACT_SQUAD_ATTACK, OW_DIK_A, OW_ORD_ATTACK},     {OW_SIM_ACT_SQUAD_HUNT, OW_DIK_E, OW_ORD_HUNT},
@@ -492,9 +521,9 @@ static void sim_squad_letters(ow_sim *sim)
 
 /* The third part of player_local_actions_tick (0x46F084): the menu opens and
  * closes, but not in a network game, and a command closes it. */
-static void sim_squad_commands(ow_sim *sim, uint32_t acts, uint32_t before)
+static void sim_squad_commands(ow_sim *sim, uint64_t acts, uint64_t before)
 {
-    const uint32_t fresh = acts & ~before;
+    const uint64_t fresh = acts & ~before;
     int k;
     if (sim->mission.multiplayer) return;
     if (fresh & OW_SIM_ACT_SQUAD_MENU) sim->squad_menu = !sim->squad_menu;
@@ -509,7 +538,7 @@ static void sim_squad_commands(ow_sim *sim, uint32_t acts, uint32_t before)
  * them: F3 the next view, F4 the one before, and F5 to F9 for one each. The
  * action, of touch screens and agents, is the key of the next one, and after the
  * last one that of the first. */
-static int sim_view_key(const ow_sim *sim, uint32_t acts)
+static int sim_view_key(const ow_sim *sim, uint64_t acts)
 {
     static const uint8_t keys[7] = {OW_DIK_F4, OW_DIK_F3, OW_DIK_F5, OW_DIK_F6, OW_DIK_F7, OW_DIK_F8, OW_DIK_F9};
     const ow_body_camera *cam = &sim->camera;
@@ -1110,7 +1139,7 @@ static void sim_eval_world_triggers(ow_sim *sim, uint64_t clock_us,
 static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
 {
     float dt_s;
-    uint32_t acts, before;
+    uint64_t acts, before;
     int view_key;
     uint32_t i;
     /* The mission clock (0x4843FC) samples its own timer, not the frame
@@ -1190,16 +1219,15 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
                                      sim->player.jets_enabled,
                                      0,
                                      acts,
-                                     sim->player.combat.body.held ? 0.0f : sim->input.mouse_dx,
-                                     sim->player.combat.body.held ? 0.0f : sim->input.mouse_dy,
+                                     sim->input.mouse_dx,
+                                     sim->input.mouse_dy,
                                      1,
                                      &sim->clock,
                                      sim->has_dpc ? &sim->dpc : NULL,
                                      sim->ramps.loaded ? &sim->ramps : NULL,
                                      sim_body_rand15, sim, NULL,
                                      &bev);
-                sim->input.mouse_dx = 0.0f;
-                sim->input.mouse_dy = 0.0f;
+                sim->input.mouse_dx = sim->input.mouse_dy = 0;
 
                 sim->player.yaw_deg   = (float)sim->player.combat.body.angles[2] * (360.0f / 4096.0f);
                 sim->player.pitch_deg = -(float)sim->player.combat.body.angles[0] * (360.0f / 4096.0f);
@@ -1412,18 +1440,23 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
 
 void ow_sim_step(ow_sim *sim, uint32_t dt_ms)
 {
+    ow_sim_step_us(sim, dt_ms > 200u ? 200000u : dt_ms * 1000u);
+}
+
+void ow_sim_step_us(ow_sim *sim, uint32_t dt_us)
+{
     if (sim == NULL || !sim->loaded) {
         return;
     }
-    if (dt_ms == 0u) {
-        dt_ms = OW_SIM_DEFAULT_DT_MS;
+    if (dt_us == 0u) {
+        dt_us = OW_SIM_DEFAULT_DT_MS * 1000u;
     }
-    if (dt_ms > 200u) {
-        dt_ms = 200u;
+    if (dt_us > 200000u) {
+        dt_us = 200000u;
     }
     sim->clock_exact = 0;
-    ow_body_frame_clock_update(&sim->clock, 0, dt_ms * 1000u);
-    sim_step_internal(sim, dt_ms, (uint64_t)dt_ms * 1000u);
+    ow_body_frame_clock_update(&sim->clock, 0, dt_us);
+    sim_step_internal(sim, dt_us < 1000u ? 1u : (dt_us + 500u) / 1000u, dt_us);
     sim_text_tick(sim);
 }
 

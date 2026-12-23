@@ -80,6 +80,12 @@ typedef struct ow_body_camera {
                              0x4D4DEC), or 0 for the mission's own */
 } ow_body_camera;
 
+/* How far the mouse has gone since the last update, each way. A game that asks for it takes
+ * it (0x4F3C7C), so it does one thing only. */
+typedef struct ow_body_mouse {
+    int32_t left, right, up, down;
+} ow_body_mouse;
+
 /* Per-player exact body state matching outwars.exe body (player+0x44, ~0x3D0 bytes)
  * and player death/OOB timers (0x4610, 0x4612, 0x4614). */
 typedef struct ow_body_state {
@@ -89,7 +95,9 @@ typedef struct ow_body_state {
     int16_t  angles[3];       /* +0x260..0x264: [pitch, roll, yaw] (4096ths, +pitch = nose down) */
     int16_t  move_angles[3];  /* +0x270..0x274: movement basis angles copied when grounded/glider */
     int16_t  aim[3];          /* +0x268: how he was turned after his own last update, whoever has turned
-                                 him since. He aims that way, and his camera follows it. */
+                                 him since, and aim_off besides. He aims that way, and his camera
+                                 follows it. */
+    int32_t  aim_off[3];      /* +0x51C: how far he aims away from that, up and down and to a side */
     int16_t  prev_angles[3];  /* +0x284..0x288: previous-tick angles for 0x42F8E0 */
     int32_t  rot[9];          /* +0x28C: angles_to_matrix(angles), built by 0x42B9D4 before collision */
     int32_t  obj_rot[9];      /* visual object +0xB4: copy of rot made by player_sim_tick (0x47117C)
@@ -194,6 +202,11 @@ typedef struct ow_body_state {
     uint8_t  death_posture;   /* +0x24E: how he falls, taken over once dead_init is seen */
     uint8_t  fall_dmg_raw;    /* +0x39 */
     uint8_t  glider_latch;    /* 0x527C34: 1 when toggle key released */
+    uint8_t  aim_only;        /* +0x3C: the key is down with which the mouse only aims, */
+    uint8_t  aim_free;        /* 0x656DAC: or that is so until the other key is pressed again, */
+    uint8_t  aim_key;         /* 0x527B40 is 0: which is down */
+    uint8_t  nose_by_mouse;   /* 0x6488D7: with what he has last put his nose down */
+    ow_body_mouse look;       /* +0x3D to +0x40: how far it has gone when it only aimed */
 
     /* Death & OOB timers on player record (p+0x4610, p+0x4612, p+0x4614) */
     uint8_t  speaks;          /* 0x723658: he will say something when he has fallen */
@@ -210,6 +223,7 @@ typedef struct ow_body_tick_events {
     int     glider_crashed;    /* 1 if body[0x0E] && glider_active triggered 20/1 dmg */
     int     in_water;
     int     idle_voice;       /* 0x416434 voice selection, zero if silent */
+    int     quick_turn;       /* he turns round, and his camera is slow to follow (0x42B0B2) */
     int     bubble;           /* underwater particle emitted this tick */
     int32_t bubble_pos[3];
     int     in_acid;
@@ -279,7 +293,7 @@ int     ow_body_motion_loops(int clip);
 int32_t ow_body_motion_joint(ow_col_joint *joint, const ow_mc_motion *motion, int clip, int32_t time, int32_t rate);
 
 /* Exact player_body_control_tick (0x428980) + angles/pos integrate + 0x42F8E0 collide.
- * actions uses OW_SIM_ACT_* bitmask; mouse_dx/dy are standalone float pixel deltas.
+ * actions uses OW_SIM_ACT_* bitmask; mouse_dx to the right and mouse_dy towards him.
  * rng_fn (optional) returns a 15-bit rand() value matching 0x4C65D9 (0..32767). */
 typedef int32_t (*ow_body_rand15_fn)(void *user);
 
@@ -319,7 +333,7 @@ typedef struct ow_body_control_context {
     const ow_col_crowd *crowd; /* who can be in the way, or NULL */
     int32_t left;              /* what is in the place of the front probe's normal, z, when it has met
                                   nothing: what the last shot has left (ow_col_left), or 0 */
-    uint32_t keys;             /* what he presses, even if he can do nothing with it any more */
+    int helpless;              /* he can do nothing any more with what he presses, but he still aims */
 } ow_body_control_context;
 
 void    ow_body_control_tick(ow_body_state *b,
@@ -328,9 +342,9 @@ void    ow_body_control_tick(ow_body_state *b,
                              int32_t max_fuel,
                              int jets_enabled,
                              int anti_jump_active,
-                             uint32_t actions,
-                             float mouse_dx,
-                             float mouse_dy,
+                             uint64_t actions,
+                             int32_t mouse_dx,
+                             int32_t mouse_dy,
                              int is_local_slot,
                              const ow_body_clock *clk,
                              const ow_dpc_scene *scene,

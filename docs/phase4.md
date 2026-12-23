@@ -64,7 +64,7 @@ All Phase 4 C code stays strictly within C11 (`-std=c11 -Wall -Wextra -Wpedantic
 | `src/standalone/ow_proj_core.{h,c}` | A shot's flight: how `projectile_create` (`0x4AA084`) makes each weapon's shots, the four movers (`0x41E59C`, `0x451A80`, `0x451624`, `0x48FF48`), what the ground and the level do to them (`0x4A8D28`), and the tests for the ground below (`0x438070`), the level (`0x4A8C4C`), an actor's model (`0x477AA0`) and a blast's reach (`0x4AB374`). The flight, the landings and the tests on the level match the original under emulation (`tools/emulate_projectiles.py`, `tests/phase4/test_projectiles.c`; [Projectiles](reverse-engineering.md#projectiles)). |
 | `src/standalone/ow_weapons_table.c`, `ow_combat.{h,c}` | Stage 2 combat (`OW_STAGE2_HAVE_COMBAT=1`): the 40 weapon rows as the game loads them from `0x529364` (names are read from the player's `owres.dll` by string ID, never stored; see Section 1.1), 5 marine suits (Infantry / Scout / Combat / Assault / Dreadnaut), jetpack + glider + fall-damage + armor absorption, the pool of shots and mines with its tick (`0x4A9888`), whom a shot spares, hurts and blasts, the player's [update](reverse-engineering.md#the-players-update), his hits and his [death](reverse-engineering.md#hits-and-death), [pickups](reverse-engineering.md#pickups), [fires](reverse-engineering.md#fires), and 6 multiplayer rulesets, not yet compared with the original (FFA, Assassin, Smear-the-Cyborg, Team War, CTF, Battlesuit Rugby). |
 | `src/standalone/ow_raycast.c`, `ow_ai.{h,c}`, `ow_campaign.{h,c}` | Stage 2 AI & campaign (`OW_STAGE2_HAVE_AI_CAMPAIGN=1`): DPC+ramp world raycaster, 36-class unit table, 8 formations, LOD-9 targeting & 13 orders, `.CMP` campaign progression, briefings, and atomic profile saves. It still moves the squads whose class or order does not run the original's rules yet (`ow_ua_runs_rules`). |
-| `src/standalone/ow_skeleton.c`, `ow_render_scene.{h,c}`, `ow_audio_bridge.c`, `ow_shell.{h,c}`, `ow_hud.c`, `web/shell_hud_audio.js` | Stage 2 animated rendering, audio, Shell & HUD (`OW_STAGE2_HAVE_RENDER_SHELL=1`): animated `.DPC`+`.MC` skeletons, dynamic switches/FX across 3 visual modes, 3D QMixer + WebAudio JSON drain, 11-screen Shell (including First-Run Asset Setup), and tactical HUD (`vga8x8.fnt` glyphs, radar, 3D target bracket, 6-slot weapon strip, radio ticker). |
+| `src/standalone/ow_skeleton.c`, `ow_render_scene.{h,c}`, `ow_audio_bridge.c`, `ow_shell.{h,c}`, `ow_hud.c`, `web/shell_hud_audio.js` | Stage 2 animated rendering, audio, Shell & HUD (`OW_STAGE2_HAVE_RENDER_SHELL=1`): animated `.DPC`+`.MC` skeletons, dynamic switches/FX across 3 visual modes, 3D QMixer + WebAudio JSON drain, 12-screen Shell (including First-Run Asset Setup), and tactical HUD (`vga8x8.fnt` glyphs, radar, 3D target bracket, 6-slot weapon strip, radio ticker). |
 | `src/standalone/ow_net_proto.{h,c}`, `ow_net_session.c`, `ow_lobby_client.c`, `src/wasm/ow_wasm_mp.c`, `web/mp_client.js`, `tests/phase4/dogfood_e2e.mjs` | Stage 2 multiplayer & E2E (`OW_STAGE2_HAVE_MP_PROTO=1`): 13-message authoritative OWP2 protocol (`ow-rel` + 30 Hz `ow-unrel`), native Dropzone HTTP client (`libcurl` + POSIX/WinSock fallback), browser Dropzone/WebRTC UI, and live native ↔ Chrome WASM E2E harness. |
 | `src/vfs/ow_iso9660.{h,c}`, `ow_zip_extract.c`, `ow_asset_setup.{h,c}`, `ow_vfs_iso_bridge.c`, `src/wasm/ow_wasm_assets.c`, `web/asset_picker.js`, `android/` | Stage 2 retail asset targeting & Android (`OW_STAGE2_HAVE_ASSETS=1`): zero-extraction pure-C11 ISO 9660 + Joliet / raw 2352-byte `.bin` VFS, pure-C11 RFC 1951 DEFLATE/STORE `.zip` extractor, GOG Inno Setup importer (`innoextract`), atomic `config.ini` + auto-detect, universal Android APK (`arm64-v8a` + `armeabi-v7a`, SDL3 + OpenGL ES 3.0 + SAF pickers + touch/gamepad HUD). See [docs/assets-and-platforms.md](assets-and-platforms.md). |
 | `cmake/Stage2_*.cmake` | Modular plugin hooks auto-loaded by desktop, Emscripten WASM, and Android CMake (`Stage2_Combat`, `Stage2_AiCampaign`, `Stage2_RenderShell`, `Stage2_MpDogfood`, `Stage2_Assets`). |
@@ -196,26 +196,39 @@ openoutwars --headless --game-dir /path/to/outwars-gog \
 
 ### Keys
 
-The keys are the same on the desktop, in the browser and with a keyboard on Android. They cannot be changed yet: the standalone reads the file of `--input-config` but does not use it.
+The keys are the same on the desktop, in the browser and with a keyboard on Android, and they are the original's ([the whole table](reverse-engineering.md#the-players-keys-and-mouse)), but for W, A, S and D. They cannot be changed yet: the standalone reads the file of `--input-config` but does not use it.
 
 | Key | What it does |
 | --- | --- |
-| W, A, S, D, arrows | walk, step aside, turn (left and right arrow) |
-| Mouse | look; the left button fires the weapon in use, the right one the heavy weapon |
-| Space | jump, and the jets while it is held |
-| Left Ctrl | fire |
-| E, Q | next and previous weapon; in the browser also 1 to 6 |
+| Mouse | turns him, and moves his aim up and down; with his wings out it banks him and moves his nose |
+| Left button, Ctrl | fire |
+| Right button, Space | jump, and the jets while it is held |
+| W, A, S, D | walk and step aside; with his wings out dive, pull up and bank |
+| Arrows, End, Page Down, keypad | walk, turn, and step aside; with his wings out dive, pull up, bank, and roll |
+| Shift | walk and not run |
+| / | turn round |
+| Wheel, middle button, . and , | the next weapon and the one before (also Delete and Insert) |
+| 1 to 6 | take that weapon |
+| 7, 8, 9, 0, -, = | fire that one, whatever he has in his hand |
+| Tab, Caps Lock | only aim with the mouse and do not turn: as long as Tab is held, or until Caps Lock is pressed again |
+| E | aim straight ahead again |
 | G | the wings, in the missions that begin on them |
 | Enter, Backspace | lock on to whoever is nearest to the middle of the view, and let him go |
 | C | the menu of commands to the squad. Then A attack my target, E engage at will, R rejoin, H hold, W withdraw, F cease fire or fire at will |
 | X | set off the remote mine |
-| T, Tab, Escape | chat, scores, pause menu; where there are no menus Escape ends the game |
+| T, N, Escape | chat, scores, pause menu; where there are no menus Escape ends the game |
 | F3, F4 | the next view and the one before |
 | F5 to F9 | first person, near, far, helicopter, drop camera ([The player's camera](reverse-engineering.md#the-players-camera)) |
 | F10 | the next way to draw: classic software, classic Direct3D, enhanced |
 | F11 | the next level of detail: low, medium, high; not in the browser |
 
-The keys for the views, the wings and the commands are the original's. The browser has uses of its own for F3 to F9, so there they reach the game only while it has the mouse. While the menu is open its letters do nothing else, but one that was down before goes on with what it did. A key that a menu or the chat has taken does nothing in the game until it is let go (`ow_game_read_keys`).
+While he plays, the desktop's window keeps the pointer. The menus and the pause menu let it go again, and take its clicks. In the browser a click on the picture gives it to the game and Escape takes it away. The browser has uses of its own for F3 to F9 and Tab, so there they reach the game only while it has the mouse. While the menu of the commands is open its letters do nothing else, but one that was down before goes on with what it did. A key or a button that a menu or the chat has taken does nothing in the game until it is let go (`ow_game_read_keys`, `ow_game_press_mouse`).
+
+**The page for the controls** (Options, then Controls; in the original's menus the button for the input devices) sets how fast the mouse turns him and how fast it goes up and down, each from 1 to 10 as on the original's sliders, where 5 is one for one. There W, A, S and D can be made to aim, which is what they do in the original. `config.ini` keeps it (`[controls]`: `mouse_x`, `mouse_y`, `letters_aim`).
+
+**A pad:** the left stick does what W, A, S and D do, and the right one what the mouse does. The lower button jumps, the right one and the right trigger fire, the left one and the left trigger fire the second weapon, the upper one opens the wings, the shoulders change the weapon, and a press on the right stick aims straight ahead.
+
+**Time.** The desktop, Android and the browser play as many frames in a second as the original, 31 at the most, and each update goes on by the time that has passed, in microseconds. In the browser a frame ends with the picture of the screen that is nearest to that.
 
 ### Client Auto-Updater (GitHub Releases)
 
@@ -274,7 +287,7 @@ Use `openoutwars-mcp` as a local stdio server, with no required arguments. The s
 {"cmd":"read_state"}
 ```
 
-Physical key names in `keys` use the same controls as numeric DirectInput scan codes. This corrects the former string mapping of E. Use E for next weapon and F for the switch. Use `actions:["use"]` for the independent use bit. `send_input` returns the combined action mask. The snapshot includes the original `seed`, current `rng_state` and each unit's `type_id`, `active_order` index, `is_player` and `lod_materialized`.
+Physical key names in `keys` use the same controls as numeric DirectInput scan codes, and `actions` takes names (`forward`, `nose_up`, `aim_left`, `weapon_3`, `fire_weapon_2`, `quick_turn`), names of keys, or a number with the bits `OW_SIM_ACT_*`. The schema has all of them. `mouse_dx` and `mouse_dy` are counts of the mouse, to the right and towards the player: each turns him by 0.176°, or moves his aim by half of that. They count for one frame. `send_input` returns all bits together as `actions`, and under `unknown` each name that there is not. The snapshot includes the original `seed`, current `rng_state` and each unit's `type_id`, `active_order` index, `is_player` and `lod_materialized`.
 
 `player.view` in the snapshot is the player's view: `first`, `near`, `far`, `helicopter`, `drop` or `close`. The action `camera` goes on to the next of the first five, and from the last to the first.
 

@@ -1,6 +1,7 @@
 #include "standalone/ow_game.h"
 
 #include "platform/ow_dik_map.h"
+#include "platform/ow_rebind.h"
 #include "renderer/ow_visual_mode.h"
 #include "standalone/ow_combat.h"
 #include "standalone/ow_dpc_walk.h"
@@ -12,6 +13,7 @@
 #include "vfs/ow_asset_setup.h"
 
 #if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
+#include "platform/ow_platform.h"
 #include "renderer/ow_renderer.h"
 #include "renderer/ow_tex_cache.h"
 #endif
@@ -100,6 +102,14 @@ struct ow_game {
     int                textures_uploaded;
     uint8_t            prev_dik[256];
     uint8_t            taken_dik[256]; /* down, and taken by a menu or the chat */
+    ow_game_controls   controls;
+    float              mouse_rest[2];  /* less than a count of it */
+    uint32_t           taken_buttons;  /* of the mouse, as with the keys */
+    int32_t            wheel;          /* notches that have not taken a weapon yet */
+    int                wheel_turned;   /* the last frame has had one */
+    int32_t            menu_at[2];     /* where a menu has last had the pointer */
+    uint32_t           menu_buttons;   /* and which of its buttons were down */
+    uint32_t           rest_us;        /* less than a millisecond, for what goes by those */
 
     /* Stage 2 modular subsystems (NULL or no-op stubs in Wave 0) */
     ow_render_scene   *render_scene;
@@ -327,6 +337,7 @@ void ow_game_config_defaults(ow_game_config *cfg)
     cfg->fog_enabled   = 1;
     cfg->hide_hud      = 0;
     cfg->hud_style     = OW_HUD_STYLE_AUTO;
+    ow_game_get_controls(NULL, &cfg->controls);
 }
 
 #if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
@@ -945,6 +956,7 @@ int ow_game_create(const ow_game_config *cfg, ow_game **out_game)
     g->fog_enabled  = local_cfg.fog_enabled ? 1u : 0u;
     g->hide_hud     = local_cfg.hide_hud ? 1 : 0;
     g->hud_style    = local_cfg.hud_style;
+    ow_game_set_controls(g, &local_cfg.controls);
     resolve_visual_switches(local_cfg.visual_mode, local_cfg.width, local_cfg.height, &g->visual);
     copy_str(g->renderer_pref, sizeof(g->renderer_pref), local_cfg.renderer_name ? local_cfg.renderer_name : "gl3");
     copy_str(g->net_backend, sizeof(g->net_backend), local_cfg.net_backend ? local_cfg.net_backend : "none");
@@ -1372,41 +1384,26 @@ done:
 
 int ow_game_step(ow_game *game, uint32_t dt_ms)
 {
+    return ow_game_step_us(game, dt_ms > 200u ? 200000u : dt_ms * 1000u);
+}
+
+int ow_game_step_us(ow_game *game, uint32_t dt_us)
+{
     int shell_active, menu;
     int shell_blocks_sim = 0;
+    uint32_t dt_ms;
 
     if (game == NULL) return -1;
+    dt_ms         = (game->rest_us + dt_us) / 1000u;
+    game->rest_us = (game->rest_us + dt_us) % 1000u;
     shell_active = (game->shell != NULL && ow_shell_is_active(game->shell));
 
 #if defined(OW_STANDALONE_HAVE_INPUT) && OW_STANDALONE_HAVE_INPUT
     if (game->input != NULL) {
         ow_sim_input sin;
-        ow_p3_pointer_state ptr;
-        ow_p3_gamepad_state pad;
-        if (!ow_input_pump_events(game->input)) {
-            game->quit_requested = 1;
-            return 0;
-        }
         memset(&sin, 0, sizeof(sin));
-        ow_input_read_dik_state(game->input, sin.dik_keys);
-        sin.has_dik = 1;
-        ow_game_read_keys(game, sin.dik_keys);
-
-        ow_input_read_pointer(game->input, &ptr);
-        sin.mouse_dx = (float)ptr.rel_x;
-        sin.mouse_dy = (float)ptr.rel_y;
-        if (ptr.buttons & 1u) sin.actions |= OW_SIM_ACT_FIRE_PRIMARY;
-        if (ptr.buttons & 2u) sin.actions |= OW_SIM_ACT_FIRE_SECONDARY;
-
-        ow_input_read_gamepad(game->input, &pad);
-        if (pad.half_axes[1] > 200) sin.actions |= OW_SIM_ACT_FORWARD;
-        if (pad.half_axes[0] > 200) sin.actions |= OW_SIM_ACT_BACK;
-        if (pad.half_axes[3] > 200) sin.actions |= OW_SIM_ACT_STRAFE_RIGHT;
-        if (pad.half_axes[2] > 200) sin.actions |= OW_SIM_ACT_STRAFE_LEFT;
-        if (pad.buttons & 1u)       sin.actions |= OW_SIM_ACT_JUMP;
-        if (pad.buttons & 2u)       sin.actions |= OW_SIM_ACT_FIRE_PRIMARY;
-
-        ow_sim_set_input(&game->sim, &sin);
+        if (!ow_game_read_input(game, game->input, &sin)) return 0;
+        ow_game_set_input(game, &sin);
     }
 #endif
 
@@ -1422,7 +1419,7 @@ int ow_game_step(ow_game *game, uint32_t dt_ms)
         if (game->sim.tick == 0u)
             ow_sim_step_exact(&game->sim, 2, 0u);
         else
-            ow_sim_step(&game->sim, dt_ms);
+            ow_sim_step_us(&game->sim, dt_us);
     }
 
     if (game->net_session != NULL &&
@@ -1649,8 +1646,152 @@ void ow_game_set_input(ow_game *game, const ow_sim_input *in)
 {
     if (game != NULL) {
         ow_sim_set_input(&game->sim, in);
+        game->sim.input.letters_aim = game->controls.letters_aim;
     }
 }
+
+static int32_t game_speed(int32_t speed)
+{
+    return speed < 1 ? 1 : speed > 10 ? 10 : speed;
+}
+
+void ow_game_set_controls(ow_game *game, const ow_game_controls *controls)
+{
+    if (game == NULL || controls == NULL) return;
+    game->controls.mouse_x     = game_speed(controls->mouse_x);
+    game->controls.mouse_y     = game_speed(controls->mouse_y);
+    game->controls.letters_aim = controls->letters_aim != 0;
+}
+
+void ow_game_get_controls(const ow_game *game, ow_game_controls *out)
+{
+    static const ow_game_controls USUAL = {5, 5, 0};
+    if (out != NULL) *out = game != NULL ? game->controls : USUAL;
+}
+
+void ow_game_move_mouse(ow_game *game, float right, float down, ow_sim_input *in)
+{
+    const float moved[2] = {right * (float)game->controls.mouse_x / 5.0f, down * (float)game->controls.mouse_y / 5.0f};
+    int32_t counts[2];
+    int k;
+    for (k = 0; k < 2; k++) {
+        /* he does not turn, and his nose does not move, for less than two of them (0x42A408, 0x429457) */
+        const int32_t least = k == 0 || game->sim.player.combat.glider_active ? 2 : 1;
+        game->mouse_rest[k] += moved[k];
+        if (!(fabsf(game->mouse_rest[k]) < 1.0e6f)) game->mouse_rest[k] = 0.0f;
+        counts[k] = (int32_t)game->mouse_rest[k];
+        if (abs(counts[k]) < least) counts[k] = 0;
+        game->mouse_rest[k] -= (float)counts[k];
+    }
+    in->mouse_dx += counts[0];
+    in->mouse_dy += counts[1];
+}
+
+int ow_game_in_menu(const ow_game *game)
+{
+    return game != NULL && game->shell != NULL && ow_shell_is_active(game->shell) && ow_shell_get_screen(game->shell) != OW_SHELL_IN_GAME;
+}
+
+void ow_game_press_mouse(ow_game *game, uint32_t buttons, int32_t wheel, ow_sim_input *in)
+{
+    const int menu = ow_game_in_menu(game);
+    game->taken_buttons = menu ? buttons : game->taken_buttons & buttons;
+    buttons &= ~game->taken_buttons;
+    if (buttons & 1u) in->actions |= OW_SIM_ACT_FIRE_PRIMARY;
+    if (buttons & 2u) in->actions |= OW_SIM_ACT_JUMP;
+    if (buttons & 4u) in->actions |= OW_SIM_ACT_WEAP_NEXT;
+    game->wheel = menu ? 0 : game->wheel + (wheel < -6 ? -6 : wheel > 6 ? 6 : wheel);
+    if (game->wheel_turned || game->wheel == 0) { /* between two of them it is still, as a key is let go */
+        game->wheel_turned = 0;
+        return;
+    }
+    in->actions |= game->wheel < 0 ? OW_SIM_ACT_WEAP_NEXT : OW_SIM_ACT_WEAP_PREV;
+    game->wheel += game->wheel > 0 ? -1 : 1;
+    game->wheel_turned = 1;
+}
+
+void ow_game_read_gamepad(ow_game *game, const ow_p3_gamepad_state *pad, ow_sim_input *in)
+{
+    static const struct { ow_pad_btn_bit button; uint64_t acts; } BUTTONS[] = {
+        {OW_PAD_BTN_SOUTH, OW_SIM_ACT_JUMP},          {OW_PAD_BTN_EAST, OW_SIM_ACT_FIRE_PRIMARY},
+        {OW_PAD_BTN_WEST, OW_SIM_ACT_FIRE_SECONDARY}, {OW_PAD_BTN_NORTH, OW_SIM_ACT_GLIDER},
+        {OW_PAD_BTN_LB, OW_SIM_ACT_WEAP_PREV},        {OW_PAD_BTN_RB, OW_SIM_ACT_WEAP_NEXT},
+        {OW_PAD_BTN_LSTICK, OW_SIM_ACT_CROUCH},       {OW_PAD_BTN_RSTICK, OW_SIM_ACT_AIM_CENTER},
+        {OW_PAD_BTN_LT_DIGITAL, OW_SIM_ACT_FIRE_SECONDARY}, {OW_PAD_BTN_RT_DIGITAL, OW_SIM_ACT_FIRE_PRIMARY}
+    };
+    const uint8_t *stick = pad->half_axes; /* of each stick to the right, to the left, down and up */
+    size_t k;
+    if (!pad->connected) return;
+    if (stick[3] > 100u) in->actions |= OW_SIM_STICK_UP;
+    if (stick[2] > 100u) in->actions |= OW_SIM_STICK_DOWN;
+    if (stick[0] > 100u) in->actions |= OW_SIM_STICK_RIGHT;
+    if (stick[1] > 100u) in->actions |= OW_SIM_STICK_LEFT;
+    for (k = 0u; k < sizeof BUTTONS / sizeof BUTTONS[0]; k++)
+        if (pad->buttons >> BUTTONS[k].button & 1u) in->actions |= BUTTONS[k].acts;
+    /* all the way to a side is 24 counts in a frame, 130 degrees a second */
+    ow_game_move_mouse(game, ((float)stick[4] - (float)stick[5]) * (24.0f / 255.0f),
+                       ((float)stick[6] - (float)stick[7]) * (24.0f / 255.0f), in);
+}
+
+#if defined(OW_STANDALONE_HAVE_INPUT) && OW_STANDALONE_HAVE_INPUT
+/* In the menus the pointer is free, and they get it by the place in their picture. In a mission
+ * the window that has the keys keeps it, and it only tells how far it goes. */
+static void game_menu_mouse(ow_game *game, ow_input_ctx *input, const ow_p3_pointer_state *ptr)
+{
+    const int menu = ow_game_in_menu(game);
+    const int held = ow_input_hold_pointer(input, game->sim.loaded && !menu);
+#if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
+    float place[2];
+    int32_t size[2];
+    if (menu && !held && ow_input_pointer_place(input, place, size)) {
+        const int classic = game->visual.preset != OW_VMODE_ENHANCED;
+        const uint32_t pressed = ptr->buttons & ~game->menu_buttons, let_go = game->menu_buttons & ~ptr->buttons;
+        ow_viewport_rect picture;
+        ow_shell_event ev;
+        ow_window_compute_viewport(size[0], size[1], game->visual.width, game->visual.height, classic, classic, &picture);
+        memset(&ev, 0, sizeof ev);
+        ev.x = (int32_t)((place[0] - (float)picture.x) * (float)game->visual.width / (float)picture.w);
+        ev.y = (int32_t)((place[1] - (float)picture.y) * (float)game->visual.height / (float)picture.h);
+        ev.type = OW_SHELL_EVT_MOUSE_MOVE;
+        if (ev.x != game->menu_at[0] || ev.y != game->menu_at[1]) (void)ow_shell_handle_event(game->shell, game, &ev);
+        game->menu_at[0] = ev.x;
+        game->menu_at[1] = ev.y;
+        ev.type = OW_SHELL_EVT_MOUSE_DOWN;
+        if (pressed & 1u) (void)ow_shell_handle_event(game->shell, game, &ev);
+        ev.type = OW_SHELL_EVT_MOUSE_UP;
+        if (let_go & 1u) (void)ow_shell_handle_event(game->shell, game, &ev);
+        ev.type    = OW_SHELL_EVT_MOUSE_WHEEL;
+        ev.wheel_y = ptr->wheel_y;
+        if (ptr->wheel_y != 0) (void)ow_shell_handle_event(game->shell, game, &ev);
+    }
+#else
+    (void)held;
+#endif
+    game->menu_buttons = ptr->buttons;
+}
+
+int ow_game_read_input(ow_game *game, ow_input_ctx *input, ow_sim_input *in)
+{
+    ow_p3_pointer_state ptr;
+    ow_p3_gamepad_state pad;
+    if (!ow_input_pump_events(input)) {
+        game->quit_requested = 1;
+        return 0;
+    }
+    ow_input_read_dik_state(input, in->dik_keys);
+    in->has_dik = 1;
+    ow_game_read_keys(game, in->dik_keys);
+
+    ow_input_read_pointer(input, &ptr);
+    ow_game_move_mouse(game, (float)ptr.rel_x, (float)ptr.rel_y, in);
+    ow_game_press_mouse(game, ptr.buttons, ptr.wheel_y, in);
+    game_menu_mouse(game, input, &ptr);
+
+    ow_input_read_gamepad(input, &pad);
+    ow_game_read_gamepad(game, &pad, in);
+    return 1;
+}
+#endif
 
 void ow_game_read_keys(ow_game *game, uint8_t keys[256])
 {

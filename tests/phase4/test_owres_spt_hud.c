@@ -1045,6 +1045,15 @@ static void test_real_gog_classic_spt_navigation(void)
     OW_ASSERT(ow_shell_serialize_state_json(sh, jbuf, sizeof(jbuf)) > 0);
     OW_ASSERT(strstr(jbuf, "\"spt_active\":true") != NULL);
     OW_ASSERT(strstr(jbuf, "\"spt_script\":\"shelldb/OPTIONS.SPT\"") != NULL);
+    /* Its third button is the one for the keys and the mouse, which have a page of ours. */
+    send_key(sh, game, OW_DIK_3);
+    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_CONTROLS);
+    OW_ASSERT(ow_shell_serialize_state_json(sh, jbuf, sizeof(jbuf)) > 0);
+    OW_ASSERT(strstr(jbuf, "\"screen\":\"controls\"") != NULL);
+    OW_ASSERT(strstr(jbuf, "\"spt_active\":false") != NULL);
+    send_key(sh, game, OW_DIK_ESCAPE);
+    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_OPTIONS);
+    OW_ASSERT_EQ_INT(ow_shell_step(sh, game, 16u), 0);
 
     /* Switching to Enhanced visual mode deactivates classic .SPT screen cleanly */
     OW_ASSERT_EQ_INT(ow_game_set_visual_mode(game, OW_VMODE_ENHANCED, 1280, 720), 0);

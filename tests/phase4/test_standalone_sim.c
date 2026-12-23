@@ -512,10 +512,10 @@ static void test_real_gog_mik01_heightfield_and_victory(void)
     {
         static const char mik01_csv[] =
             "frame,actions_hex,mouse_dx,mouse_dy,dt_ms\n"
-            "0,0x01,580.0,0.0,33\n"
-            "160,0x01,-210.0,0.0,33\n"
+            "0,0x01,827,0,33\n"
+            "160,0x01,-316,0,33\n"
             "161,0x01,0.0,0.0,33\n"
-            "1320,0x01,360.0,0.0,33\n"
+            "1320,0x01,512,0,33\n"
             "1321,0x01,0.0,0.0,33\n"
             "1800,0x00,0.0,0.0,33\n";
         OW_ASSERT_EQ_INT(ow_replay_parse_csv(mik01_csv, &script), 0);

@@ -43,7 +43,8 @@ typedef enum ow_shell_screen {
     OW_SHELL_DEBRIEF          = 7,
     OW_SHELL_SKIRMISH         = 8,
     OW_SHELL_MP_BROWSER       = 9,
-    OW_SHELL_OPTIONS          = 10
+    OW_SHELL_OPTIONS          = 10,
+    OW_SHELL_CONTROLS         = 11
 } ow_shell_screen;
 
 typedef enum ow_shell_event_type {

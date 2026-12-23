@@ -114,6 +114,8 @@ void ow_asset_config_defaults(ow_asset_config *cfg)
     memset(cfg, 0, sizeof(*cfg));
     snprintf(cfg->callsign, sizeof(cfg->callsign), "Pilot");
     cfg->visual_mode = OW_VMODE_CLASSIC_D3D;
+    cfg->mouse_x     = 5;
+    cfg->mouse_y     = 5;
 }
 
 int ow_asset_default_config_dir(char *out_dir, size_t out_cap)
