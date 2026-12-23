@@ -23,7 +23,7 @@ Use this skill when testing, debugging, or verifying Outwars missions (shipped G
 | Tool | Arguments | Output / Receipt |
 | --- | --- | --- |
 | `load_mission` | `game_dir`, `mission_name`, `mission_file?`, `seed?`, `headless?` | Mission metadata, entity/heightfield/DPC counts, initial `player_pos`, initial `state_hash` |
-| `step_frames` | `count`, `dt_ms?` (default `33`) | `tick`, `sim_time_ms`, `mission_result` (`0`=running, `4`=victory, `5`=failed), `player_pos`, `state_hash` |
+| `step_frames` | `count`, `dt_ms?` (default `33`) | `tick`, `sim_time_ms`, `mission_result` (`0`=running, `1`=he is dead, `4`=victory, `5`=failed), `player_pos`, `state_hash` |
 | `send_input` | `keys?` (`["W","SPACE"]` or DIK ints), `mouse_dx?`, `mouse_dy?`, `actions?` | Confirms queued actions & mouse turn deltas |
 | `read_state` | `{}` | JSON snapshot including `seed`, `rng_state`, unit type, active order index and materialization, `tick`, `player` (XYZ, vel, angles, HP/armor, grounded, jets, heightfield contact), `target` (his target or null), `squad` (his squadmates, their order, cease fire), `flags`, `counters`, `fired_triggers`, `units`, `text_log`, `state_hash` |
 | `run_replay` | `replay_csv` (inline CSV text or `.csv` file path), `seed?`, `dt_ms?`, `stop_on_end?` | `frames_executed`, `mission_result`, `victory`, `fired_trigger_count`, `final_pos`, `state_hash`, `trajectory[]` |
@@ -32,7 +32,7 @@ Use this skill when testing, debugging, or verifying Outwars missions (shipped G
 
 For original recordings use `compare_trace` directly. Check `report.matched`, first differences, load RNG and draw agreement independently. Divide `report.draws.alike` by `rng_coverage.recorded_ends + rng_coverage.next_starts` only when nonzero. Report the count of synchronized ticks. For examples see the [agent protocol](../../docs/phase4.md#drive-the-simulation).
 
-In `keys`, G opens and folds the wings (only in the missions that begin on them), R reloads, E/Q select next/previous weapons, F operates a switch, X detonates a remote charge, and ENTER and BACKSPACE lock on to a target and let it go. C opens the menu of commands to the squad, where A, E, R, H, W and F mean attack, hunt, rejoin, hold, withdraw and cease fire. F3 and F4 go to the next view and the one before, and F5 to F9 pick one (`player.view` in `read_state`). Without the menu, pass `"actions":["squad_attack"]`, `squad_hunt`, `squad_rejoin`, `squad_hold`, `squad_withdraw` or `squad_fire`, each once per command, and `lock_target` or `unlock_target`. Named and numeric keys share the engine mapping. For the use action pass `"actions":["use"]`.
+In `keys`, G opens and folds the wings (only in the missions that begin on them), R reloads, E/Q select next/previous weapons, X detonates a remote charge, and ENTER and BACKSPACE lock on to a target and let it go. C opens the menu of commands to the squad, where A, E, R, H, W and F mean attack, hunt, rejoin, hold, withdraw and cease fire. F3 and F4 go to the next view and the one before, and F5 to F9 pick one (`player.view` in `read_state`). Without the menu, pass `"actions":["squad_attack"]`, `squad_hunt`, `squad_rejoin`, `squad_hold`, `squad_withdraw` or `squad_fire`, each once per command, and `lock_target` or `unlock_target`. Named and numeric keys share the engine mapping. For the use action pass `"actions":["use"]`.
 
 
 ## CSV Replay Format
@@ -48,4 +48,5 @@ Action bitmask (`OW_SIM_ACT_*`): `0x01` forward, `0x02` back, `0x04` strafe left
 1. Call `load_mission` with `headless: true` and a fixed `seed`.
 2. Call `run_replay` twice with the same `seed` and assert identical `state_hash` and expected `mission_result` (`4` for victory).
 3. Inspect `read_state` to verify specific triggers (`fired_triggers`), flags, counters, and unit alive/active states.
-4. For visual regression checks (with `SDL_VIDEODRIVER=offscreen` on headless Linux), call `capture_frame` across `classic_sw`, `classic_d3d`, and `enhanced` into an out-of-tree temp directory and record the returned SHA-256 receipts.
+4. After a change to the simulation play the small recordings of the original: `OW_TEST_GAME_DIR=<game> ./test_recordings` in the build directory, nine seconds for all 27 missions. To see what is not the same, or to record something new, use `tools/emulate_game.py` ([how](../../docs/traces.md#5-recordings-made-under-emulation)).
+5. For visual regression checks (with `SDL_VIDEODRIVER=offscreen` on headless Linux), call `capture_frame` across `classic_sw`, `classic_d3d`, and `enhanced` into an out-of-tree temp directory and record the returned SHA-256 receipts.

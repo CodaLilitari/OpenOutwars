@@ -110,9 +110,33 @@ Outwars was on Microsoft's Internet Gaming Zone; its readme asks for Internet Ex
 
 A byte-matching decomp is possible later but needs the exact Watcom release and flags first. Watcom emits OMF object files, which common matching tools don't read, so that tooling would need work.
 
+## Goal: the original under emulation plays the same
+
+Set on 22 December 2026. The two goals below compare parts: eight recordings of the real game, and squads in a world made of arithmetic. This one compares whole missions. `outwars.exe` itself runs in an emulator with the game's own files, somebody plays a mission in it, and the port has to do the same with the same keys, update by update, down to the last random number ([Whole missions](reverse-engineering.md#whole-missions)). No Windows is needed for it, and every situation that somebody can think of can be tried.
+
+**Done when** the port does the same in every mission of the campaign for as long as somebody plays it, whatever he presses, and without being told where the original's random numbers stand.
+
+| Step | *Status* |
+| --- | --- |
+| 1. The program in the emulator is the game: it plays the eight recordings of the real one the same | done, 22 December |
+| 2. The port does the same in all 27 missions, with everything that a player can do in them: walking, fighting, jets and wings, every weapon in every suit, doors, keys, the lift, the places, the script's effects | done, 22 December, but for what the next step brings |
+| 3. The [animations](reverse-engineering.md#parts-that-command-others) inside levels and models. They open Anub01's door and drop Dead04's shields, and they draw random numbers. In the port only the wings of the flyers run | next |
+| 4. The original's mouse, its keys to aim, and those that choose and fire a certain weapon | |
+| 5. What the original draws between two updates: the clouds, fragments and lights that its picture makes. After that a run needs no recorded random states any more | |
+| 6. Network games: players who stop each other and are hit by the shape of their suits, pickups that come back as in the original | |
+
+## Goal: the picture is the original's
+
+Set on 22 December 2026. What the simulation does now has to be seen. The emulator has the original draw as well, in its software renderer, so a picture can be compared pixel by pixel, without a graphics card. In the classic modes the port should show what the original shows; the enhanced one goes on from there.
+
+1. **One way through a model** for levels and units alike, as `render_hierarchy` (`0x4DDB1C`) goes: places and turns, joints, switches, animations, levels of detail, sprites, who is in view. The port has two, and each leaves something out: sprites in the units' models, polygons that are half see-through, all but the first frame of an animation. It also shows every part of a level, where the original leaves out those that are only patterns for explosions.
+2. **The suits**: wings that unfold, flames from the jets, a flash at the muzzle, a damaged torso, a shadow under a player, and the player himself in all of his motions. The port shows him upright, in six of them.
+3. **What flies about**: shots, bursts, smoke, fragments, lightning, for which the port draws plain shapes.
+4. **Light and sky.**
+
 ## Goal: the whole campaign on the original's rules
 
-**Reached on 22 December 2026.** Every squad of the campaign runs every order by the original's rules. What is still open around the squads is listed at the end of this section.
+**Reached on 22 December 2026.** Every squad of the campaign runs every order by the original's rules. What is still open around the squads is listed at the end of this section. [Whole missions](reverse-engineering.md#whole-missions) under emulation have since shown mistakes in what lies around those rules, such as whom a squad out of sight goes after and what the dead stop. They are corrected.
 
 Set on 21 December 2026. The unit parity goal below covers what the eight recordings show, and much of the campaign never appears in them: no defender or assassin is ever seen on an Attack order there, and the 27 single-player missions give them 65. This goal counts orders instead. Every squad of the single-player missions should carry out every order it has as in `outwars.exe`, by the rules its class registers ([The rules by class](reverse-engineering.md#the-rules-by-class)), so that nothing in them is left to the standalone's own tactical movement (`src/standalone/ow_ai.c`).
 
@@ -141,9 +165,9 @@ Four things go with it. The recordings check the rules together in real levels, 
 
 Since the goal was reached, the player [commands his squad](reverse-engineering.md#the-players-commands) as in the original (#44), has [his target](reverse-engineering.md#the-players-target) as there, is [stopped](reverse-engineering.md#what-stops-the-players-body) by everybody's body (#45), and sees it all through [the original's camera](reverse-engineering.md#the-players-camera) (#46).
 
-Next is how the suits look. The original gives them the camouflage of the mission's climate, wings that unfold, flames from the jets, a flash at the muzzle, a damaged torso and, for a player, a shadow, and it shows the player himself in all of his motions. The port has the files and knows the motions, but it draws none of that yet, and the player upright in six motions only. Polygons that are half see-through are drawn solid, in levels and models alike, and the sprites in the units' models are left out.
+What comes next is in the two goals above: [the same game under emulation](#goal-the-original-under-emulation-plays-the-same), which has shown since that much around the squads was not the original's yet, and [the same picture](#goal-the-picture-is-the-originals).
 
-Smaller things that belong to the squads and are still open: players in a network game, who stop each other in the original and are hit by the shape of their suits; the small animations inside the units' models (opcode 3), of which only the wings run so far; the clouds that bites make; the pickup for the sensors, which in the port also hides the player from multiplayer scans, while the original's only sees farther; the original's look for bursts, for which the port still draws plain shapes; and the sounds that go on and on, which are the engines of the nearest vehicle and of the nearest craft of each kind (`0x4AF038`) and those of some structures. The standalone's own tactical movement has nothing left to move in the campaign and can go.
+Smaller things that belong to the squads and are still open: the clouds that bites make; the pickup for the sensors, which in the port also hides the player from multiplayer scans, while the original's only sees farther; how many of a sound may play at once (table `0x52BE80`, 20 channels in all); and the sounds that go on and on, which are the engines of the nearest vehicle and of the nearest craft of each kind (`0x4AF038`), the lift, the force fields and those of some structures. The standalone's own tactical movement has nothing left to move in the campaign and can go.
 
 ## Goal: unit parity in the eight traces
 
@@ -171,8 +195,8 @@ Alongside milestone 1, the recorder now also writes the mission clock on each ti
 
 The ordered plan is in [handoff-vespera-2026-12-14.md](handoff-vespera-2026-12-14.md); [handoff.md](handoff.md#next-steps) tracks what has been done. Still open:
 
-1. Do what is [still open around the squads](#goal-the-whole-campaign-on-the-originals-rules), the look of the suits first and then players in a network game, while the [eight exact replays](#goal-unit-parity-in-the-eight-traces) keep matching.
-2. Measure the draws between ticks and record longer combat. See the [independent RNG checks](review-2026-12-19.md#three-ways-to-check-random-state) and the [free runs](traces.md#current-measurements), which measure what the missing draws change.
+1. Go on with [the original under emulation](#goal-the-original-under-emulation-plays-the-same): the animations inside levels and models first, then the mouse and the keys that are missing. The [eight exact replays](#goal-unit-parity-in-the-eight-traces) and the [small recordings](traces.md#5-recordings-made-under-emulation) keep matching meanwhile.
+2. [The picture](#goal-the-picture-is-the-originals), beginning with one way through a model.
 3. Repeat Mik01 from the menus with the normal Phase 2 DLL on Windows. Compare physical input, messages, hit indicators, audio and shutdown against GOG. [Batch log](phase2-batch-log.md#native-windows-mission-check)
 4. Compare interactive gameplay in both original rendering modes, and run live two-player DirectPlay TCP/IP sessions (exercising the CD/Spawn rule; standalone native ↔ Chrome WASM Dropzone WebRTC signalling is exercised by `tests/phase4/dogfood_e2e.mjs`). [Renderer](renderer.md) · [Multiplayer](multiplayer.md) · [Lobby](lobby.md)
 5. Record SHA-256 hashes from a retail CD executable and seek evidence for the historical Watcom patch level and build flags. [Binary notes](binary-notes.md)
