@@ -133,6 +133,26 @@ static void struct_fx(ow_sim *sim, uint32_t kind, const int32_t pos[3], int32_t 
     ow_sim_push_fx_event(sim, &fx);
 }
 
+/* A cloud (0x431EC8). The large ones look one way or the other: which is drawn. */
+static void struct_cloud(ow_sim *sim, const int32_t pos[3], int32_t size)
+{
+    const int32_t kind = (ow_sim_next_rand(sim) & 1u) != 0u ? OW_CLOUD_BLAST : OW_CLOUD_BLAST_2;
+    (void)ow_fx_cloud_new(&sim->effects, pos, size, kind);
+}
+
+/* and smoke that rises from there (0x431E0C) */
+static void struct_smoke(ow_sim *sim, const int32_t pos[3], int32_t up, int32_t size)
+{
+    ow_fx_cloud_up(&sim->effects, pos, up, size, OW_CLOUD_SMOKE);
+}
+
+/* So far below it something of the level shows as well (0x433DC0 and the like). */
+static void struct_mark(ow_sim *sim, ow_fx_mark_id mark, const int32_t pos[3], int32_t below)
+{
+    const int32_t at[3] = {pos[0], pos[1], wsub(pos[2], below)};
+    ow_fx_mark_put(&sim->effects, mark, at);
+}
+
 /* structure_collapse_reset (0x4270C4) but for the nodes */
 static void struct_tower2_reset(ow_structures *st)
 {
@@ -426,7 +446,7 @@ void ow_struct_destroy(ow_sim *sim, int32_t slot)
     id = rd16(node + 2);
 
     if (id == 0x0FA2u || id == 0x0FA6u || id == 0x1B89u) {
-        (void)ow_sim_next_rand(sim); /* particle_spawn (0x431EC8) size 0xA00, kind 2 or 3 */
+        struct_cloud(sim, s->pos, 0xA00);
         struct_fx(sim, OW_FX_EVT_DESTRUCT_COLLAPSE, s->pos, 0xA00, 900u);
         struct_sound(sim, 0x54, s->pos);
         struct_sound(sim, 0x4E, s->pos);
@@ -448,9 +468,9 @@ void ow_struct_destroy(ow_sim *sim, int32_t slot)
         p[0] = s->pos[0];
         p[1] = s->pos[1];
         p[2] = wadd(s->pos[2], div_trunc(s->radius, 3));
-        /* 0x426285: a draw that chooses nothing. Then explosion_particle_spawn
-         * (0x431E54) and particle_spawn_vel (0x431E0C) */
-        (void)ow_sim_next_rand(sim);
+        (void)ow_sim_next_rand(sim); /* 0x426285: a draw that chooses nothing */
+        (void)ow_fx_burst(&sim->effects, p, wadd(s->radius, s->radius), OW_CLOUD_BLAST, 0x1A);
+        struct_smoke(sim, p, 8, wadd(s->radius, 0x20));
         struct_fx(sim, OW_FX_EVT_DESTRUCT_COLLAPSE, p, wadd(s->radius, s->radius), 900u);
         if (id == 0x0FA3u || id == 0x1004u || id == 0x0FACu || id == 0x0FAFu) {
             struct_sound(sim, 0x54, s->pos);
@@ -464,10 +484,9 @@ void ow_struct_destroy(ow_sim *sim, int32_t slot)
         } else {
             struct_sound(sim, 0x4F, s->pos);
         }
-        if (id == 0x1008u) {
-            /* 0x433DC0 / 0x433DF4 move the 0xC08 and 0xC09 marker nodes to
-             * (x, y, z - radius / 3) and switch them on (presentation; no
-             * shipped level registers 0x1008) */
+        if (id == 0x1008u) { /* no level of the game has one */
+            struct_mark(sim, OW_MARK_BURST, s->pos, div_trunc(s->radius, 3));
+            struct_mark(sim, OW_MARK_BURST_2, s->pos, div_trunc(s->radius, 3));
         } else if (id != 0x100Eu && id != 0x0FA3u) {
             int32_t r5 = wadd(s->radius, wadd(s->radius, wadd(s->radius, wadd(s->radius, s->radius))));
             ow_struct_blast(sim, s->pos, div_trunc(r5, 3),
@@ -558,9 +577,9 @@ void ow_struct_fell_hit(ow_sim *sim, int32_t index, const int32_t pos[3])
     if (node == NULL || node[7] == 1u) return;
     ow_dpc_set_node_switch_state(&sim->dpc, sim->structures.fell_nodes[index], 1u);
     if (pos != NULL) {
-        /* explosion_particle_spawn (0x431E54) size 0x140, kind 2 or 3,
-         * particle_spawn_vel, then sound 0x4F */
-        (void)ow_sim_next_rand(sim);
+        const int32_t kind = (ow_sim_next_rand(sim) & 1u) != 0u ? OW_CLOUD_BLAST : OW_CLOUD_BLAST_2;
+        (void)ow_fx_burst(&sim->effects, pos, 0x140, kind, 0x15);
+        struct_smoke(sim, pos, 8, 0x200);
         struct_fx(sim, OW_FX_EVT_EXPLOSION, pos, 0x140, 400u);
         struct_sound(sim, 0x4F, pos);
     }
@@ -637,15 +656,19 @@ static void struct_jitter(ow_sim *sim, const int32_t at[3], int32_t rx, int32_t 
 static void struct_fall_burst(ow_sim *sim, const int32_t at[3], int big_tower)
 {
     const int large = (struct_rand(sim) & 1) != 0;
-    if (large || !big_tower) (void)struct_rand(sim);
-    (void)struct_rand(sim);
+    const int32_t size = large ? (big_tower ? 0x780 : 0x500) : (big_tower ? 0x500 : 0x320);
+    if (large || !big_tower)
+        struct_cloud(sim, at, size);
+    else
+        (void)ow_fx_cloud_new(&sim->effects, at, size, OW_CLOUD_BLAST);
+    if ((struct_rand(sim) & 1) != 0) struct_smoke(sim, at, big_tower ? 0x60 : 0x20, big_tower ? size / 2 : size);
     if (large) {
-        struct_fx(sim, OW_FX_EVT_EXPLOSION, at, big_tower ? 0x780 : 0x500, 700u);
+        struct_fx(sim, OW_FX_EVT_EXPLOSION, at, size, 700u);
         struct_jolt(sim, -30);
         if (!big_tower) struct_sound(sim, 0x54, sim->structures.tower_pos);
         struct_sound(sim, 0x4E, at);
     } else {
-        struct_fx(sim, OW_FX_EVT_EXPLOSION, at, big_tower ? 0x500 : 0x320, 700u);
+        struct_fx(sim, OW_FX_EVT_EXPLOSION, at, size, 700u);
     }
     struct_sound(sim, 0x4F, at);
 }
@@ -656,6 +679,8 @@ static void struct_tower_step(ow_sim *sim)
     ow_structures *st = &sim->structures;
     if (!st->tower_falling) return;
     if (st->tower_w296 == 0) {
+        struct_mark(sim, OW_MARK_TOWER, st->tower_pos, 0x6A0);
+        struct_smoke(sim, st->tower_pos, 0x20, 0x300);
         struct_fx(sim, OW_FX_EVT_DESTRUCT_COLLAPSE, st->tower_pos, 0x300, 900u);
         struct_jolt(sim, -100);
         struct_sound(sim, 0x54, st->tower_pos);
@@ -670,10 +695,12 @@ static void struct_tower_step(ow_sim *sim)
         struct_fall_burst(sim, at, 0);
     }
     if (st->tower_w29a == st->tower_w296) {
+        const int32_t low[3] = {st->tower_pos[0], st->tower_pos[1], wsub(st->tower_pos[2], 0x640)};
         uint8_t *base = struct_node(sim, st->tower_base_node, 8u);
-        (void)struct_rand(sim); /* kind 2 or 3 */
+        struct_cloud(sim, st->tower_pos, 0xF00);
         struct_fx(sim, OW_FX_EVT_EXPLOSION, st->tower_pos, 0xF00, 1200u);
-        if (st->tower_node != 0u) ow_ai_break(sim, st->tower_node, st->tower_pos, 20, 75);
+        if (st->tower_node != 0u) ow_ai_break(sim, st->tower_node, low, 20, 75);
+        struct_mark(sim, OW_MARK_TOWER, low, 0x6E0);
         if (base != NULL) ow_dpc_set_node_switch_state(&sim->dpc, st->tower_base_node, (uint8_t)(base[6] - 1u));
         struct_jolt(sim, -100);
         st->tower_falling   = 0;
@@ -693,7 +720,8 @@ void ow_struct_blow_tower(ow_sim *sim)
 {
     ow_structures *st = &sim->structures;
     st->tower2_falling = 1;
-    (void)struct_rand(sim); /* kind 2 or 3 */
+    struct_smoke(sim, st->tower2_pos, 0x60, 0x500);
+    struct_cloud(sim, st->tower2_pos, 0xF00);
     struct_fx(sim, OW_FX_EVT_EXPLOSION, st->tower2_pos, 0xF00, 1200u);
     struct_jolt(sim, -30);
     struct_sound(sim, 0x69, NULL);
@@ -727,6 +755,7 @@ static void struct_tower2_step(ow_sim *sim)
     if (!st->tower2_falling) return;
     if (st->tower2_ticks == 0) {
         if (st->tower2_switch != 0u) ow_dpc_set_node_switch_state(&sim->dpc, st->tower2_switch, 1u);
+        struct_smoke(sim, st->tower2_pos, 0x60, 0x780);
         struct_fx(sim, OW_FX_EVT_DESTRUCT_COLLAPSE, st->tower2_pos, 0x780, 900u);
         struct_jolt(sim, -100);
         struct_sound(sim, 0x4E, st->tower2_pos);
@@ -758,7 +787,8 @@ static void struct_tower2_step(ow_sim *sim)
         struct_fall_burst(sim, at, 1);
     }
     if (st->tower2_ticks >= 300) {
-        (void)struct_rand(sim); /* kind 2 or 3 */
+        struct_cloud(sim, st->tower2_pos, 0x1900);
+        struct_smoke(sim, st->tower2_pos, 0x60, 0x500);
         struct_fx(sim, OW_FX_EVT_EXPLOSION, st->tower2_pos, 0x1900, 1500u);
         if (st->tower2_switch != 0u) ow_dpc_set_node_switch_state(&sim->dpc, st->tower2_switch, 2u);
         struct_jolt(sim, -100);

@@ -681,6 +681,8 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
         ow_dpc_restore_raw(&sim->dpc);
     }
     ow_picture_reset(sim);
+    ow_effects_open(&sim->effects, sim->has_dpc ? &sim->dpc : NULL);
+    ow_looks_reset(sim);
     memset(&sim->script_fx, 0, sizeof sim->script_fx);
     memset(&sim->ramp_query, 0, sizeof sim->ramp_query);
     ow_doors_level_setup(sim);
@@ -1428,13 +1430,13 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
 
     ow_sounds_update(sim);
     ow_music_update(sim);
+    memcpy(sim->picture.above, sim->camera.pos, sizeof sim->picture.above);
     ow_body_camera_step(&sim->camera, sim->player.pos, &sim->player.combat.body, sim->has_dpc ? &sim->dpc : NULL,
                         &sim->clock);
     /* The rest of the frame in mission_run (0x47916C): the picture, and what is heard */
     sim->rng_updated = sim->rng_state;
     sim->sounds.updated = sim->audio_event_count;
     ow_picture_step(sim);
-    sim->rng_pictured = sim->rng_state;
     ow_sounds_frame(sim);
 }
 

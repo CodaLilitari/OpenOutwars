@@ -38,6 +38,8 @@
 
 #ifndef OW_PI_F
 #define OW_PI_F 3.14159265358979323846f
+/* The game's units.ff has 59 models, and they are kept from mission to mission */
+#define OW_GAME_MAX_MODELS 128u
 #endif
 
 struct ow_game {
@@ -65,7 +67,7 @@ struct ow_game {
         const uint8_t *data;
         uint32_t length;
         ow_dpc_scene *model;
-    } actor_cache[OW_MIS_MAX_UNITS];
+    } actor_cache[OW_GAME_MAX_MODELS];
     uint32_t actor_cache_count;
     ow_mml_list        mml;
     int                has_mml;
@@ -1155,14 +1157,15 @@ void ow_game_destroy(ow_game *g)
     free(g);
 }
 
-static const ow_dpc_scene *game_actor_model(ow_game *game, const uint8_t *data, uint32_t length)
+static ow_dpc_scene *game_actor_model(ow_game *game, const char *name, const uint8_t *data, uint32_t length)
 {
+    char textures[64];
     uint32_t i;
     ow_dpc_scene *model;
     for (i = 0; i < game->actor_cache_count; ++i)
         if (game->actor_cache[i].data == data && game->actor_cache[i].length == length)
             return game->actor_cache[i].model;
-    if (i == OW_MIS_MAX_UNITS) return NULL;
+    if (i == OW_GAME_MAX_MODELS) return NULL;
     model = calloc(1, sizeof *model);
     if (!model) return NULL;
     if (ow_dpc_parse(data, length, NULL, model) != 0) {
@@ -1171,11 +1174,56 @@ static const ow_dpc_scene *game_actor_model(ow_game *game, const uint8_t *data, 
         return NULL;
     }
     ow_dpc_walk_actor_root(model);
+    (void)snprintf(textures, sizeof textures, "%s", name);
+    if (strrchr(textures, '.') != NULL) *strrchr(textures, '.') = '\0';
+    if (strlen(textures) + 5u <= sizeof textures) {
+        const uint8_t *tpc;
+        uint32_t bytes;
+        strcat(textures, ".tpc");
+        if (ow_ff_vfs_get_slice(game->archives.units_ff, textures, &tpc, &bytes) == 1) {
+            model->tpc = tpc;
+            model->tpc_size = bytes;
+        }
+    }
     game->actor_cache[i].data = data;
     game->actor_cache[i].length = length;
     game->actor_cache[i].model = model;
     ++game->actor_cache_count;
     return model;
+}
+
+/* A unit's file without its folder, which units.ff has not */
+static const char *game_unit_file(const char *file)
+{
+    const char *name = file, *p;
+    for (p = file; *p; ++p)
+        if (*p == '/' || *p == '\\') name = p + 1;
+    return name;
+}
+
+/* A file's polygons, also as they are after ow_dpc_restore_raw */
+static uint32_t game_number_file(const ow_dpc_scene *file, uint32_t next)
+{
+    if (file->raw_data == NULL) return next;
+    if (file->raw_pristine != NULL) (void)ow_dpc_walk_numbers(file, file->raw_pristine, next);
+    return ow_dpc_walk_numbers(file, file->raw_data, next);
+}
+
+/* The polygons' numbers go on from file to file as the original loads them
+ * (0x48C6A8): the level, and then the units' files in the order of the mission's
+ * list. The suits come last, and none of them ever breaks. */
+static void game_number_polygons(ow_game *game, const ow_mis_mission *mis)
+{
+    uint32_t next = game->sim.has_dpc ? game_number_file(&game->sim.dpc, 0u) : 0u, i;
+    for (i = 0u; i < mis->unit_file_count; ++i) {
+        const char *name = game_unit_file(mis->unit_files[i].name);
+        const uint8_t *data;
+        uint32_t length;
+        ow_dpc_scene *model;
+        if (!*name || ow_ff_vfs_get_slice(game->archives.units_ff, name, &data, &length) != 1) continue;
+        model = game_actor_model(game, name, data, length);
+        if (model != NULL) next = game_number_file(model, next);
+    }
 }
 
 /* 0x48B677 gives each roster entry the mission suit. The collision
@@ -1193,12 +1241,12 @@ static void game_load_suits(ow_game *game, const ow_mis_mission *mis)
     for (int female = 0; female < 2; ++female) {
         int16_t type = (int16_t)((mis->suit ? mis->suit : 1) * 100 + female * 50);
         char key[32];
+        const char *name = ow_mis_suit_file(mis, mis->suit, female);
         const uint8_t *data;
         uint32_t length;
-        if (ow_ff_vfs_get_slice(game->archives.units_ff, ow_mis_suit_file(mis, mis->suit, female), &data,
-                                &length) == 1) {
+        if (ow_ff_vfs_get_slice(game->archives.units_ff, name, &data, &length) == 1) {
             game->sim.suit_radius[female] = ow_dpc_actor_radius(data, length, type);
-            game->sim.suit_model[female] = game_actor_model(game, data, length);
+            game->sim.suit_model[female] = game_actor_model(game, name, data, length);
         }
         /* the campaign's marines and the player himself move by them as well */
         if (!game->archives.motion_ff) continue;
@@ -1292,6 +1340,8 @@ int ow_game_load_mission(ow_game *game, const char *mission_name,
         snprintf(rel, sizeof(rel), "structs/%s.dpc", mis->environment_stem);
         if (ow_dpc_load_vfs(game->vfs, rel, game->has_tpc ? &game->tpc : NULL, dpc) == 0) {
             have_dpc = 1;
+            dpc->tpc = game->tpc.raw_buf;
+            dpc->tpc_size = game->has_tpc ? game->tpc.raw_size : 0u;
         }
         if (ow_ramps_load_vfs(game->vfs, mis->environment_stem, ramps) == 0) {
             have_ramps = 1;
@@ -1321,17 +1371,16 @@ int ow_game_load_mission(ow_game *game, const char *mission_name,
         game_load_suits(game, mis);
         for (ui = 0; ui < mis->unit_count && ui < OW_MIS_MAX_UNITS; ++ui) {
             const ow_mis_unit *unit = &mis->units[ui];
-            const char *name = unit->unit_file, *p;
+            const char *name = game_unit_file(unit->unit_file);
             const uint8_t *data;
             uint32_t length;
-            for (p = name; *p; ++p)
-                if (*p == '/' || *p == '\\') name = p + 1;
             if (*name && ow_ff_vfs_get_slice(game->archives.units_ff, name, &data, &length) == 1) {
                 game->sim.actor_radius[ui] = ow_dpc_actor_radius(data, length, unit->type_id);
                 if (game->sim.actor_radius[ui] && ow_ua_member_hits(unit->type_id))
-                    game->sim.actor_model[ui] = game_actor_model(game, data, length);
+                    game->sim.actor_model[ui] = game_actor_model(game, name, data, length);
             }
         }
+        game_number_polygons(game, mis);
     }
 
     if (game->cfg.mp_mode >= 0 && game->cfg.mp_mode <= 5) {

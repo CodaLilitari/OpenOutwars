@@ -24,6 +24,8 @@ typedef struct walk_frame {
 struct ow_dpc_walker {
     walk_frame frames[WALK_FRAMES];
     int32_t    mats[WALK_FRAMES][9];
+    uint8_t   *numbered; /* where the polygons' numbers go, or NULL without any */
+    uint32_t   next;     /* and the next of them */
 };
 
 /* 0x52D224: the walk's identity has 4095 on the diagonal */
@@ -147,6 +149,18 @@ static void walk_push(ow_dpc_walker *w, const ow_dpc_scene *s, int32_t *ebp,
     if (*ebp < WALK_PUSH_LIMIT) (*ebp)++;
 }
 
+/* 0x4E59C8 */
+static void walk_number(ow_dpc_walker *w, const ow_dpc_scene *s, uint32_t mesh)
+{
+    uint32_t at, left;
+    if (!have(s, mesh, 0x14u) || !ow_dpc_walk_ptr(s, rd32(s->raw_data + mesh + 0xC), 4u, &at)) return;
+    for (left = rd32(s->raw_data + mesh + 0x10); left > 0u && have(s, at, 0x18u); left--) {
+        w->numbered[at + 0x15u] = (uint8_t)((w->numbered[at + 0x15u] & 0x1Fu) | w->next << 5);
+        w->next = (w->next + 1u) & 7u;
+        at += s->raw_data[at + 2u] * 4u;
+    }
+}
+
 void ow_dpc_walk_named(ow_dpc_walker *w, const ow_dpc_scene *s,
                        uint32_t root_off, int32_t root_shift,
                        ow_dpc_walk_fn fn, void *user)
@@ -176,7 +190,8 @@ void ow_dpc_walk_named(ow_dpc_walker *w, const ow_dpc_scene *s,
         node = s->raw_data + fr.node;
 
         switch (node[0]) {
-        case 0u: /* mesh (the fixup side effect is not needed here) */
+        case 0u: /* mesh */
+            if (w->numbered != NULL) walk_number(w, s, fr.node);
             id = rd16(node + 2);
             break;
         case 1u: /* group: children at +0x18, count byte +0x14 */
@@ -307,16 +322,14 @@ void ow_dpc_walk_named(ow_dpc_walker *w, const ow_dpc_scene *s,
     }
 }
 
-int ow_dpc_walk_level(const ow_dpc_scene *scene, ow_dpc_walk_fn fn, void *user)
+static int walk_level(ow_dpc_walker *w, const ow_dpc_scene *scene, ow_dpc_walk_fn fn, void *user)
 {
-    ow_dpc_walker *w;
     uint32_t roots = 0u, count, i;
     int walked = 0;
 
     if (scene == NULL || scene->raw_data == NULL || scene->raw_size < 0x18u) return -1;
     if (!ow_dpc_walk_ptr(scene, rd32(scene->raw_data + 0x14), 4u, &roots)) return -1;
     count = rd32(scene->raw_data + roots);
-    w = ow_dpc_walker_create();
     if (w == NULL) return -1;
     for (i = 0u; i < count; i++) {
         uint32_t root = 0u;
@@ -326,8 +339,27 @@ int ow_dpc_walk_level(const ow_dpc_scene *scene, ow_dpc_walk_fn fn, void *user)
         ow_dpc_walk_named(w, scene, root, (int32_t)scene->root_shift, fn, user);
         walked++;
     }
+    return walked;
+}
+
+int ow_dpc_walk_level(const ow_dpc_scene *scene, ow_dpc_walk_fn fn, void *user)
+{
+    ow_dpc_walker *w = ow_dpc_walker_create();
+    const int walked = walk_level(w, scene, fn, user);
     ow_dpc_walker_destroy(w);
     return walked;
+}
+
+uint32_t ow_dpc_walk_numbers(const ow_dpc_scene *scene, uint8_t *raw, uint32_t next)
+{
+    ow_dpc_walker *w = ow_dpc_walker_create();
+    if (w == NULL) return next;
+    w->numbered = raw;
+    w->next     = next & 7u;
+    (void)walk_level(w, scene, NULL, NULL);
+    next = w->next;
+    ow_dpc_walker_destroy(w);
+    return next;
 }
 
 typedef struct walk_root {

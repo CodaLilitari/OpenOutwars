@@ -2172,6 +2172,7 @@ static void client_handle_packet(ow_net_session *sess, ow_sim *sim,
                 sim->projectiles[i].active = 0;
             }
         }
+        ow_looks_sync(sim);
 
         /* Reconcile local player and set smooth interpolation targets for remote players */
         for (i = 0u; i < OW_SIM_MAX_PLAYERS; i++) {

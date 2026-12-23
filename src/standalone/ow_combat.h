@@ -179,6 +179,7 @@ typedef struct ow_napalm_pool {
     int32_t pos[3];
     int32_t radius;
     float   time;       /* left to burn, in 60ths of a second */
+    int32_t flames;     /* +0x18: the cloud that shows it and one more (ow_effects.h), or 0 */
 } ow_napalm_pool;
 
 typedef struct ow_combat_state {

@@ -14,7 +14,9 @@
 #include "renderer/ow_sha256.h"
 #include "standalone/ow_body_core.h"
 #include "standalone/ow_doors.h"
+#include "standalone/ow_effects.h"
 #include "standalone/ow_formats.h"
+#include "standalone/ow_looks.h"
 #include "standalone/ow_mission_core.h"
 #include "standalone/ow_picture.h"
 #include "standalone/ow_proj_core.h"
@@ -105,6 +107,7 @@ enum {
  * fires it whatever he has there (0x3A to 0x3F) */
 #define OW_SIM_ACT_WEAPON(slot)     OW_SIM_ACT(42 + (slot))
 #define OW_SIM_ACT_FIRE_WEAPON(slot) OW_SIM_ACT(48 + (slot))
+#define OW_SIM_ACT_LIGHT            OW_SIM_ACT(54) /* 0x56: his lantern, in the two missions that give him one */
 
 /* What a stick does, and W, S, A and D: he walks and steps aside, and on his wings he dives, pulls
  * up and banks */
@@ -183,6 +186,7 @@ typedef struct ow_player_combat_ext {
     int32_t jet_recharge_tick;   /* modulo 2 grounded / modulo 8 airborne */
     int32_t radar_sig;           /* +0x12: how clearly he shows on the scanners */
     int32_t fired;               /* +0x4608: he has shot since that was last worked out */
+    int32_t flash;               /* +0x4609: his gun has flashed in this update */
     int32_t sensor_shield_ticks; /* item 2640 (0x2A30 = 10800t) */
     int32_t cloak_ticks;         /* item 2630 (0x1C20 = 7200t) */
     int32_t anti_jump_burn_ticks;/* disruptor disable timer (0x3C = 60t) */
@@ -477,6 +481,8 @@ typedef struct ow_sim {
     ow_doors       doors;      /* the level's doors, lift and key */
     ow_script_fx   script_fx;  /* what the mission's script has set going */
     ow_picture     picture;    /* what moves by itself, as the last picture has left it */
+    ow_effects     effects;    /* what smokes, burns and glows */
+    ow_looks       looks;      /* and what the shots look like */
 
     /* Stage 2 additive simulation state (zero breaking changes to Phase 4 fields above) */
     int32_t              physics_mode; /* ow_sim_physics_mode */

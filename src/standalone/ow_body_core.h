@@ -120,6 +120,7 @@ typedef struct ow_body_state {
     int32_t  ground_z;        /* +0x2F0 (OW_COL_NO_GROUND_Z when none) */
     int32_t  clearance;       /* +0x2EC = pos.z - ground_z - 0x60 */
     int32_t  pitch_tilt;      /* +0x23C: he leans into his flight; joint 1 of his model takes it (+0x130 of his motion) */
+    int16_t  bent[3];         /* +0x234: his own shots and those of others throw his torso about (+0x128 of his motion) */
 
     /* Suit-derived physics parameters (0x42EE8A..0x42EFA4) */
     int32_t  dead_glider_accel;/* +0xB8 = 0x20 */
@@ -194,7 +195,7 @@ typedef struct ow_body_state {
     uint8_t  pitch_u;         /* +0x2D */
     uint8_t  pitch_d;         /* +0x2E */
     uint8_t  in_updraft;      /* +0x2F */
-    uint8_t  crouch_flag;     /* +0x30 */
+    uint8_t  firing;          /* +0x30: he pulls a trigger */
     uint8_t  dead_init;       /* +0x31 */
     uint8_t  dead;            /* +0x32 */
     uint8_t  killzone_hit;    /* +0x33 */
@@ -286,11 +287,19 @@ int     ow_body_toggle_glider(ow_body_state *b, int key_down, int has_wings);
 int32_t ow_body_motion_delay(int clip);
 /* Whether it begins again when it is over (+0x17C of its record). */
 int     ow_body_motion_loops(int clip);
-/* motion_advance (0x41580C) but for the time's own step: where a suit's joint 1
- * is at that time of its motion. Returns the time that this goes by, for one
- * that is over begins again or stays at its end. The faster it goes (rate, 8 as
- * it was recorded), the less ticks each of its frames has. */
-int32_t ow_body_motion_joint(ow_col_joint *joint, const ow_mc_motion *motion, int clip, int32_t time, int32_t rate);
+/* How the joints of a suit's model stand: where the first one is (+0x120 of its
+ * motion's record), and how each is turned (+4, 16 bytes each) */
+enum { OW_MOTION_JOINTS = 18 };
+typedef struct ow_motion_pose {
+    int16_t pos[3];
+    int16_t turned[OW_MOTION_JOINTS][3];
+} ow_motion_pose;
+
+/* motion_advance (0x41580C) but for the time's own step: how they stand at that
+ * time of their motion. Returns the time that this goes by, for one that is
+ * over begins again or stays at its end. The faster it goes (rate, 8 as it was
+ * recorded), the less ticks each of its frames has. */
+int32_t ow_body_motion_pose(ow_motion_pose *pose, const ow_mc_motion *motion, int clip, int32_t time, int32_t rate);
 
 /* Exact player_body_control_tick (0x428980) + angles/pos integrate + 0x42F8E0 collide.
  * actions uses OW_SIM_ACT_* bitmask; mouse_dx to the right and mouse_dy towards him.
@@ -327,6 +336,10 @@ typedef struct ow_body_control_context {
     /* what he is heard with, from where he is at that moment: the sound id of
      * that number begins, as loud as volume says (-1: as it is), or ends */
     void (*sound)(void *user, int slot, int begins, int32_t id, int32_t number, int32_t volume);
+    /* it burns there: a cloud so large (ow_effects.h), or smoke that rises */
+    void (*burns)(void *user, int slot, const int32_t at[3], int32_t size, int smoke);
+    /* he lies dead, and what he has lost flies on (0x42F6F0) */
+    void (*loses)(void *user, int slot);
     void *user;
     int slot;
     int scripted;

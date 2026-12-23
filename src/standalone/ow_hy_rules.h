@@ -86,6 +86,8 @@ typedef enum ow_hy_voice {
     OW_HY_LEAVES /* he has filled in what he wants, and then does not ask (ow_sound_left) */
 } ow_hy_voice;
 
+struct ow_effects;
+
 /* What the rules read of the squad and the world. */
 typedef struct ow_hy_world ow_hy_world;
 /* 0x4E4B08 reserves one of four slots for eight groups of fragments. */
@@ -255,6 +257,7 @@ struct ow_hy_world {
      * this unless the caller has. */
     void    (*puff)(void *user, const int32_t pos[3], int32_t size, int32_t light);
     void     *puff_user;
+    struct ow_effects *effects; /* what smokes and glows (ow_effects.h), or NULL. ow_ua_tick sets this too. */
     /* the actor has fallen out of the world and dies (actor_die, 0x453EA0);
      * ow_ua_tick sets this. NULL, for isolated updates: he only disappears. */
     void    (*die)(void *user);
@@ -455,7 +458,8 @@ struct ow_hy_rule_ctx {
 
 /* shatter_spawn (0x4E4B08): what stands there breaks into eight pieces, which
  * fly up and apart for so many updates. That takes one of the four places and
- * twelve random numbers. Without a free place it returns 0 and does nothing. */
+ * twelve random numbers. Returns the number of the place and one more, or 0
+ * without a free one, and then it does nothing. */
 int  ow_hy_break(ow_hy_shatter pool[OW_HY_SHATTERS], const int32_t pos[3], int32_t up, int32_t life, uint32_t *seed);
 
 /* The flyers (ow_hy_flyer_rules.c): 1040, 1060, 1200, 1300, 5012 and 5028.

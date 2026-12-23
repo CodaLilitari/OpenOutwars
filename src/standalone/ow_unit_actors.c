@@ -408,6 +408,7 @@ void ow_ua_revive(ow_unit_actors *ua, uint32_t s, const int32_t pos[3], int32_t 
         ow_ua_formation_world(sq->formation, m, ua_spawn_dist(sq->type), mat, off);
         for (k = 0; k < 3; k++)
             mb->hy.pos[k] = pos[k] + off[k];
+        (void)ow_fx_cloud_new(ua->effects, mb->hy.pos, 0x420, OW_CLOUD_ARRIVAL);
         ow_actor_noise_add(&ua->marines, 0x61, mb->hy.pos, 0);
     }
 }
@@ -527,6 +528,7 @@ void ow_ua_spawn_impacts(ow_unit_actors *ua, const int32_t pos[3], int count,
         if (p->life > 0) continue;
         p->type = type;
         p->life = 60;
+        p->age  = 0;
         for (k = 0; k < 3; ++k) {
             p->pos[k] = pos[k];
             p->vel[k] = (ow_unit_rand(seed) & 63) + (k == 2 ? 32 : -32);
@@ -571,6 +573,41 @@ void ow_ua_impact_step(ow_unit_actors *ua, int32_t dt)
         if (p->pos[2] <= 0 && p->vel[2] < 0)
             p->vel[2] = -(p->vel[2] / 2);
         p->life -= dt;
+        p->age++;
+    }
+}
+
+void ow_ua_impacts_show(const ow_unit_actors *ua, ow_scene *scene)
+{
+    int i;
+    for (i = 0; i < OW_UA_IMPACTS && ua->effects != NULL; ++i) {
+        const ow_ua_impact *p = &ua->impacts[i];
+        const int32_t count = ow_fx_pictures(ua->effects, OW_FX_CHIP, p->type);
+        ow_mesh_sprite s;
+        if (p->life <= 0) continue;
+        memset(&s, 0, sizeof s);
+        memcpy(s.at, p->pos, sizeof s.at);
+        memcpy(s.to, p->pos, sizeof s.to);
+        s.wide = s.high = 16;
+        ow_fx_show(ua->effects, scene, OW_FX_CHIP, p->type, count > 0 ? p->age % count : 0, &s);
+    }
+}
+
+void ow_ua_pieces_show(const ow_unit_actors *ua, ow_scene *scene)
+{
+    int i, k;
+    for (i = 0; i < OW_HY_SHATTERS; ++i) {
+        const ow_anim_pieces *p = &ua->pieces[i];
+        for (k = 0; ua->shatters[i].life > 0 && k < p->count; ++k) {
+            ow_mesh_broken b;
+            memset(&b, 0, sizeof b);
+            b.model = p->all[k].model;
+            b.node  = p->all[k].node;
+            b.shift = p->all[k].shift;
+            memcpy(b.at, p->all[k].at, sizeof b.at);
+            b.gone = ua->shatters[i].offset;
+            ow_scene_broken(scene, &b);
+        }
     }
 }
 
@@ -607,6 +644,7 @@ static void ua_show_wings(ow_unit_actors *ua, ow_ua_member *mb)
  * queens 0x4767F4 and 0x4478FC) */
 typedef struct ua_end {
     int     breaks;     /* into fragments (0x4E4B08) */
+    int32_t marks;      /* where he was is marked (0x433DC0, 0x433DF4) */
     int32_t rises;      /* the body, before the burst */
     int32_t burst;      /* its size, 0 for none */
     uint8_t sounds[8];  /* up to the first 0 */
@@ -614,14 +652,14 @@ typedef struct ua_end {
 
 static ua_end ua_end_of(int32_t type)
 {
-    static const ua_end hydran = {1, 160, 0x180, {0x4F, 0x48, 0x4F}},           /* 0x453F5A */
-                        berzerker = {1, 160, 0x280, {0x4F, 0x4E, 0x48, 0x4F}},  /* 0x453F9D */
-                        turret = {1, 0, 0x1E0, {0x6D, 0x4F, 0x4E}},             /* 0x4540BB */
-                        rail_car = {1, 0, 0, {0x93, 0x4E, 0x4F, 0x9A, 0x54, 0x69, 0x48}}, /* 0x45439C */
-                        queen = {1, 160, 0, {0}},                               /* 0x476843 */
-                        dropship = {0, 0, 0x780, {0x4E, 0x4F}},                 /* 0x454286 */
-                        vehicle = {1, 0, 0x500, {0x6D, 0x4E}},                  /* 0x454301 */
-                        other = {1, 0, 0, {0}};                                 /* 0x45436F */
+    static const ua_end hydran = {1, 1, 160, 0x180, {0x4F, 0x48, 0x4F}},           /* 0x453F5A */
+                        berzerker = {1, 1, 160, 0x280, {0x4F, 0x4E, 0x48, 0x4F}},  /* 0x453F9D */
+                        turret = {1, 0, 0, 0x1E0, {0x6D, 0x4F, 0x4E}},             /* 0x4540BB */
+                        rail_car = {1, 1, 0, 0, {0x93, 0x4E, 0x4F, 0x9A, 0x54, 0x69, 0x48}}, /* 0x45439C */
+                        queen = {1, 0, 160, 0, {0}},                               /* 0x476843 */
+                        dropship = {0, 0, 0, 0x780, {0x4E, 0x4F}},                 /* 0x454286 */
+                        vehicle = {1, 0, 0, 0x500, {0x6D, 0x4E}},                  /* 0x454301 */
+                        other = {1, 0, 0, 0, {0}};                                 /* 0x45436F */
     switch (type) {
     case 1000: case 1020: case 1030: case 1060: case 1070: case 1080:
     case 1090: case 1110: case 1150: case 1160: case 1190: case 1210:
@@ -668,9 +706,11 @@ enum { UA_QUEEN_BODY = 6, UA_QUEEN_SHELL = 7 };
 static void ua_break(ow_unit_actors *ua, uint32_t s, int32_t m, int part, int32_t life, uint32_t *seed)
 {
     ow_ua_member *mb = &ua->squads[s].m[m];
-    if (!mb->hy.has_model || !ow_hy_break(ua->shatters, mb->hy.model.pos, 12, life, seed)) return;
+    const int place = mb->hy.has_model ? ow_hy_break(ua->shatters, mb->hy.model.pos, 12, life, seed) : 0;
+    if (place == 0) return;
     mb->lab.draws += 12;
-    if (ua->broken != NULL) ua->broken(ua->user, s, m, part);
+    ua->pieces[place - 1].count = 0;
+    if (ua->broken != NULL) ua->broken(ua->user, s, m, part, &ua->pieces[place - 1]);
 }
 
 /* What there is to see and hear of a death, for somebody who was shown */
@@ -686,23 +726,32 @@ static void ua_burst(ow_unit_actors *ua, uint32_t s, int32_t m, uint32_t *seed)
         low[2] = (int32_t)((uint32_t)low[2] - 0x1900u);
         ow_hy_queen_cried(&ua->queens[type == 1270], (uint32_t)ow_unit_rand(seed));
         ua_voice(ua, mb, OW_HY_HIS, 0xA3, mb->hy.pos);
+        (void)ow_fx_cloud_new(ua->effects, low, 0x1400, OW_CLOUD_BLAST);
         ow_actor_noise_add(&ua->marines, 0x54, low, 0x1400);
         ow_actor_noise_add(&ua->marines, 0x48, mb->hy.pos, 0);
+    }
+    if (end.marks) {
+        ow_fx_mark_put(ua->effects, OW_MARK_BURST, mb->hy.pos);
+        ow_fx_mark_put(ua->effects, OW_MARK_BURST_2, mb->hy.pos);
     }
     if (end.breaks)
         ua_break(ua, s, m, ow_hy_queen_type(type) ? UA_QUEEN_BODY : 0, 40, seed);
     /* The last living member's place stays the squad's. */
     mb->hy.pos[2] = (int32_t)((uint32_t)mb->hy.pos[2] + (uint32_t)end.rises);
     mb->hy.model.dirty = ow_hy_queen_type(type); /* what is left of her stays to be seen (0x476985) */
+    if (end.burst > 0)
+        (void)ow_fx_burst(ua->effects, mb->hy.pos, end.burst, OW_CLOUD_BLAST, type == 1100 ? 0x1A : 0x19);
     for (i = 0; end.sounds[i] != 0; i++)
         ow_actor_noise_add(&ua->marines, end.sounds[i], mb->hy.pos, i == 0 ? end.burst : 0);
     for (i = 0; i < 6 && type == 1140; i++) { /* 0x4544AB: all around it */
         static const uint32_t spread[3] = {0xFFFu, 0xFFFu, 0x3FFu};
-        int32_t at[3];
+        int32_t at[3], size;
         for (k = 0; k < 3; k++)
             at[k] = (int32_t)((uint32_t)mb->hy.pos[k] + ((uint32_t)ow_unit_rand(seed) & spread[k]) -
                               (spread[k] + 1u) / 2u);
-        ow_actor_noise_add(&ua->marines, -1, at, 0x280 + 32 * (ow_unit_rand(seed) & 0x1F));
+        size = 0x280 + 32 * (ow_unit_rand(seed) & 0x1F);
+        (void)ow_fx_burst(ua->effects, at, size, OW_CLOUD_BLAST, 0x19);
+        ow_actor_noise_add(&ua->marines, -1, at, size);
     }
 }
 
@@ -729,6 +778,7 @@ void ow_ua_member_die(ow_unit_actors *ua, uint32_t s, int32_t m, uint32_t *seed)
     if (mb->hy.has_model && (mb->hy.model.dirty || ow_hy_queen_type(type)))
         ua_burst(ua, s, m, seed);
     ua_show(mb, type); /* 0x453F1C, one last frame */
+    if (ua->poses != NULL) ua->poses(ua->user, s, m);
 }
 
 int32_t ow_ua_member_damage(ow_unit_actors *ua, uint32_t s, int32_t m, int32_t damage, int32_t least, int32_t armor,
@@ -801,8 +851,12 @@ void ow_ua_member_signature(ow_unit_actors *ua, ow_ua_member *mb, int32_t dt)
 
 static void ua_puff(void *user, const int32_t pos[3], int32_t size, int32_t light)
 {
-    (void)light;
-    ow_actor_noise_add(&((ow_unit_actors *)user)->marines, -1, pos, size);
+    ow_unit_actors *ua = (ow_unit_actors *)user;
+    if (light > 0)
+        (void)ow_fx_burst(ua->effects, pos, size, OW_CLOUD_BLAST, light);
+    else
+        (void)ow_fx_cloud_new(ua->effects, pos, size, OW_CLOUD_BLAST);
+    ow_actor_noise_add(&ua->marines, -1, pos, size);
 }
 
 typedef struct ua_who {
@@ -933,6 +987,7 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
         sw.convoy = &ua->convoy;
         sw.queens = &ua->queens[sq->type == 1270];
         sw.shatter = ua_shatters;
+        sw.effects = ua->effects;
     }
     if (ow_marine_type(sq->type)) {
         /* the caller reads what it leaves in w */

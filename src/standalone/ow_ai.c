@@ -47,12 +47,12 @@ typedef struct ow_ai_unit_rt {
 } ow_ai_unit_rt;
 
 
-typedef struct ai_root_pose {
-    ow_col_joint joint;
-    int32_t      time;
-    int          clip;
-    int          valid;
-} ai_root_pose;
+typedef struct ai_marine_pose {
+    ow_motion_pose pose;
+    int32_t        time;
+    int            clip;
+    int            valid;
+} ai_marine_pose;
 
 /* The marines who wear the same suit share one model, whose joint 1 stays
  * where the last of them to be drawn has put it (0x4159AC). */
@@ -68,8 +68,8 @@ typedef struct ow_ai_ctx {
      * original's draws; they own a materialized Hydran ground squad's
      * position on supported orders */
     ow_unit_actors        actors;
-    ai_root_pose          marine_pose[OW_UNIT_LOAD_MAX_SQUADS][OW_UA_MAX_MEMBERS];
-    ow_col_joint          player_pose;
+    ai_marine_pose        marine_pose[OW_UNIT_LOAD_MAX_SQUADS][OW_UA_MAX_MEMBERS];
+    ow_motion_pose        player_pose;
     ai_suit               suits[OW_AI_SUIT_MODELS];
     uint32_t              rng_at_load;
     uint32_t              rng_after_load;
@@ -302,6 +302,7 @@ static void ai_build_actors(ow_sim *sim, ow_ai_ctx *ctx, uint32_t seed)
     memset(ctx->suits, 0, sizeof ctx->suits);
     ctx->rng_at_load = seed;
     (void)ow_ua_build(&ctx->actors, &sim->mission, player_squad, &seed);
+    ctx->actors.effects = &sim->effects;
     ctx->rng_after_load = seed;
     sim->rng_state = seed;
     /* the scan timer (+0xE0) starts on the load's draw */
@@ -496,7 +497,7 @@ int ow_ai_member_get(const ow_sim *sim, uint32_t ui, int member, ow_ai_member_vi
     memcpy(out->gun, pose.gun, sizeof out->gun);
     out->sunk = pose.sunk;
     if (out->marine) {
-        const ai_root_pose *root = &ctx->marine_pose[ctx->actors.by_mis[ui]][member];
+        const ai_marine_pose *root = &ctx->marine_pose[ctx->actors.by_mis[ui]][member];
         out->female = mb->marine.female;
         out->number = mb->marine.number;
         out->id = sq->escort && out->number >= 0 && out->number < 5 ? ctx->actors.marines.mates[out->number] : -1;
@@ -1734,6 +1735,7 @@ static int32_t ai_burns(ow_hy_world *w)
     fx.ttl_ms    = 250u;
     fx.weapon_id = -1;
     fx.rgba[0]   = 255u; fx.rgba[1] = 150u; fx.rgba[2] = 40u; fx.rgba[3] = 230u;
+    ow_fx_cloud_up(&sim->effects, fx.pos, 8, 0x60, OW_CLOUD_SMOKE);
     ow_sim_push_fx_event(sim, &fx);
     memset(&hit, 0, sizeof hit);
     hit.damage = hit.least = 1;
@@ -1833,20 +1835,34 @@ static void ai_carry_player(void *user, const int32_t pos[3], const int16_t ang[
 }
 
 /* One of the actors has broken into pieces. */
-static void ai_broken(void *user, uint32_t s, int32_t m, int part)
+static void ai_broken(void *user, uint32_t s, int32_t m, int part, ow_anim_pieces *pieces)
 {
     ow_sim *sim = (ow_sim *)user;
     const ow_ua_squad *sq = &((const ow_ai_ctx *)sim->ai_ctx)->actors.squads[s];
     const ow_dpc_scene *model;
     (void)ai_member_model(sim, sq, m, &model);
-    ow_picture_pieces(sim, model, part, sq->m[m].hy.model.pos);
+    ow_picture_pieces(sim, model, part, sq->m[m].hy.model.pos, pieces);
+}
+
+static void ai_dress(const ow_ai_ctx *ctx, const ow_ua_squad *sq, const ow_ua_member *mb, ow_anim_model *model);
+
+static void ai_poses(void *user, uint32_t s, int32_t m)
+{
+    ow_sim *sim = (ow_sim *)user;
+    const ow_ai_ctx *ctx = (const ow_ai_ctx *)sim->ai_ctx;
+    const ow_ua_squad *sq = &ctx->actors.squads[s];
+    const ow_dpc_scene *scene;
+    ow_anim_model *model;
+    (void)ai_member_model(sim, sq, m, &scene);
+    model = ow_picture_model(sim, scene);
+    if (model != NULL) ai_dress(ctx, sq, &sq->m[m], model);
 }
 
 void ow_ai_break(ow_sim *sim, uint32_t node, const int32_t pos[3], int32_t up, int32_t life)
 {
     ow_ai_ctx *ctx = (ow_ai_ctx *)sim->ai_ctx;
-    if (ctx != NULL && ow_hy_break(ctx->actors.shatters, pos, up, life, &sim->rng_state))
-        ow_picture_level_pieces(sim, node, pos);
+    const int place = ctx != NULL ? ow_hy_break(ctx->actors.shatters, pos, up, life, &sim->rng_state) : 0;
+    if (place > 0) ow_picture_level_pieces(sim, node, pos, &ctx->actors.pieces[place - 1]);
 }
 
 static void ai_captive_end(ow_sim *sim, ow_ai_ctx *ctx)
@@ -2620,14 +2636,15 @@ static void ai_step_unit(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
 /* motion_apply (0x4159AC) for one who is drawn: his pose stays in the model.
  * tilt: how far he leans forward besides (+0x130), which his motion does not
  * know of */
-static void ai_wear_suit(ow_ai_ctx *ctx, const ow_dpc_scene *model, const ow_col_joint *pose, int32_t tilt)
+static void ai_wear_suit(ow_ai_ctx *ctx, const ow_dpc_scene *model, const ow_motion_pose *pose, int32_t tilt)
 {
     int i;
     for (i = 0; i < OW_AI_SUIT_MODELS; i++) {
         ai_suit *suit = &ctx->suits[i];
         if (suit->model != NULL && suit->model != model) continue;
         suit->model = model;
-        suit->joint = *pose;
+        memcpy(suit->joint.pos, pose->pos, sizeof suit->joint.pos);
+        memcpy(suit->joint.angles, pose->turned[0], sizeof suit->joint.angles);
         suit->joint.angles[0] = (int16_t)(suit->joint.angles[0] + tilt);
         return;
     }
@@ -2674,7 +2691,7 @@ static void ai_marine_poses(ow_sim *sim, ow_ai_ctx *ctx)
     for (k = OW_UA_VISUALS - 1; k >= 0; k--) {
         const ow_dpc_scene *model;
         const ow_ua_member *mb;
-        ai_root_pose *pose;
+        ai_marine_pose *pose;
         int clip;
         if (owner[k] == NULL || !ow_marine_type(owner[k]->type)) continue;
         mb = &owner[k]->m[who[k]];
@@ -2690,17 +2707,17 @@ static void ai_marine_poses(ow_sim *sim, ow_ai_ctx *ctx)
             pose->clip = clip;
             pose->time = -ow_body_motion_delay(clip);
         } else {
-            pose->time = ow_body_motion_joint(&pose->joint, &motions[clip], clip, pose->time, 8) + dt;
+            pose->time = ow_body_motion_pose(&pose->pose, &motions[clip], clip, pose->time, 8) + dt;
         }
         if (mb->marine.mode != OW_MARINE_GLIDE)
-            ai_wear_suit(ctx, model, &pose->joint, 0);
+            ai_wear_suit(ctx, model, &pose->pose, 0);
     }
     motions = sim->suit_motion[female];
     if (motions && sim->suit_model[female] &&
         sim->player.combat.suit_class == sim->mission.suit && body->posture < 30 &&
         motions[body->posture].frame_count && body->posture_rate > 0) {
-        (void)ow_body_motion_joint(&ctx->player_pose, &motions[body->posture], body->posture,
-                                   body->posture_time - dt, body->posture_rate);
+        (void)ow_body_motion_pose(&ctx->player_pose, &motions[body->posture], body->posture,
+                                  body->posture_time - dt, body->posture_rate);
         ai_wear_suit(ctx, sim->suit_model[female], &ctx->player_pose, body->pitch_tilt);
     }
 }
@@ -2739,12 +2756,19 @@ static void ai_crowd(ow_sim *sim, ow_ai_ctx *ctx)
     }
 }
 
+ow_motion_pose *ow_ai_player_pose(ow_sim *sim)
+{
+    return sim->ai_ctx != NULL ? &((ow_ai_ctx *)sim->ai_ctx)->player_pose : NULL;
+}
+
 /* How his model stands for the picture: the class's slot +0x1C, 0x448730 and
  * 0x475B80, and for a marine 0x49E128 */
 static void ai_dress(const ow_ai_ctx *ctx, const ow_ua_squad *sq, const ow_ua_member *mb, ow_anim_model *model)
 {
     if (ow_marine_type(sq->type)) {
+        const ow_motion_pose *pose = &ctx->marine_pose[sq - ctx->actors.squads][mb - sq->m].pose;
         const int glides = mb->marine.mode == OW_MARINE_GLIDE;
+        if (!glides) ow_anim_model_pose(model, pose->pos, pose->turned);
         ow_anim_model_show(model, OW_SUIT_JETS, mb->marine.thrust != 0);
         ow_anim_model_show(model, OW_SUIT_FLASH, mb->marine.fired != 0);
         ow_anim_model_show(model, OW_SUIT_HURT, mb->marine.hp < 25);
@@ -2753,10 +2777,22 @@ static void ai_dress(const ow_ai_ctx *ctx, const ow_ua_squad *sq, const ow_ua_me
     } else {
         const ow_model_pose pose = ai_pose(ctx, sq, mb);
         const int queen = ow_hy_queen_type(sq->type);
+        int32_t frames, pace;
+        /* 0x416BC3: before his first motion he looks as the last one with his model did */
+        if (mb->hy.motion.now == -1 && ow_hy_motion_info(sq->type, 0, &frames, &pace)) return;
         ow_anim_model_show(model, queen ? 2 : 1, pose.motion);
         if (queen) ow_anim_model_show(model, 4, pose.frame);
         ow_anim_model_show(model, queen ? 5 : 2 + pose.motion, pose.frame);
     }
+}
+
+/* 0x453C63 */
+static int ai_in_water(const ow_sim *sim, const int32_t at[3])
+{
+    ow_col_point_query_result q;
+    if (!sim->has_dpc) return 0;
+    ow_col_world_point_query(&sim->dpc, at, &q);
+    return (q.count > 0u && q.tags[0] == OW_VOL_WATER) || (q.count > 1u && q.tags[1] == OW_VOL_WATER);
 }
 
 void ow_ai_picture(ow_sim *sim, const ow_anim_view *view, ow_anim_clock *clock)
@@ -2771,6 +2807,7 @@ void ow_ai_picture(ow_sim *sim, const ow_anim_view *view, ow_anim_clock *clock)
         const ow_dpc_scene *scene;
         const ow_ua_member *mb;
         ow_anim_model *model;
+        ow_mesh_owner seen;
         ow_anim_view his;
         int32_t *beats;
         if (owner[k] == NULL) continue;
@@ -2783,9 +2820,30 @@ void ow_ai_picture(ow_sim *sim, const ow_anim_view *view, ow_anim_clock *clock)
         if (model == NULL) continue;
         mb = &owner[k]->m[who[k]];
         ai_dress(ctx, owner[k], mb, model);
-        ow_anim_look_at(view, mb->hy.model.pos, mb->hy.model.mat, &his);
+        memset(&seen, 0, sizeof seen);
+        memcpy(seen.at, mb->hy.model.pos, sizeof seen.at);
+        if (view->scene != NULL && ai_in_water(sim, seen.at)) seen.fog = OW_PICTURE_HAZE;
+        ow_anim_look_at(view, mb->hy.model.pos, mb->hy.model.mat, &seen, &his);
         ow_anim_walk(model, scene->root_offset, &his, clock);
     }
+}
+
+void ow_ai_debris_step(ow_sim *sim)
+{
+    ow_ai_ctx *ctx = (ow_ai_ctx *)sim->ai_ctx;
+    if (ctx != NULL) ow_ua_impact_step(&ctx->actors, sim->clock.dt_ticks);
+}
+
+void ow_ai_impacts_show(const ow_sim *sim, ow_scene *scene)
+{
+    const ow_ai_ctx *ctx = (const ow_ai_ctx *)sim->ai_ctx;
+    if (ctx != NULL) ow_ua_impacts_show(&ctx->actors, scene);
+}
+
+void ow_ai_pieces_show(const ow_sim *sim, ow_scene *scene)
+{
+    const ow_ai_ctx *ctx = (const ow_ai_ctx *)sim->ai_ctx;
+    if (ctx != NULL) ow_ua_pieces_show(&ctx->actors, scene);
 }
 
 void ow_ai_wings(ow_sim *sim)
@@ -2883,6 +2941,7 @@ int ow_ai_step(ow_sim *sim, uint32_t dt_ms)
     ctx->actors.marines.left = sim->script_fx.left;
     ctx->actors.carry_player = ai_carry_player;
     ctx->actors.broken = ai_broken;
+    ctx->actors.poses = ai_poses;
     ctx->actors.user = sim;
 
     /* 1. LOD-9 squad materialization */
@@ -2915,8 +2974,6 @@ int ow_ai_step(ow_sim *sim, uint32_t dt_ms)
     ai_crowd(sim, ctx);
 
     ow_marine_voice_tick(&ctx->actors.marines.voice, sim->clock.dt_ticks > 0 ? sim->clock.dt_ticks : dt_ticks);
-    /* what flies about ages with the picture (0x4E409C, 0x433BE8), after everything that could need its place */
-    ow_ua_impact_step(&ctx->actors, sim->clock_exact ? sim->clock.dt_ticks : dt_ticks);
     ow_ai_noises(sim);
     return 1;
 }
