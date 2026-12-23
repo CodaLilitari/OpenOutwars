@@ -60,9 +60,9 @@ angle of a whole turn
 backwards makes it read the words beside its sine table (0x4C5440), which are
 addresses of the display's objects. Here, as in the engine, it is no turn.
 
-A PLAN is one of idle, ahead, back, walk, fight, lock, jets and wild, or a
-list like 0x101*200,2*50 of keys held for so many updates (the bits
-OW_SIM_ACT_* of src/standalone/ow_sim.h, 0 to 15, 27 and 28).
+A PLAN is one of idle, ahead, back, walk, fight, lock, jets, wild and aim, or
+a list like 0x101*200,2*50 of keys held for so many updates (the bits
+OW_SIM_ACT_* of src/standalone/ow_sim.h, 0 to 16 and 27 to 53).
 """
 from __future__ import annotations
 
@@ -86,14 +86,16 @@ if str(TOOLS_DIR) not in sys.path:
 import win32_emulator  # noqa: E402
 
 STEP = 32259                            # microseconds between two frames, about 31 a second
-PLANS = ("idle", "ahead", "back", "walk", "fight", "lock", "jets", "wild")
+PLANS = ("idle", "ahead", "back", "walk", "fight", "lock", "jets", "wild", "aim")
 LCG, ADD = 0x41C64E6D, 0x3039           # rand (0x4C65D9)
 HEAD = ("dt_ticks", "dt_us", "actions", "mouse_dx", "mouse_dy", "x", "y", "z", "yaw", "pitch", "roll", "vx", "vy",
         "vz", "hp", "armour", "fuel", "weapon", "grounded", "mode", "result")
 
 START, PLAYER, SQUADS, SQUAD, MEMBERS, MEMBER_COUNT = 0x50BD48, 0x72365C, 0x530010, 0x530014, 0x71B878, 0x71BC60
 SQUAD_SIZE, QUEUE, TRIGGERS, TRIGGER_COUNT = 0xE8, 0x9549F0, 0xA026F0, 0xA026EC
-KEYS, BINDINGS, MOUSE, POLLED = 0x12B262C, 0x1355BC4, 0x1356168, 0x1356468
+KEYS, BINDINGS, POLLED = 0x12B262C, 0x1355BC4, 0x1356468
+# What the keys do at first, 74 rows (action, key, mouse, stick, key), what the mouse does, and whether there is one
+DEFAULTS, MOUSE_DOES, MOUSE_THERE = 0x527CAC, 0x1355DC8, 0xFA2B45
 CLOCK, CLOCK_BEFORE, FRAME_US, FRAME_TICKS, LAST_US = 0xA031A0, 0xA0319C, 0xF8FFF4, 0x52CEC0, 0xF8FFF8
 SOUND = 0xFA265C                        # what is asked of the sounds: which, whose, how loud (+0xC), where (+0x28)
 VIEW = 0x12D6CD0                        # the camera's node: its angles (+0xE4, three words) and its place (+0xEC)
@@ -103,10 +105,13 @@ HEARD = 30                              # so many updates share a hash of their 
 LEFT_OUT = ("9a",)
 
 # The program's action for each bit of the keys; one for him on foot and one for his wings where they differ.
-# Bits 10 and up: 0x49 the view before, 0x30 the wings, 0x32 and 0x33 the next weapon and the one before, 0x40 and
-# 0x41 the target he keeps and the one he lets go.
+# Bits 10 and up: 0x49 the view before, 0x30 the wings, 0x32 and 0x33 the next weapon and the one before, 0x61 he
+# turns round, 0x40 and 0x41 the target he keeps and the one he lets go, 0x42 to 0x48 where he aims, 0x34 to 0x39
+# a weapon in his hand, and 0x3A to 0x3F one that he fires.
 ACTIONS = ((0x22, 0x29), (0x23, 0x28), (0x26, 0x2C), (0x27, 0x2D), (0x24, 0x2A), (0x25, 0x2B), (0x2E,), (0x2F,),
-           (0x31,), (0x3B,), (0x49,), (), (0x30,), (), (0x32,), (0x33,), *((),) * 11, (0x40,), (0x41,))
+           (0x31,), (0x3B,), (0x49,), (), (0x30,), (), (0x32,), (0x33,), (0x61,), *((),) * 10, (0x40,), (0x41,),
+           (0x28,), (0x29,), (0x2A,), (0x2B,), (0x2C,), (0x2D,), *((a,) for a in range(0x42, 0x49)),
+           *((a,) for a in range(0x34, 0x40)))
 # Key codes that no keyboard sends. Without a registry no action has a key, so each gets one of these.
 SPARE = (*range(0x59, 0x64), *range(0x67, 0x70), *range(0x71, 0x79), *range(0x80, 0x8D))
 
@@ -210,6 +215,20 @@ def _next_keys(kind: str, r: random.Random) -> tuple[int, int, int, int]:
             keys |= 0x100
         if r.random() < .4:
             right, down = r.randint(-20, 20), r.randint(-10, 10)
+    elif kind == "aim":                 # every key that aims, and those that choose a weapon and fire one
+        keys |= r.choice((1, 1, 2, 4, 8, 5, 9, 0, 0))
+        for chance, bit in ((.4, 0x100), (.2, 64), (.05, 0x80), (.04, 0x1000), (.08, 1 << 16), (.12, 1 << 35),
+                            (.12, 1 << 36), (.12, 1 << 37), (.12, 1 << 38), (.06, 1 << 39), (.2, 1 << 40), (.08, 1 << 41)):
+            if r.random() < chance:
+                keys |= bit
+        for first in (42, 48):
+            if r.random() < .3:
+                keys, left = keys | 1 << r.randint(first, first + 5), min(left, 12)
+        if r.random() < .15:
+            keys |= r.choice((16, 32, 1 << 27, 1 << 28, 0x4000))
+        if r.random() < .7:
+            most = r.choice((1, 2, 8, 40, 120))
+            right, down = r.randint(-most, most), r.randint(-most, most)
     else:
         for bit in (1, 2, 4, 8, 16, 32, 64, 0x80, 0x100, 0x200, 0x1000, 0x4000, 0x8000):
             if r.random() < (.5 if bit == 1 else .12):
@@ -337,6 +356,15 @@ class Game(win32_emulator.Windows):
 
     def _begins(self) -> None:
         self.in_mission, self.update = True, 0
+        self.mu.mem_write(MOUSE_THERE, b"\1")               # without a registry it does nothing
+        for row in range(DEFAULTS, DEFAULTS + 5 * 74, 5):
+            self.mu.mem_write(MOUSE_DOES + self.r8(row), bytes([self.r8(row + 2)]))
+
+    def c_Device_GetDeviceState(self, this: int, size: int, at: int) -> int:
+        """The program looks at the mouse (16 bytes) before each update"""
+        moved = self.the_run.keys[self.update][1:] if self.in_mission and self.update < len(self.the_run.keys) else (0, 0)
+        self.mu.mem_write(at, struct.pack("<2i8x", *moved) if size == 16 else bytes(size))
+        return 0
 
     def _leaves(self) -> None:
         """mission_run is out of its loop. What stops now is not the mission's any more."""
@@ -383,14 +411,10 @@ class Game(win32_emulator.Windows):
         self.w32(POLLED, 1)
         self.keys = run.keys[self.update]
         self.mu.mem_write(KEYS, bytes(256))
-        self.mu.mem_write(0x1355EC8, bytes(8))
         for bit, actions in enumerate(ACTIONS):
             if self.keys[0] >> bit & 1:     # both of a pair: this very update may open or fold his wings
                 for action in actions:
                     self._press(action)
-        if self.keys[1:] != (0, 0):
-            self.w32(MOUSE, self.keys[1])
-            self.w32(MOUSE + 4, self.keys[2])
 
     def _trigger_fires(self) -> None:
         if self.running:

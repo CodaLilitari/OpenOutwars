@@ -4,7 +4,7 @@
 #include "platform/ow_input.h"
 #include "platform/ow_rebind.h"
 
-#include <SDL3/SDL_scancode.h>
+#include <SDL3/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -168,8 +168,16 @@ static void test_keyboard_queue_and_special_keys(void)
         OW_ASSERT_EQ_U32(keys[ow_ascii_to_dik(cheat[i])], 0x00u);
     }
 
+    /* One that is let go before anybody looks is down once all the same */
+    ow_input_inject_sdl_scancode(ctx, SDL_SCANCODE_G, 1, 400u);
+    ow_input_inject_sdl_scancode(ctx, SDL_SCANCODE_G, 0, 401u);
+    ow_input_read_dik_state(ctx, keys);
+    OW_ASSERT_EQ_U32(keys[OW_DIK_G], 0x80u);
+    ow_input_read_dik_state(ctx, keys);
+    OW_ASSERT_EQ_U32(keys[OW_DIK_G], 0x00u);
+
     n = ow_input_read_dik_events(ctx, evs, 64u);
-    OW_ASSERT_EQ_U32(n, (uint32_t)(strlen(cheat) * 2u));
+    OW_ASSERT_EQ_U32(n, (uint32_t)(strlen(cheat) * 2u + 2u));
     for (i = 0; cheat[i] != '\0'; ++i) {
         uint8_t want = ow_ascii_to_dik(cheat[i]);
         OW_ASSERT_EQ_U32(evs[i * 2u + 0u].dik_code, want);
@@ -228,6 +236,47 @@ static void test_raw_mouse_accumulation(void)
     OW_ASSERT_EQ_INT(ptr.wheel_y, 0);
     OW_ASSERT_EQ_U32(ptr.buttons, (1u << 0) | (1u << 4));
 
+    /* A click that is over before anybody looks */
+    ow_input_inject_mouse_button(ctx, 2u, 1);
+    ow_input_inject_mouse_button(ctx, 2u, 0);
+    ow_input_inject_mouse_button(ctx, 0u, 0);
+    ow_input_read_pointer(ctx, &ptr);
+    OW_ASSERT_EQ_U32(ptr.buttons, (1u << 2) | (1u << 4));
+    ow_input_read_pointer(ctx, &ptr);
+    OW_ASSERT_EQ_U32(ptr.buttons, 1u << 4);
+
+    /* A window that nobody has: there is nothing to hold, and nowhere to point */
+    {
+        float place[2];
+        int32_t size[2];
+        OW_ASSERT_EQ_INT(ow_input_hold_pointer(ctx, 1), 0);
+        OW_ASSERT_EQ_INT(ow_input_hold_pointer(NULL, 1), 0);
+        OW_ASSERT_EQ_INT(ow_input_pointer_place(ctx, place, size), 0);
+        OW_ASSERT_EQ_INT(ow_input_pointer_place(NULL, place, size), 0);
+    }
+
+    ow_input_destroy(ctx);
+}
+
+/* The fine wheels of today send parts of a notch, which add up. */
+static void test_a_fine_wheel(void)
+{
+    static const float moves[8] = {0.25f, 0.5f, 0.375f, -0.125f, -1.0f, -0.5f, -0.75f, 3.0f};
+    static const int32_t notches[8] = {0, 0, 1, 0, -1, 0, -1, 2};
+    ow_input_ctx *ctx = NULL;
+    ow_p3_pointer_state ptr;
+    int i;
+    OW_ASSERT_EQ_INT(ow_input_create(&ctx, 1), 0);
+    for (i = 0; i < 8; i++) {
+        SDL_Event ev;
+        SDL_zero(ev);
+        ev.type    = SDL_EVENT_MOUSE_WHEEL;
+        ev.wheel.y = moves[i];
+        OW_ASSERT(SDL_PushEvent(&ev));
+        OW_ASSERT_EQ_INT(ow_input_pump_events(ctx), 1);
+        ow_input_read_pointer(ctx, &ptr);
+        OW_ASSERT_EQ_INT(ptr.wheel_y, notches[i]);
+    }
     ow_input_destroy(ctx);
 }
 
@@ -397,6 +446,7 @@ int main(void)
     OW_RUN_TEST(test_dik_map_and_all_33_cheats);
     OW_RUN_TEST(test_keyboard_queue_and_special_keys);
     OW_RUN_TEST(test_raw_mouse_accumulation);
+    OW_RUN_TEST(test_a_fine_wheel);
     OW_RUN_TEST(test_gamepad_deadzone_half_axes_and_pov);
     OW_RUN_TEST(test_rebind_runtime_and_ini_roundtrip);
     OW_RUN_TEST(test_phase3_input_abi_vtable);

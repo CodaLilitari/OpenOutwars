@@ -67,6 +67,9 @@ typedef struct ow_asset_config {
     int32_t width;
     int32_t height;
     int32_t audio_muted;
+    int32_t mouse_x;                /* ow_game_controls */
+    int32_t mouse_y;
+    int32_t letters_aim;
     int32_t update_check_enabled;
     char    update_channel[32];
 } ow_asset_config;

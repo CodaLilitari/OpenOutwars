@@ -52,7 +52,7 @@ typedef struct ow_trace_frame {
     uint32_t      tick;
     int32_t       dt_ticks;
     uint32_t      dt_us;
-    uint32_t      actions;
+    uint64_t      actions;
     int32_t       mouse_dx;
     int32_t       mouse_dy;
     int32_t       pos[3];
@@ -215,7 +215,7 @@ int ow_trace_load_file(const char *path, ow_trace_file *out);
 /* Capture current standalone ow_sim state into an ow_trace_frame snapshot. */
 void ow_trace_capture_sim_frame(const ow_sim *sim, uint32_t tick,
                                 int32_t dt_ticks, uint32_t dt_us,
-                                uint32_t actions, int32_t mdx, int32_t mdy,
+                                uint64_t actions, int32_t mdx, int32_t mdy,
                                 const uint32_t *prev_trig_counts,
                                 ow_trace_frame *out);
 

@@ -964,9 +964,12 @@ int ow_net_proto_pack_input(const ow_msg_client_input *msg,
     }
     bw_init(&w, out, cap);
     bw_hdr(&w, OW_MSG_CLIENT_INPUT, msg->seq);
-    bw_u32(&w, msg->actions);
+    bw_u32(&w, (uint32_t)msg->actions);
+    bw_u32(&w, (uint32_t)(msg->actions >> 32));
     bw_f32(&w, msg->yaw_deg);
     bw_f32(&w, msg->pitch_deg);
+    bw_i16(&w, msg->aim[0]);
+    bw_i16(&w, msg->aim[1]);
     bw_i32(&w, msg->weapon_slot);
     bw_u32(&w, msg->client_tick);
     return bw_finish(&w, out_len);
@@ -987,8 +990,11 @@ int ow_net_proto_unpack_input(const uint8_t *buf, size_t len,
     if (br_expect_hdr(&r, OW_MSG_CLIENT_INPUT, &seq) != 0) return -1;
     tmp.seq         = seq;
     tmp.actions     = br_u32(&r);
+    tmp.actions    |= (uint64_t)br_u32(&r) << 32;
     tmp.yaw_deg     = br_f32(&r);
     tmp.pitch_deg   = br_f32(&r);
+    tmp.aim[0]      = br_i16(&r);
+    tmp.aim[1]      = br_i16(&r);
     tmp.weapon_slot = br_i32(&r);
     tmp.client_tick = br_u32(&r);
     if (br_finish_exact(&r) != 0) return -1;

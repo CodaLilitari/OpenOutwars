@@ -28,6 +28,7 @@
 
 #include "../phase3/ow_test.h"
 
+#include <inttypes.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -246,24 +247,44 @@ static void test_mcp_protocol_and_synthetic_tools(void)
     OW_ASSERT(strstr(resp, "\"isError\":false") != NULL);
     OW_ASSERT(strstr(resp, "\"ok\":true") != NULL);
 
-    /* Physical key names and numeric DIKs must give identical controls.
-     * A semantic action remains available independently of physical E. */
+    /* Physical key names and numeric DIKs must give identical controls. */
     {
         char other[512];
+        int k;
         OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv,
-            "{\"cmd\":\"send_input\",\"keys\":[\"G\",\"r\",\"E\",\"Q\",\"X\"]}",
+            "{\"cmd\":\"send_input\",\"keys\":[\"G\",\"PERIOD\",\"e\",\"COMMA\",\"X\"]}",
             resp, sizeof resp), 1);
         OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv,
-            "{\"cmd\":\"send_input\",\"keys\":[34,19,18,16,45]}", other, sizeof other), 1);
+            "{\"cmd\":\"send_input\",\"keys\":[34,52,18,51,45]}", other, sizeof other), 1);
         OW_ASSERT_STREQ(resp, other);
-        OW_ASSERT(strstr(resp, "\"actions\":192512") != NULL);
+        OW_ASSERT(strstr(resp, "\"actions\":549755998208") != NULL); /* bits 12, 14, 15, 17 and 39 */
         OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv,
-            "{\"cmd\":\"send_input\",\"actions\":[\"glider\",\"reload\",\"weapon_next\","
+            "{\"cmd\":\"send_input\",\"actions\":[\"glider\",\"aim_center\",\"weapon_next\","
             "\"weapon_prev\",\"remote_det\"]}", other, sizeof other), 1);
         OW_ASSERT_STREQ(resp, other);
+        /* Each weapon by its number, and a key among the actions */
+        for (k = 0; k < 12; k++) {
+            char call[128], want[64];
+            snprintf(call, sizeof call, "{\"cmd\":\"send_input\",\"actions\":[\"%s_%d\",\"SPACE\"]}",
+                     k < 6 ? "weapon" : "fire_weapon", k % 6 + 1);
+            snprintf(want, sizeof want, "\"actions\":%" PRIu64 ",\"mouse_dx\":0,\"mouse_dy\":0}",
+                     OW_SIM_ACT_JUMP | (k < 6 ? OW_SIM_ACT_WEAPON(k) : OW_SIM_ACT_FIRE_WEAPON(k - 6)));
+            OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv, call, resp, sizeof resp), 1);
+            OW_ASSERT(strstr(resp, want) != NULL);
+        }
+        /* All of them in one number, and the mouse to the nearest count */
         OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv,
-            "{\"cmd\":\"send_input\",\"actions\":[\"use\"]}", resp, sizeof resp), 1);
-        OW_ASSERT(strstr(resp, "\"actions\":2048") != NULL);
+            "{\"cmd\":\"send_input\",\"actions\":2199023255553,\"mouse_dx\":-1.6,\"mouse_dy\":3.4}", resp, sizeof resp), 1);
+        OW_ASSERT(strstr(resp, "\"actions\":2199023255553,\"mouse_dx\":-2,\"mouse_dy\":3}") != NULL);
+        OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv,
+            "{\"cmd\":\"send_input\",\"mouse_dx\":1e30,\"mouse_dy\":-1e30}", resp, sizeof resp), 1);
+        OW_ASSERT(strstr(resp, "\"actions\":0,\"mouse_dx\":0,\"mouse_dy\":0}") != NULL);
+        /* What there is not does nothing, and the answer names it. */
+        OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv,
+            "{\"cmd\":\"send_input\",\"actions\":[\"use\",\"jump\",\"re\\\"load\"],\"keys\":[\"W\",\"crouch_toggle\"]}",
+            resp, sizeof resp), 1);
+        OW_ASSERT(strstr(resp, ",\"unknown\":[\"use\",\"re\\\"load\",\"crouch_toggle\"]}") != NULL);
+        OW_ASSERT(strstr(resp, "\"actions\":536870977,") != NULL); /* W and his jets: bits 0, 6 and 29 */
         /* the commands to the squad and the lock on a target, and their keys */
         OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv,
             "{\"cmd\":\"send_input\",\"actions\":[\"squad_menu\",\"squad_attack\",\"squad_hunt\",\"squad_rejoin\","
@@ -537,7 +558,7 @@ static void test_mcp_real_gog_mik01_and_capture(void)
     snprintf(req, sizeof(req),
              "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/call\","
              "\"params\":{\"name\":\"run_replay\",\"arguments\":{"
-             "\"replay_csv\":\"frame,actions_hex,mouse_dx,mouse_dy,dt_ms\\n0,0x01,580.0,0,33\\n160,0x01,-210.0,0,33\\n161,0x01,0,0,33\\n1320,0x01,360.0,0,33\\n1321,0x01,0,0,33\\n1800,0x00,0,0,33\\n\","
+             "\"replay_csv\":\"frame,actions_hex,mouse_dx,mouse_dy,dt_ms\\n0,0x01,827,0,33\\n160,0x01,-316,0,33\\n161,0x01,0,0,33\\n1320,0x01,512,0,33\\n1321,0x01,0,0,33\\n1800,0x00,0,0,33\\n\","
              "\"seed\":42}}}");
     OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv, req, resp1, sizeof(resp1)), 1);
     OW_ASSERT(strstr(resp1, "\"victory\":true") != NULL);

@@ -10,12 +10,13 @@
  *   2  CAMPAIGN          (all 26 outwars.cmp missions + tech/unlocks + ia01)
  *   3  LOADOUT           (5 marine suits + gender + 5 weapon slots)
  *   4  BRIEFING          (scrollable mission briefing .txt)
- *   5  IN_GAME           (ESC -> Pause, Tab -> Scoreboard, T -> MP Chat)
+ *   5  IN_GAME           (ESC -> Pause, N -> Scoreboard, T -> MP Chat)
  *   6  PAUSE             (Resume / Visual Mode / Options / Restart / Main Menu / Quit)
  *   7  DEBRIEF           (Victory/Failure + Next Mission progression)
  *   8  SKIRMISH          (all 11 MP maps + ia01 + fan .MIS + all 6 MP modes)
  *   9  MP_BROWSER        (Dropzone Lobby room/table browser + Host/Join + custom .MIS)
  *  10  OPTIONS           (Visual Mode, Resolution/FOV, Audio, Asset Reconfigure)
+ *  11  CONTROLS          (how fast the mouse is, what W, A, S and D do, HUD style)
  */
 
 #include "standalone/ow_shell.h"
@@ -315,6 +316,7 @@ static const char *sh_screen_name(ow_shell_screen s)
     case OW_SHELL_SKIRMISH:         return "skirmish";
     case OW_SHELL_MP_BROWSER:       return "mp_browser";
     case OW_SHELL_OPTIONS:          return "options";
+    case OW_SHELL_CONTROLS:         return "controls";
     default:                        return "unknown";
     }
 }
@@ -504,10 +506,20 @@ static void sh_picker_callback(const char *selected_path, void *ctx)
     sh->has_pending_picked_path = 1;
 }
 
+/* Where the game is, a folder or an image, for the next time. The rest stays as it is. */
+static void sh_persist_source(const char *dir, const char *iso)
+{
+    ow_asset_config acfg;
+    ow_asset_config_defaults(&acfg);
+    (void)ow_asset_config_load(&acfg);
+    sh_copy_str(acfg.game_dir, sizeof(acfg.game_dir), dir);
+    sh_copy_str(acfg.game_iso, sizeof(acfg.game_iso), iso);
+    (void)ow_asset_config_save(&acfg);
+}
+
 static int sh_apply_asset_source(ow_shell *sh, ow_game *game, const char *path)
 {
     ow_asset_source_kind kind;
-    ow_asset_config acfg;
 
     if (sh == NULL || game == NULL || path == NULL || path[0] == '\0') {
         return -1;
@@ -515,9 +527,7 @@ static int sh_apply_asset_source(ow_shell *sh, ow_game *game, const char *path)
     kind = ow_asset_detect_source(path);
     if (kind == OW_ASSET_SRC_ISO) {
         if (ow_game_mount_iso(game, path, NULL) == 0) {
-            ow_asset_config_defaults(&acfg);
-            sh_copy_str(acfg.game_iso, sizeof(acfg.game_iso), path);
-            (void)ow_asset_config_save(&acfg);
+            sh_persist_source("", path);
             sh_refresh_catalogs(sh, game);
             snprintf(sh->status_msg, sizeof(sh->status_msg), "Mounted ISO image: %s", path);
             ow_shell_set_screen(sh, OW_SHELL_MAIN_MENU);
@@ -528,9 +538,7 @@ static int sh_apply_asset_source(ow_shell *sh, ow_game *game, const char *path)
         memset(&res, 0, sizeof(res));
         if (ow_asset_import(path, NULL, NULL, NULL, &res) == OW_ASSET_OK && res.dest_dir[0] != '\0') {
             if (ow_game_mount_dir(game, res.dest_dir, NULL) == 0) {
-                ow_asset_config_defaults(&acfg);
-                sh_copy_str(acfg.game_dir, sizeof(acfg.game_dir), res.dest_dir);
-                (void)ow_asset_config_save(&acfg);
+                sh_persist_source(res.dest_dir, "");
                 sh_refresh_catalogs(sh, game);
                 snprintf(sh->status_msg, sizeof(sh->status_msg), "Imported %u files -> %.200s",
                          (unsigned)res.files_imported, res.dest_dir);
@@ -544,9 +552,7 @@ static int sh_apply_asset_source(ow_shell *sh, ow_game *game, const char *path)
     }
 
     if (ow_game_mount_dir(game, path, NULL) == 0) {
-        ow_asset_config_defaults(&acfg);
-        sh_copy_str(acfg.game_dir, sizeof(acfg.game_dir), path);
-        (void)ow_asset_config_save(&acfg);
+        sh_persist_source(path, "");
         sh_refresh_catalogs(sh, game);
         snprintf(sh->status_msg, sizeof(sh->status_msg), "Mounted Outwars folder: %s", path);
         ow_shell_set_screen(sh, OW_SHELL_MAIN_MENU);
@@ -616,6 +622,18 @@ static void sh_persist_update_enabled(int enabled)
     (void)ow_asset_config_save(&acfg);
 }
 
+static void sh_change_controls(ow_game *game, const ow_game_controls *to)
+{
+    ow_asset_config acfg;
+    ow_game_set_controls(game, to);
+    ow_asset_config_defaults(&acfg);
+    (void)ow_asset_config_load(&acfg);
+    acfg.mouse_x     = to->mouse_x;
+    acfg.mouse_y     = to->mouse_y;
+    acfg.letters_aim = to->letters_aim;
+    (void)ow_asset_config_save(&acfg);
+}
+
 static int32_t sh_screen_item_count(const ow_shell *sh)
 {
     switch (sh->screen) {
@@ -633,7 +651,8 @@ static int32_t sh_screen_item_count(const ow_shell *sh)
     case OW_SHELL_DEBRIEF:          return 3;
     case OW_SHELL_SKIRMISH:         return 4;
     case OW_SHELL_MP_BROWSER:       return 5;
-    case OW_SHELL_OPTIONS:          return 9;
+    case OW_SHELL_OPTIONS:          return 10;
+    case OW_SHELL_CONTROLS:         return 5;
     case OW_SHELL_IN_GAME:
     default:                        return 0;
     }
@@ -959,7 +978,24 @@ static void sh_execute_item(ow_shell *sh, ow_game *game, int32_t idx, int dir)
             }
 #endif
         } else if (idx == 8) {
+            ow_shell_set_screen(sh, OW_SHELL_CONTROLS);
+        } else if (idx == 9) {
             ow_shell_set_screen(sh, sh->options_return_screen);
+        }
+        break;
+
+    case OW_SHELL_CONTROLS:
+        if (idx == 3 && game != NULL) {
+            ow_game_set_hud_style(game, (ow_game_get_hud_style(game) + (dir >= 0 ? 1 : 2)) % 3);
+        } else if (idx == 4) {
+            ow_shell_set_screen(sh, OW_SHELL_OPTIONS);
+        } else if (game != NULL) {
+            ow_game_controls c;
+            ow_game_get_controls(game, &c);
+            if (idx == 0) c.mouse_x = 1 + (c.mouse_x - 1 + (dir >= 0 ? 1 : 9)) % 10;
+            if (idx == 1) c.mouse_y = 1 + (c.mouse_y - 1 + (dir >= 0 ? 1 : 9)) % 10;
+            if (idx == 2) c.letters_aim = !c.letters_aim;
+            sh_change_controls(game, &c);
         }
         break;
 
@@ -1116,6 +1152,8 @@ static int sh_item_is_selector(ow_shell_screen screen, int32_t idx)
         return (idx == 0 || idx == 1);
     case OW_SHELL_OPTIONS:
         return ((idx >= 0 && idx <= 4) || idx == 6);
+    case OW_SHELL_CONTROLS:
+        return (idx >= 0 && idx <= 3);
     default:
         return 0;
     }
@@ -1377,12 +1415,8 @@ static void sh_execute_spt_control(ow_shell *sh, ow_game *game, int32_t ctrl_id,
             ow_game_set_audio_muted(game, !ow_game_is_audio_muted(game));
             snprintf(sh->status_msg, sizeof(sh->status_msg),
                      "Audio: %s", ow_game_is_audio_muted(game) ? "MUTED" : "ENABLED");
-        } else if (ctrl_id == 102 && game != NULL) {
-            int32_t hs = (ow_game_get_hud_style(game) + (dir >= 0 ? 1 : 2)) % 3;
-            ow_game_set_hud_style(game, hs);
-            snprintf(sh->status_msg, sizeof(sh->status_msg),
-                     "HUD Style: %s (effective: %s)", ow_hud_style_name(hs),
-                     ow_hud_style_name(ow_game_effective_hud_style(game)));
+        } else if (ctrl_id == 102) {
+            ow_shell_set_screen(sh, OW_SHELL_CONTROLS);
         } else if (ctrl_id == 103) {
             ow_shell_set_screen(sh, OW_SHELL_FIRST_RUN_ASSETS);
         } else if (ctrl_id == 300) {
@@ -1582,10 +1616,7 @@ static void sh_render_spt_overlays(ow_shell *sh, ow_game *game, const uint8_t *f
         snprintf(line, sizeof(line), "AUDIO:  %s (%d%%)",
                  ow_game_is_audio_muted(game) ? "MUTED" : "ON", (int)sh->audio_vol_pct);
         sh_fb_text(font, sh->fb, sh->fb_w, sh->fb_h, tx, (248 * sh->fb_h) / 480, line, c_txt, 36);
-        snprintf(line, sizeof(line), "HUD:    %s (%s)",
-                 ow_hud_style_name(ow_game_get_hud_style(game)),
-                 ow_hud_style_name(ow_game_effective_hud_style(game)));
-        sh_fb_text(font, sh->fb, sh->fb_w, sh->fb_h, tx, (316 * sh->fb_h) / 480, line, c_sub, 36);
+        sh_fb_text(font, sh->fb, sh->fb_w, sh->fb_h, tx, (316 * sh->fb_h) / 480, "CONTROLS & HUD...", c_sub, 36);
     } else if (sh->screen == OW_SHELL_MP_BROWSER) {
         const ow_spt_control *lb = ow_spt_runtime_find_control(&sh->spt, 120);
         if (lb != NULL) {
@@ -1690,7 +1721,8 @@ int ow_shell_music(const ow_shell *shell)
     switch (shell->screen) {
     case OW_SHELL_IN_GAME:
     case OW_SHELL_PAUSE:      return OW_MUSIC_NOT_YET;
-    case OW_SHELL_OPTIONS:    return shell->options_return_screen == OW_SHELL_PAUSE ? OW_MUSIC_NOT_YET : OW_MUSIC_MENU; /* 0x4B8B47 */
+    case OW_SHELL_OPTIONS:    /* 0x4B8B47 */
+    case OW_SHELL_CONTROLS:   return shell->options_return_screen == OW_SHELL_PAUSE ? OW_MUSIC_NOT_YET : OW_MUSIC_MENU;
     case OW_SHELL_MAIN_MENU:  return OW_MUSIC_MENU;     /* 0x4B705D */
     case OW_SHELL_CAMPAIGN:   return OW_MUSIC_MENU;     /* solo.spt wants nothing itself, so the main menu's goes on */
     case OW_SHELL_SKIRMISH:   return OW_MUSIC_MENU;     /* 0x4B873D */
@@ -1740,7 +1772,7 @@ int ow_shell_handle_event(ow_shell *shell, struct ow_game *game,
         return 0;
     }
 
-    /* Handle IN_GAME shell hotkeys: ESC -> Pause, Tab -> Scoreboard, T -> Chat */
+    /* Handle IN_GAME shell hotkeys: ESC -> Pause, N -> Scoreboard, T -> Chat, as in the original */
     if (shell->screen == OW_SHELL_IN_GAME) {
         if (ev->type == OW_SHELL_EVT_KEY_DOWN) {
             if (shell->chat_open) {
@@ -1779,7 +1811,7 @@ int ow_shell_handle_event(ow_shell *shell, struct ow_game *game,
                 ow_shell_set_screen(shell, OW_SHELL_PAUSE);
                 return 1;
             }
-            if (ev->dik_code == OW_DIK_TAB) {
+            if (ev->dik_code == OW_DIK_N) {
                 shell->scoreboard_open = !shell->scoreboard_open;
                 return 1;
             }
@@ -1964,7 +1996,8 @@ int ow_shell_handle_event(ow_shell *shell, struct ow_game *game,
             if (ev->x >= b->x && ev->x < b->x + b->w &&
                 ev->y >= b->y && ev->y < b->y + b->h) {
                 shell->selected_idx = b->action_id;
-                sh_execute_item(shell, game, b->action_id, 1);
+                sh_execute_item(shell, game, b->action_id, /* at the left end is an arrow back */
+                                sh_item_is_selector(shell->screen, b->action_id) && ev->x < b->x + b->w / 4 ? -1 : 1);
                 return 1;
             }
         }
@@ -2033,6 +2066,8 @@ int ow_shell_handle_event(ow_shell *shell, struct ow_game *game,
                 ow_shell_set_screen(shell, OW_SHELL_IN_GAME);
             } else if (shell->screen == OW_SHELL_OPTIONS) {
                 ow_shell_set_screen(shell, shell->options_return_screen);
+            } else if (shell->screen == OW_SHELL_CONTROLS) {
+                ow_shell_set_screen(shell, OW_SHELL_OPTIONS);
             } else if (shell->screen != OW_SHELL_MAIN_MENU &&
                        shell->screen != OW_SHELL_FIRST_RUN_ASSETS) {
                 ow_shell_set_screen(shell, OW_SHELL_MAIN_MENU);
@@ -2497,21 +2532,40 @@ int ow_shell_render(ow_shell *shell, struct ow_game *game,
         sh_fb_text(font, shell->fb, fb_w, fb_h, px + 14, py + 12,
                    "OPTIONS // VISUALS, HUD, AUDIO, ASSETS & UPDATES", c_title, (pw - 24) / 8);
         snprintf(line, sizeof(line), "< VISUAL MODE: %s (SW / D3D / ENHANCED) >", vm);
-        sh_add_button(shell, font, px + 32, row_y + 0,   pw - 64, 28, 0, line);
+        sh_add_button(shell, font, px + 32, row_y + 0,   pw - 64, 25, 0, line);
         snprintf(line, sizeof(line), "< HUD STYLE: %s (EFFECTIVE: %s) >", hs, he);
-        sh_add_button(shell, font, px + 32, row_y + 31,  pw - 64, 28, 1, line);
+        sh_add_button(shell, font, px + 32, row_y + 28,  pw - 64, 25, 1, line);
         snprintf(line, sizeof(line), "< RESOLUTION / FOV: %s >", k_res_labels[shell->res_preset % 3]);
-        sh_add_button(shell, font, px + 32, row_y + 62,  pw - 64, 28, 2, line);
+        sh_add_button(shell, font, px + 32, row_y + 56,  pw - 64, 25, 2, line);
         snprintf(line, sizeof(line), "< AUDIO: %s >", muted ? "MUTED" : "ENABLED");
-        sh_add_button(shell, font, px + 32, row_y + 93,  pw - 64, 28, 3, line);
+        sh_add_button(shell, font, px + 32, row_y + 84,  pw - 64, 25, 3, line);
         snprintf(line, sizeof(line), "< MASTER VOLUME: %d%% >", (int)shell->audio_vol_pct);
-        sh_add_button(shell, font, px + 32, row_y + 124, pw - 64, 28, 4, line);
-        sh_add_button(shell, font, px + 32, row_y + 155, pw - 64, 28, 5, "RECONFIGURE RETAIL ASSET PATH...");
+        sh_add_button(shell, font, px + 32, row_y + 112, pw - 64, 25, 4, line);
+        sh_add_button(shell, font, px + 32, row_y + 140, pw - 64, 25, 5, "RECONFIGURE RETAIL ASSET PATH...");
         snprintf(line, sizeof(line), "< STARTUP UPDATE CHECKS: %s >", shell->upd_enabled ? "ENABLED" : "DISABLED");
-        sh_add_button(shell, font, px + 32, row_y + 186, pw - 64, 28, 6, line);
+        sh_add_button(shell, font, px + 32, row_y + 168, pw - 64, 25, 6, line);
         snprintf(line, sizeof(line), "CHECK FOR UPDATES NOW (v%s)", ow_updater_current_version());
-        sh_add_button(shell, font, px + 32, row_y + 217, pw - 64, 28, 7, line);
-        sh_add_button(shell, font, px + 32, row_y + 248, pw - 64, 28, 8, "BACK");
+        sh_add_button(shell, font, px + 32, row_y + 196, pw - 64, 25, 7, line);
+        sh_add_button(shell, font, px + 32, row_y + 224, pw - 64, 25, 8, "CONTROLS...");
+        sh_add_button(shell, font, px + 32, row_y + 252, pw - 64, 25, 9, "BACK");
+        break;
+    }
+
+    case OW_SHELL_CONTROLS: {
+        ow_game_controls c;
+        ow_game_get_controls(game, &c);
+        sh_fb_text(font, shell->fb, fb_w, fb_h, px + 14, py + 12, "CONTROLS & HUD", c_title, (pw - 24) / 8);
+        snprintf(line, sizeof(line), "< MOUSE SIDEWAYS: %d OF 10 >", (int)c.mouse_x);
+        sh_add_button(shell, font, px + 32, row_y + 0, pw - 64, 28, 0, line);
+        snprintf(line, sizeof(line), "< MOUSE UP AND DOWN: %d OF 10 >", (int)c.mouse_y);
+        sh_add_button(shell, font, px + 32, row_y + 34, pw - 64, 28, 1, line);
+        snprintf(line, sizeof(line), "< W, A, S, D: %s >", c.letters_aim ? "AIM, AS IN THE ORIGINAL" : "WALK");
+        sh_add_button(shell, font, px + 32, row_y + 68, pw - 64, 28, 2, line);
+        snprintf(line, sizeof(line), "< HUD STYLE: %s (EFFECTIVE: %s) >",
+                 ow_hud_style_name(game != NULL ? ow_game_get_hud_style(game) : OW_HUD_STYLE_AUTO),
+                 ow_hud_style_name(game != NULL ? ow_game_effective_hud_style(game) : OW_HUD_STYLE_CLASSIC));
+        sh_add_button(shell, font, px + 32, row_y + 102, pw - 64, 28, 3, line);
+        sh_add_button(shell, font, px + 32, row_y + 136, pw - 64, 28, 4, "BACK");
         break;
     }
 

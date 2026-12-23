@@ -641,6 +641,9 @@ void ow_asset_config_defaults(ow_asset_config *cfg)
     cfg->width                = 0;
     cfg->height               = 0;
     cfg->audio_muted          = 0;
+    cfg->mouse_x              = 5;
+    cfg->mouse_y              = 5;
+    cfg->letters_aim          = 0;
     cfg->update_check_enabled = 1;
     snprintf(cfg->update_channel, sizeof(cfg->update_channel), "stable");
 }
@@ -852,6 +855,12 @@ int ow_asset_config_load(ow_asset_config *out_cfg)
             out_cfg->height = (int32_t)strtol(v, NULL, 10);
         } else if (ow_vfs_stricmp(k, "audio_muted") == 0) {
             out_cfg->audio_muted = (int32_t)strtol(v, NULL, 10) ? 1 : 0;
+        } else if (ow_vfs_stricmp(k, "mouse_x") == 0) {
+            out_cfg->mouse_x = (int32_t)strtol(v, NULL, 10);
+        } else if (ow_vfs_stricmp(k, "mouse_y") == 0) {
+            out_cfg->mouse_y = (int32_t)strtol(v, NULL, 10);
+        } else if (ow_vfs_stricmp(k, "letters_aim") == 0) {
+            out_cfg->letters_aim = (int32_t)strtol(v, NULL, 10) ? 1 : 0;
         } else if (ow_vfs_stricmp(k, "check_on_startup") == 0 ||
                    ow_vfs_stricmp(k, "update_check_enabled") == 0) {
             out_cfg->update_check_enabled = (int32_t)strtol(v, NULL, 10) ? 1 : 0;
@@ -958,6 +967,11 @@ int ow_asset_config_save(const ow_asset_config *cfg)
             "height=%d\n"
             "audio_muted=%d\n"
             "\n"
+            "[controls]\n"
+            "mouse_x=%d\n"
+            "mouse_y=%d\n"
+            "letters_aim=%d\n"
+            "\n"
             "[updates]\n"
             "check_on_startup=%d\n"
             "channel=%s\n",
@@ -972,6 +986,9 @@ int ow_asset_config_save(const ow_asset_config *cfg)
             (int)cfg->width,
             (int)cfg->height,
             cfg->audio_muted ? 1 : 0,
+            (int)cfg->mouse_x,
+            (int)cfg->mouse_y,
+            cfg->letters_aim ? 1 : 0,
             cfg->update_check_enabled ? 1 : 0,
             cfg->update_channel[0] ? cfg->update_channel : "stable");
 

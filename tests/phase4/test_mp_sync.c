@@ -456,7 +456,9 @@ static void test_owp2_codec_all_13_and_fuzz(void)
         ow_msg_client_input in, out;
         memset(&in, 0, sizeof(in));
         in.seq         = 4096u;
-        in.actions     = OW_SIM_ACT_FORWARD | OW_SIM_ACT_FIRE_PRIMARY;
+        in.actions     = OW_SIM_ACT_FORWARD | OW_SIM_ACT_FIRE_PRIMARY | OW_SIM_ACT_FIRE_WEAPON(5);
+        in.aim[0]      = -1000;
+        in.aim[1]      = 777;
         in.yaw_deg     = 135.25f;
         in.pitch_deg   = -12.5f;
         in.weapon_slot = 2;
@@ -464,15 +466,17 @@ static void test_owp2_codec_all_13_and_fuzz(void)
         OW_ASSERT_EQ_INT(ow_net_proto_pack_input(&in, buf, sizeof(buf), &len), 0);
         OW_ASSERT_EQ_INT(ow_net_proto_unpack_input(buf, len, &out), 0);
         OW_ASSERT_EQ_U32(out.seq, 4096u);
-        OW_ASSERT_EQ_U32(out.actions, in.actions);
+        OW_ASSERT(out.actions == in.actions);
+        OW_ASSERT_EQ_INT(out.aim[0], -1000);
+        OW_ASSERT_EQ_INT(out.aim[1], 777);
         OW_ASSERT(fabsf(out.yaw_deg - 135.25f) < 0.001f);
         OW_ASSERT(fabsf(out.pitch_deg - (-12.5f)) < 0.001f);
         OW_ASSERT_EQ_INT(out.weapon_slot, 2);
         OW_ASSERT_EQ_U32(out.client_tick, 12345u);
         for (t = 0u; t < len; t++) OW_ASSERT(ow_net_proto_unpack_input(buf, t, &out) < 0);
 
-        /* Inject IEEE-754 quiet NaN into yaw_deg bytes (offset 16..19) -> MUST reject */
-        buf[16] = 0x00u; buf[17] = 0x00u; buf[18] = 0xC0u; buf[19] = 0x7Fu;
+        /* Inject IEEE-754 quiet NaN into yaw_deg bytes (offset 20..23) -> MUST reject */
+        buf[20] = 0x00u; buf[21] = 0x00u; buf[22] = 0xC0u; buf[23] = 0x7Fu;
         OW_ASSERT(ow_net_proto_unpack_input(buf, len, &out) < 0);
     }
 
@@ -717,13 +721,49 @@ static void test_host_client_loopback_session(void)
         ow_sim_set_input(csim, &in);
     }
     step_pair(host, hsim, cli, csim, hub, 25);
-    OW_ASSERT_EQ_U32(hsim->players[1].last_input.actions, OW_SIM_ACT_FORWARD | OW_SIM_ACT_LOCK);
+    OW_ASSERT(hsim->players[1].last_input.actions == (OW_SIM_STICK_UP | OW_SIM_ACT_LOCK));
     OW_ASSERT(hsim->players[1].pos[0] > start_x + 200);
     OW_ASSERT(hsim->players[1].pos[1] > start_y + 200);
     OW_ASSERT(abs(csim->player.pos[0] - hsim->players[1].pos[0]) < 160);
     /* The client's camera is behind his own player. */
     for (k = 0; k < 2; k++)
         OW_ASSERT(csim->camera.pos[k] < csim->player.pos[k] - 200 && csim->camera.pos[k] > csim->player.pos[k] - 480);
+
+    /* He aims away from where he goes, and turns round. The host has both from him, one update
+     * later, and does neither a second time. */
+    {
+        const int32_t *his = csim->player.combat.body.aim_off, *there = hsim->players[1].combat.body.aim_off;
+        float before = csim->player.yaw_deg;
+        ow_sim_input in;
+        int f;
+        memset(&in, 0, sizeof(in));
+        in.actions  = OW_SIM_ACT_AIM_ONLY;
+        in.mouse_dx = 300;
+        in.mouse_dy = -40;
+        ow_sim_set_input(csim, &in);
+        step_pair(host, hsim, cli, csim, hub, 3);
+        OW_ASSERT(his[0] == -40 && his[2] == 300 && there[0] == -40 && there[2] == 300);
+        in.actions  = OW_SIM_ACT_QUICK_TURN | OW_SIM_ACT_AIM_RIGHT;
+        in.mouse_dx = in.mouse_dy = 0;
+        ow_sim_set_input(csim, &in);
+        step_pair(host, hsim, cli, csim, hub, 1);
+        OW_ASSERT(cosf((csim->player.yaw_deg - before) * 0.0174533f) < -0.999f);
+        for (f = 0; f < 5; f++) {
+            step_pair(host, hsim, cli, csim, hub, 1);
+            OW_ASSERT_EQ_INT(there[2], his[2] - 16);
+            OW_ASSERT(cosf((hsim->players[1].yaw_deg - before) * 0.0174533f) < -0.999f);
+        }
+        in.actions = OW_SIM_ACT_AIM_CENTER;
+        ow_sim_set_input(csim, &in);
+        step_pair(host, hsim, cli, csim, hub, 3);
+        OW_ASSERT(his[0] == 0 && his[2] == 0 && there[0] == 0 && there[2] == 0);
+        in.actions = OW_SIM_ACT_QUICK_TURN; /* and back, when he can do it again */
+        ow_sim_set_input(csim, NULL);
+        step_pair(host, hsim, cli, csim, hub, 50);
+        ow_sim_set_input(csim, &in);
+        step_pair(host, hsim, cli, csim, hub, 2);
+        OW_ASSERT(cosf((hsim->players[1].yaw_deg - before) * 0.0174533f) > 0.999f);
+    }
 
     /* Stop client movement */
     ow_sim_set_input(csim, NULL);

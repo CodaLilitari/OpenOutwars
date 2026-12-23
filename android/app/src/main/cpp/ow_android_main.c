@@ -11,6 +11,7 @@
 
 #include "platform/ow_input.h"
 #include "platform/ow_platform.h"
+#include "standalone/ow_frame_timer.h"
 #include "standalone/ow_game.h"
 #include "standalone/ow_release_sig.h"
 #include "standalone/ow_updater.h"
@@ -40,6 +41,7 @@ static uint32_t        g_touch_actions = 0u;
 static float           g_touch_look_dx = 0.0f;
 static float           g_touch_look_dy = 0.0f;
 static int32_t         g_pending_visual_mode = -1;
+static int             g_in_menu = 0;
 
 JNIEXPORT void JNICALL
 Java_org_openoutwars_app_OutwarsActivity_nativeSetDataDir(JNIEnv *env, jclass cls, jstring dir)
@@ -86,6 +88,32 @@ Java_org_openoutwars_app_OutwarsActivity_nativeSetTouchInput(JNIEnv *env, jclass
     g_touch_look_dx += (float)look_dx;
     g_touch_look_dy += (float)look_dy;
     pthread_mutex_unlock(&g_bridge_lock);
+}
+
+/* Whether a finger points at a menu. Then the touch controls let it through to SDL, which makes a
+ * mouse of it. */
+JNIEXPORT jboolean JNICALL
+Java_org_openoutwars_app_OutwarsActivity_nativeInMenu(JNIEnv *env, jclass cls)
+{
+    int in_menu;
+    (void)env;
+    (void)cls;
+    pthread_mutex_lock(&g_bridge_lock);
+    in_menu = g_in_menu;
+    pthread_mutex_unlock(&g_bridge_lock);
+    return (jboolean)(in_menu != 0);
+}
+
+/* What the touch controls ask for (their bits are the simulation's). Their stick does on the wings
+ * what W, A, S and D do there. */
+static uint64_t touch_actions(uint32_t mask)
+{
+    uint64_t acts = mask;
+    if (mask & OW_SIM_ACT_FORWARD)      acts |= OW_SIM_STICK_UP;
+    if (mask & OW_SIM_ACT_BACK)         acts |= OW_SIM_STICK_DOWN;
+    if (mask & OW_SIM_ACT_STRAFE_LEFT)  acts |= OW_SIM_STICK_LEFT;
+    if (mask & OW_SIM_ACT_STRAFE_RIGHT) acts |= OW_SIM_STICK_RIGHT;
+    return acts;
 }
 
 JNIEXPORT void JNICALL
@@ -310,6 +338,8 @@ int main(int argc, char *argv[])
     ow_game *game = NULL;
     ow_input_ctx *android_input = NULL;
     char auto_dir[OW_PHASE3_PATH_CAP];
+    ow_frame_timer timer;
+    uint32_t dt_us, left;
     (void)argc;
     (void)argv;
 
@@ -333,11 +363,12 @@ int main(int argc, char *argv[])
     gcfg.offscreen     = 0;
     gcfg.enable_audio  = 1;
     /* Keep ow_game's internal input disabled so we can merge SDL3 gamepad/keyboard
-     * with the virtual TouchOverlayView cleanly without ow_game_step clobbering it. */
+     * with the virtual TouchOverlayView cleanly without ow_game_step_us clobbering it. */
     gcfg.enable_input  = 0;
     gcfg.enable_shell  = 1;
     gcfg.net_backend   = "none";
     gcfg.net_callsign  = acfg.callsign[0] ? acfg.callsign : "Pilot";
+    gcfg.controls      = (ow_game_controls){acfg.mouse_x, acfg.mouse_y, acfg.letters_aim};
 
     auto_dir[0] = '\0';
     if (acfg.game_iso[0] != '\0' && ow_asset_detect_source(acfg.game_iso) == OW_ASSET_SRC_ISO) {
@@ -367,6 +398,8 @@ int main(int argc, char *argv[])
         OW_LOGI("No local Outwars assets found yet — waiting for user Folder / ISO / ZIP selection.");
     }
 
+    memset(&timer, 0, sizeof(timer));
+    dt_us = OW_SIM_DEFAULT_DT_MS * 1000u;
     while (!ow_game_should_quit(game)) {
         char pending_path[OW_PHASE3_PATH_CAP];
         int has_pending = 0;
@@ -376,6 +409,7 @@ int main(int argc, char *argv[])
         float touch_dx;
         float touch_dy;
 
+        ow_frame_begin(&timer, ow_time_now_ns() / 1000u);
         memset(&merged, 0, sizeof(merged));
         pending_path[0] = '\0';
 
@@ -394,6 +428,7 @@ int main(int argc, char *argv[])
         touch_dy          = g_touch_look_dy;
         g_touch_look_dx   = 0.0f;
         g_touch_look_dy   = 0.0f;
+        g_in_menu         = ow_game_in_menu(game);
         pthread_mutex_unlock(&g_bridge_lock);
 
         if (has_pending) {
@@ -406,44 +441,16 @@ int main(int argc, char *argv[])
         }
 
         /* Pump SDL3 events & merge Bluetooth/USB gamepad + keyboard with TouchOverlayView. */
-        if (android_input != NULL) {
-            ow_p3_pointer_state ptr;
-            ow_p3_gamepad_state pad;
-
-            if (!ow_input_pump_events(android_input)) {
-                ow_game_request_quit(game);
-                break;
-            }
-            ow_input_read_dik_state(android_input, merged.dik_keys);
-            merged.has_dik = 1;
-            ow_game_read_keys(game, merged.dik_keys);
-
-            ow_input_read_pointer(android_input, &ptr);
-            merged.mouse_dx = (float)ptr.rel_x;
-            merged.mouse_dy = (float)ptr.rel_y;
-            if (ptr.buttons & 1u) merged.actions |= OW_SIM_ACT_FIRE_PRIMARY;
-            if (ptr.buttons & 2u) merged.actions |= OW_SIM_ACT_FIRE_SECONDARY;
-
-            ow_input_read_gamepad(android_input, &pad);
-            if (pad.half_axes[1] > 200u) merged.actions |= OW_SIM_ACT_FORWARD;
-            if (pad.half_axes[0] > 200u) merged.actions |= OW_SIM_ACT_BACK;
-            if (pad.half_axes[3] > 200u) merged.actions |= OW_SIM_ACT_STRAFE_RIGHT;
-            if (pad.half_axes[2] > 200u) merged.actions |= OW_SIM_ACT_STRAFE_LEFT;
-            if (pad.buttons & 1u)        merged.actions |= OW_SIM_ACT_JUMP;
-            if (pad.buttons & 2u)        merged.actions |= OW_SIM_ACT_FIRE_PRIMARY;
-            if (pad.buttons & 4u)        merged.actions |= OW_SIM_ACT_FIRE_SECONDARY;
-            if (pad.buttons & 8u)        merged.actions |= OW_SIM_ACT_GLIDER;
-        }
-
-        merged.actions  |= touch_acts;
-        merged.mouse_dx += touch_dx;
-        merged.mouse_dy += touch_dy;
+        if (android_input != NULL && !ow_game_read_input(game, android_input, &merged)) break;
+        merged.actions |= touch_actions(touch_acts);
+        ow_game_move_mouse(game, touch_dx, touch_dy, &merged);
 
         /* Always push merged state every frame so touch/button releases clear promptly. */
         ow_game_set_input(game, &merged);
 
-        (void)ow_game_step(game, OW_SIM_DEFAULT_DT_MS);
-        ow_time_sleep_ns(16000000ULL);
+        (void)ow_game_step_us(game, dt_us);
+        while ((left = ow_frame_left(&timer, ow_time_now_ns() / 1000u)) > 0u) ow_time_sleep_ns((uint64_t)left * 1000u);
+        dt_us = ow_frame_end(&timer, ow_time_now_ns() / 1000u);
     }
 
     if (android_input != NULL) {

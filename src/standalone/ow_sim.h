@@ -52,42 +52,66 @@ enum {
     OW_MISSION_FAILED      = 5
 };
 
-/* Digital action bitmask for ow_sim_input.actions */
-enum {
-    OW_SIM_ACT_FORWARD        = 1u << 0,
-    OW_SIM_ACT_BACK           = 1u << 1,
-    OW_SIM_ACT_STRAFE_LEFT    = 1u << 2,
-    OW_SIM_ACT_STRAFE_RIGHT   = 1u << 3,
-    OW_SIM_ACT_TURN_LEFT      = 1u << 4,
-    OW_SIM_ACT_TURN_RIGHT     = 1u << 5,
-    OW_SIM_ACT_JUMP           = 1u << 6,
-    OW_SIM_ACT_CROUCH         = 1u << 7,
-    OW_SIM_ACT_FIRE_PRIMARY   = 1u << 8,
-    OW_SIM_ACT_FIRE_SECONDARY = 1u << 9,
-    OW_SIM_ACT_CAMERA_TOGGLE  = 1u << 10,
-    OW_SIM_ACT_USE            = 1u << 11,
-    /* Stage 2 additive action bits */
-    OW_SIM_ACT_GLIDER         = 1u << 12,
-    OW_SIM_ACT_RELOAD         = 1u << 13,
-    OW_SIM_ACT_WEAP_NEXT      = 1u << 14,
-    OW_SIM_ACT_WEAP_PREV      = 1u << 15,
-    /* bit 16 is free: it was a key for doors, which open by themselves */
-    OW_SIM_ACT_REMOTE_DET     = 1u << 17,
-    OW_SIM_ACT_CROUCH_TOGGLE  = 1u << 18,
-    OW_SIM_ACT_SUIT_NEXT      = 1u << 19,
-    /* The player's commands to his squad, and the menu of them. The menu's
-     * letters give the same actions while it is open (ow_sim_step). */
-    OW_SIM_ACT_SQUAD_MENU     = 1u << 20,
-    OW_SIM_ACT_SQUAD_ATTACK   = 1u << 21, /* his target; without one, a hunt */
-    OW_SIM_ACT_SQUAD_HUNT     = 1u << 22,
-    OW_SIM_ACT_SQUAD_REJOIN   = 1u << 23,
-    OW_SIM_ACT_SQUAD_HOLD     = 1u << 24,
-    OW_SIM_ACT_SQUAD_WITHDRAW = 1u << 25,
-    OW_SIM_ACT_SQUAD_FIRE     = 1u << 26, /* cease fire, and the next time fire at will */
-    /* His target: whoever is nearest to the middle of the view, and nobody */
-    OW_SIM_ACT_LOCK           = 1u << 27,
-    OW_SIM_ACT_UNLOCK         = 1u << 28
-};
+/* What a player does, a bit for each (ow_sim_input.actions). The numbers are those of the
+ * original's own actions (0x527CAC), where it has one. It has some twice, one for him on foot and
+ * one for his wings, and a key can do both: only what fits him at the moment counts. */
+#define OW_SIM_ACT(bit)             (UINT64_C(1) << (bit))
+#define OW_SIM_ACT_FORWARD          OW_SIM_ACT(0)  /* 0x22 */
+#define OW_SIM_ACT_BACK             OW_SIM_ACT(1)  /* 0x23 */
+#define OW_SIM_ACT_STRAFE_LEFT      OW_SIM_ACT(2)  /* 0x26 */
+#define OW_SIM_ACT_STRAFE_RIGHT     OW_SIM_ACT(3)  /* 0x27 */
+#define OW_SIM_ACT_TURN_LEFT        OW_SIM_ACT(4)  /* 0x24 */
+#define OW_SIM_ACT_TURN_RIGHT       OW_SIM_ACT(5)  /* 0x25 */
+#define OW_SIM_ACT_JUMP             OW_SIM_ACT(6)  /* 0x2E: his jets */
+#define OW_SIM_ACT_CROUCH           OW_SIM_ACT(7)  /* 0x2F: he walks instead of running */
+#define OW_SIM_ACT_FIRE_PRIMARY     OW_SIM_ACT(8)  /* 0x31: the weapon in his hand */
+#define OW_SIM_ACT_FIRE_SECONDARY   OW_SIM_ACT(9)  /* 0x3B: the second one, OW_SIM_ACT_FIRE_WEAPON(1) */
+#define OW_SIM_ACT_CAMERA_TOGGLE    OW_SIM_ACT(10)
+#define OW_SIM_ACT_GLIDER           OW_SIM_ACT(12) /* 0x30 */
+#define OW_SIM_ACT_WEAP_NEXT        OW_SIM_ACT(14) /* 0x32 */
+#define OW_SIM_ACT_WEAP_PREV        OW_SIM_ACT(15) /* 0x33 */
+#define OW_SIM_ACT_QUICK_TURN       OW_SIM_ACT(16) /* 0x61: he turns round */
+#define OW_SIM_ACT_REMOTE_DET       OW_SIM_ACT(17)
+#define OW_SIM_ACT_SUIT_NEXT        OW_SIM_ACT(19)
+/* The player's commands to his squad, and the menu of them (0x5B). The menu's
+ * letters give the same actions while it is open (ow_sim_step). */
+#define OW_SIM_ACT_SQUAD_MENU       OW_SIM_ACT(20)
+#define OW_SIM_ACT_SQUAD_ATTACK     OW_SIM_ACT(21) /* his target; without one, a hunt */
+#define OW_SIM_ACT_SQUAD_HUNT       OW_SIM_ACT(22)
+#define OW_SIM_ACT_SQUAD_REJOIN     OW_SIM_ACT(23)
+#define OW_SIM_ACT_SQUAD_HOLD       OW_SIM_ACT(24)
+#define OW_SIM_ACT_SQUAD_WITHDRAW   OW_SIM_ACT(25)
+#define OW_SIM_ACT_SQUAD_FIRE       OW_SIM_ACT(26) /* cease fire, and the next time fire at will */
+/* His target: whoever is nearest to the middle of the view, and nobody */
+#define OW_SIM_ACT_LOCK             OW_SIM_ACT(27) /* 0x40 */
+#define OW_SIM_ACT_UNLOCK           OW_SIM_ACT(28) /* 0x41 */
+/* With his wings out */
+#define OW_SIM_ACT_NOSE_DOWN        OW_SIM_ACT(29) /* 0x28 */
+#define OW_SIM_ACT_NOSE_UP          OW_SIM_ACT(30) /* 0x29 */
+#define OW_SIM_ACT_BANK_LEFT        OW_SIM_ACT(31) /* 0x2A */
+#define OW_SIM_ACT_BANK_RIGHT       OW_SIM_ACT(32) /* 0x2B */
+#define OW_SIM_ACT_ROLL_LEFT        OW_SIM_ACT(33) /* 0x2C */
+#define OW_SIM_ACT_ROLL_RIGHT       OW_SIM_ACT(34) /* 0x2D */
+/* Where he aims, away from where he goes */
+#define OW_SIM_ACT_AIM_UP           OW_SIM_ACT(35) /* 0x42 */
+#define OW_SIM_ACT_AIM_DOWN         OW_SIM_ACT(36) /* 0x43 */
+#define OW_SIM_ACT_AIM_LEFT         OW_SIM_ACT(37) /* 0x44 */
+#define OW_SIM_ACT_AIM_RIGHT        OW_SIM_ACT(38) /* 0x45 */
+#define OW_SIM_ACT_AIM_CENTER       OW_SIM_ACT(39) /* 0x46: straight ahead again */
+#define OW_SIM_ACT_AIM_ONLY         OW_SIM_ACT(40) /* 0x47: while it is down the mouse does not turn him */
+#define OW_SIM_ACT_AIM_TOGGLE       OW_SIM_ACT(41) /* 0x48: the same from one time to the next */
+#define OW_SIM_ACTS_AIM             (OW_SIM_ACT(42) - OW_SIM_ACT(35)) /* all seven of these */
+/* The weapon in one of his six slots, 0 to 5: he takes it in his hand (0x34 to 0x39), or
+ * fires it whatever he has there (0x3A to 0x3F) */
+#define OW_SIM_ACT_WEAPON(slot)     OW_SIM_ACT(42 + (slot))
+#define OW_SIM_ACT_FIRE_WEAPON(slot) OW_SIM_ACT(48 + (slot))
+
+/* What a stick does, and W, S, A and D: he walks and steps aside, and on his wings he dives, pulls
+ * up and banks */
+#define OW_SIM_STICK_UP             (OW_SIM_ACT_FORWARD | OW_SIM_ACT_NOSE_DOWN)
+#define OW_SIM_STICK_DOWN           (OW_SIM_ACT_BACK | OW_SIM_ACT_NOSE_UP)
+#define OW_SIM_STICK_LEFT           (OW_SIM_ACT_STRAFE_LEFT | OW_SIM_ACT_BANK_LEFT)
+#define OW_SIM_STICK_RIGHT          (OW_SIM_ACT_STRAFE_RIGHT | OW_SIM_ACT_BANK_RIGHT)
 
 /* Simulation physics mode: LEGACY preserves Phase 4 baseline hashes;
  * PARITY enables Stage 2 outwars.exe 5-suit / 40-weapon / glider physics. */
@@ -172,7 +196,6 @@ typedef struct ow_player_combat_ext {
     int32_t score;
     int32_t kills;
     int32_t deaths;
-    int32_t crouching;
     float   anim_time_s;
     int32_t anim_clip_id;
 
@@ -238,11 +261,12 @@ enum {
 };
 
 typedef struct ow_sim_input {
-    uint32_t actions;       /* Bitmask of OW_ACT_* */
-    float    mouse_dx;      /* Yaw turn delta (pixels / units) */
-    float    mouse_dy;      /* Pitch delta (pixels / units) */
+    uint64_t actions;       /* OW_SIM_ACT_* */
+    int32_t  mouse_dx;      /* how far the mouse has gone since the last update, to the right */
+    int32_t  mouse_dy;      /* and towards him: at the original's usual sensitivity its own counts */
     uint8_t  dik_keys[256]; /* Optional raw DIK state (0x80 = down) */
     int      has_dik;       /* Non-zero if dik_keys[] should also map to actions */
+    int      letters_aim;   /* W, A, S and D aim, as in the original. Else he walks with them */
     int      scripted;      /* Merged actions supplied without a live keyboard */
 } ow_sim_input;
 
@@ -399,7 +423,7 @@ typedef struct ow_sim {
     uint32_t       active_effects; /* OW_EFF_* */
 
     ow_sim_input   input;
-    uint32_t       prev_actions;
+    uint64_t       prev_actions;
     int            squad_menu;     /* the menu of his commands to his squad is open (+0x462F) */
     uint8_t        squad_keys;     /* which of its letters are down, */
     uint8_t        squad_taken;    /* and which of them have chosen and do nothing else until let go */
@@ -508,12 +532,13 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed);
 /* Input & deterministic single-frame simulation tick (zero blocking!). */
 void ow_sim_set_input(ow_sim *sim, const ow_sim_input *in);
 /* Merge the action mask and held scan codes, also used for agent receipts. */
-uint32_t ow_sim_resolve_actions(const ow_sim_input *in);
+uint64_t ow_sim_resolve_actions(const ow_sim_input *in);
 
 /* How far off the radar and the lock on a target pick somebody up: so many
  * hundredths of his signature (0x748508), by the mission */
 int32_t ow_sim_sensor_percent(const ow_sim *sim);
 void ow_sim_step(ow_sim *sim, uint32_t dt_ms);
+void ow_sim_step_us(ow_sim *sim, uint32_t dt_us);
 void ow_sim_step_exact(ow_sim *sim, int32_t dt_ticks, uint32_t dt_us);
 
 /* Direct combat/scripting event injectors (also used by projectiles and unit tests). */

@@ -16,6 +16,7 @@
 #include <errno.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -437,39 +438,100 @@ static int json_obj_get_raw_id(const char *obj, char *out, size_t cap)
     return 1;
 }
 
-/* Map action or key name -> OW_SIM_ACT_* bit or DIK code */
-static uint32_t action_name_to_bit(const char *name)
+/* What the names of actions stand for. The first ten do what the original's keys do, on foot and
+ * with his wings out. */
+static const struct {
+    const char *name;
+    uint64_t    acts;
+} ACTION_NAMES[] = {
+    {"forward", OW_SIM_ACT_FORWARD | OW_SIM_ACT_NOSE_DOWN},
+    {"back", OW_SIM_ACT_BACK | OW_SIM_ACT_NOSE_UP},
+    {"turn_left", OW_SIM_ACT_TURN_LEFT | OW_SIM_ACT_BANK_LEFT},
+    {"turn_right", OW_SIM_ACT_TURN_RIGHT | OW_SIM_ACT_BANK_RIGHT},
+    {"strafe_left", OW_SIM_ACT_STRAFE_LEFT | OW_SIM_ACT_ROLL_LEFT},
+    {"strafe_right", OW_SIM_ACT_STRAFE_RIGHT | OW_SIM_ACT_ROLL_RIGHT},
+    {"UP", OW_SIM_ACT_FORWARD | OW_SIM_ACT_NOSE_DOWN},
+    {"DOWN", OW_SIM_ACT_BACK | OW_SIM_ACT_NOSE_UP},
+    {"LEFT", OW_SIM_ACT_TURN_LEFT | OW_SIM_ACT_BANK_LEFT},
+    {"RIGHT", OW_SIM_ACT_TURN_RIGHT | OW_SIM_ACT_BANK_RIGHT},
+    {"nose_down", OW_SIM_ACT_NOSE_DOWN},
+    {"nose_up", OW_SIM_ACT_NOSE_UP},
+    {"bank_left", OW_SIM_ACT_BANK_LEFT},
+    {"bank_right", OW_SIM_ACT_BANK_RIGHT},
+    {"roll_left", OW_SIM_ACT_ROLL_LEFT},
+    {"roll_right", OW_SIM_ACT_ROLL_RIGHT},
+    {"quick_turn", OW_SIM_ACT_QUICK_TURN},
+    {"jump", OW_SIM_ACT_JUMP},
+    {"crouch", OW_SIM_ACT_CROUCH},
+    {"glider", OW_SIM_ACT_GLIDER},
+    {"fire", OW_SIM_ACT_FIRE_PRIMARY},
+    {"fire_primary", OW_SIM_ACT_FIRE_PRIMARY},
+    {"CTRL", OW_SIM_ACT_FIRE_PRIMARY},
+    {"fire_secondary", OW_SIM_ACT_FIRE_SECONDARY},
+    {"fire_weapon_1", OW_SIM_ACT_FIRE_WEAPON(0)},
+    {"fire_weapon_2", OW_SIM_ACT_FIRE_WEAPON(1)},
+    {"fire_weapon_3", OW_SIM_ACT_FIRE_WEAPON(2)},
+    {"fire_weapon_4", OW_SIM_ACT_FIRE_WEAPON(3)},
+    {"fire_weapon_5", OW_SIM_ACT_FIRE_WEAPON(4)},
+    {"fire_weapon_6", OW_SIM_ACT_FIRE_WEAPON(5)},
+    {"weapon_1", OW_SIM_ACT_WEAPON(0)},
+    {"weapon_2", OW_SIM_ACT_WEAPON(1)},
+    {"weapon_3", OW_SIM_ACT_WEAPON(2)},
+    {"weapon_4", OW_SIM_ACT_WEAPON(3)},
+    {"weapon_5", OW_SIM_ACT_WEAPON(4)},
+    {"weapon_6", OW_SIM_ACT_WEAPON(5)},
+    {"weapon_next", OW_SIM_ACT_WEAP_NEXT},
+    {"weapon_prev", OW_SIM_ACT_WEAP_PREV},
+    {"aim_up", OW_SIM_ACT_AIM_UP},
+    {"aim_down", OW_SIM_ACT_AIM_DOWN},
+    {"aim_left", OW_SIM_ACT_AIM_LEFT},
+    {"aim_right", OW_SIM_ACT_AIM_RIGHT},
+    {"aim_center", OW_SIM_ACT_AIM_CENTER},
+    {"aim_only", OW_SIM_ACT_AIM_ONLY},
+    {"aim_toggle", OW_SIM_ACT_AIM_TOGGLE},
+    {"lock_target", OW_SIM_ACT_LOCK},
+    {"unlock_target", OW_SIM_ACT_UNLOCK},
+    {"camera", OW_SIM_ACT_CAMERA_TOGGLE},
+    {"camera_toggle", OW_SIM_ACT_CAMERA_TOGGLE},
+    {"remote_det", OW_SIM_ACT_REMOTE_DET},
+    {"suit_next", OW_SIM_ACT_SUIT_NEXT},
+    {"squad_menu", OW_SIM_ACT_SQUAD_MENU},
+    {"squad_attack", OW_SIM_ACT_SQUAD_ATTACK},
+    {"squad_hunt", OW_SIM_ACT_SQUAD_HUNT},
+    {"squad_rejoin", OW_SIM_ACT_SQUAD_REJOIN},
+    {"squad_hold", OW_SIM_ACT_SQUAD_HOLD},
+    {"squad_withdraw", OW_SIM_ACT_SQUAD_WITHDRAW},
+    {"squad_fire", OW_SIM_ACT_SQUAD_FIRE}
+};
+
+static uint64_t action_name_to_bit(const char *name)
 {
-    if (name == NULL) return 0u;
-    if (strcmp(name, "forward") == 0 || strcmp(name, "W") == 0 || strcmp(name, "w") == 0 || strcmp(name, "UP") == 0) return OW_SIM_ACT_FORWARD;
-    if (strcmp(name, "back") == 0 || strcmp(name, "S") == 0 || strcmp(name, "s") == 0 || strcmp(name, "DOWN") == 0) return OW_SIM_ACT_BACK;
-    if (strcmp(name, "strafe_left") == 0 || strcmp(name, "A") == 0 || strcmp(name, "a") == 0) return OW_SIM_ACT_STRAFE_LEFT;
-    if (strcmp(name, "strafe_right") == 0 || strcmp(name, "D") == 0 || strcmp(name, "d") == 0) return OW_SIM_ACT_STRAFE_RIGHT;
-    if (strcmp(name, "turn_left") == 0 || strcmp(name, "LEFT") == 0) return OW_SIM_ACT_TURN_LEFT;
-    if (strcmp(name, "turn_right") == 0 || strcmp(name, "RIGHT") == 0) return OW_SIM_ACT_TURN_RIGHT;
-    if (strcmp(name, "jump") == 0 || strcmp(name, "SPACE") == 0 || strcmp(name, "space") == 0) return OW_SIM_ACT_JUMP;
-    if (strcmp(name, "crouch") == 0) return OW_SIM_ACT_CROUCH;
-    if (strcmp(name, "fire") == 0 || strcmp(name, "fire_primary") == 0 || strcmp(name, "CTRL") == 0) return OW_SIM_ACT_FIRE_PRIMARY;
-    if (strcmp(name, "fire_secondary") == 0) return OW_SIM_ACT_FIRE_SECONDARY;
-    if (strcmp(name, "camera") == 0 || strcmp(name, "camera_toggle") == 0) return OW_SIM_ACT_CAMERA_TOGGLE;
-    if (strcmp(name, "use") == 0 || strcmp(name, "E") == 0) return OW_SIM_ACT_USE;
-    if (strcmp(name, "glider") == 0) return OW_SIM_ACT_GLIDER;
-    if (strcmp(name, "reload") == 0) return OW_SIM_ACT_RELOAD;
-    if (strcmp(name, "weapon_next") == 0) return OW_SIM_ACT_WEAP_NEXT;
-    if (strcmp(name, "weapon_prev") == 0) return OW_SIM_ACT_WEAP_PREV;
-    if (strcmp(name, "remote_det") == 0) return OW_SIM_ACT_REMOTE_DET;
-    if (strcmp(name, "crouch_toggle") == 0) return OW_SIM_ACT_CROUCH_TOGGLE;
-    if (strcmp(name, "suit_next") == 0) return OW_SIM_ACT_SUIT_NEXT;
-    if (strcmp(name, "squad_menu") == 0 || strcmp(name, "C") == 0) return OW_SIM_ACT_SQUAD_MENU;
-    if (strcmp(name, "squad_attack") == 0) return OW_SIM_ACT_SQUAD_ATTACK;
-    if (strcmp(name, "squad_hunt") == 0) return OW_SIM_ACT_SQUAD_HUNT;
-    if (strcmp(name, "squad_rejoin") == 0) return OW_SIM_ACT_SQUAD_REJOIN;
-    if (strcmp(name, "squad_hold") == 0) return OW_SIM_ACT_SQUAD_HOLD;
-    if (strcmp(name, "squad_withdraw") == 0) return OW_SIM_ACT_SQUAD_WITHDRAW;
-    if (strcmp(name, "squad_fire") == 0) return OW_SIM_ACT_SQUAD_FIRE;
-    if (strcmp(name, "lock_target") == 0) return OW_SIM_ACT_LOCK;
-    if (strcmp(name, "unlock_target") == 0) return OW_SIM_ACT_UNLOCK;
+    size_t k;
+    for (k = 0u; k < sizeof ACTION_NAMES / sizeof ACTION_NAMES[0]; k++)
+        if (strcmp(name, ACTION_NAMES[k].name) == 0) return ACTION_NAMES[k].acts;
     return 0u;
+}
+
+/* An action or a key by its name. A few are both. */
+static void mcp_press(const char *name, int key_first, ow_sim_input *in, jbuf *unknown)
+{
+    const uint64_t acts = action_name_to_bit(name);
+    const uint8_t dik   = ow_dik_from_name(name);
+    if (acts != 0u && (dik == OW_DIK_NONE || !key_first)) {
+        in->actions |= acts;
+    } else if (dik != OW_DIK_NONE) {
+        in->dik_keys[dik] = 0x80u;
+        in->has_dik       = 1;
+    } else {
+        jb_puts(unknown, unknown->len != 0u ? "," : "");
+        jb_put_json_str(unknown, name);
+    }
+}
+
+/* How far a mouse has gone, in whole counts */
+static int32_t mcp_counts(double moved)
+{
+    return moved >= -1.0e6 && moved <= 1.0e6 ? (int32_t)lround(moved) : 0;
 }
 
 /* ---------------------------------------------------------------------------
@@ -502,9 +564,9 @@ static const char *const k_mcp_tools_prefix =
     "\"inputSchema\":{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"type\":\"object\","
     "\"properties\":{"
     "\"keys\":{\"type\":\"array\",\"items\":{\"type\":[\"string\",\"integer\"]},\"description\":\"Held keys (e.g. ['W','SPACE'] or DIK scancodes)\"},"
-    "\"mouse_dx\":{\"type\":\"number\",\"default\":0},"
-    "\"mouse_dy\":{\"type\":\"number\",\"default\":0},"
-    "\"actions\":{\"type\":[\"integer\",\"array\"],\"description\":\"Action bitmask or list of action names (forward, back, strafe_left, strafe_right, turn_left, turn_right, jump, crouch, fire, fire_secondary, camera (the next view), use, glider, reload, weapon_next, weapon_prev, remote_det, crouch_toggle, suit_next, lock_target, unlock_target, and for the squad squad_attack (his target), squad_hunt, squad_rejoin, squad_hold, squad_withdraw, squad_fire (cease fire, then fire at will), squad_menu)\"}"
+    "\"mouse_dx\":{\"type\":\"number\",\"default\":0,\"description\":\"Counts of the mouse to the right in the next frame. On foot 5.7 of them turn the player one degree\"},"
+    "\"mouse_dy\":{\"type\":\"number\",\"default\":0,\"description\":\"Counts towards the player. On foot 11.4 of them aim one degree lower; with the wings out they raise the nose\"},"
+    "\"actions\":{\"type\":[\"integer\",\"array\"],\"description\":\"Action bitmask or list of action names (forward, back, strafe_left, strafe_right, turn_left, turn_right, quick_turn, jump, crouch (he walks); aim_up, aim_down, aim_left, aim_right, aim_center, aim_only, aim_toggle; fire, fire_weapon_1 to fire_weapon_6, weapon_1 to weapon_6, weapon_next, weapon_prev, remote_det, lock_target, unlock_target; glider, nose_up, nose_down, bank_left, bank_right, roll_left, roll_right; camera (the next view), suit_next, and for the squad squad_attack (his target), squad_hunt, squad_rejoin, squad_hold, squad_withdraw, squad_fire (cease fire, then fire at will), squad_menu)\"}"
     "}}},"
 
     "{\"name\":\"read_state\","
@@ -1178,6 +1240,7 @@ static int exec_tool(ow_mcp_server *srv, const char *tool_name,
         double mdx = 0.0, mdy = 0.0;
         int64_t act_i = 0;
         const char *v;
+        jbuf unknown = {0};
 
         if (srv->game == NULL || !ow_game_sim_const(srv->game)->loaded) {
             *out_is_err = 1;
@@ -1185,11 +1248,11 @@ static int exec_tool(ow_mcp_server *srv, const char *tool_name,
             return 0;
         }
         memset(&sin, 0, sizeof(sin));
-        if (json_obj_get_double(args_json, "mouse_dx", &mdx)) sin.mouse_dx = (float)mdx;
-        if (json_obj_get_double(args_json, "mouse_dy", &mdy)) sin.mouse_dy = (float)mdy;
+        if (json_obj_get_double(args_json, "mouse_dx", &mdx)) sin.mouse_dx = mcp_counts(mdx);
+        if (json_obj_get_double(args_json, "mouse_dy", &mdy)) sin.mouse_dy = mcp_counts(mdy);
 
         if (json_obj_get_int(args_json, "actions", &act_i)) {
-            sin.actions |= (uint32_t)act_i;
+            sin.actions |= (uint64_t)act_i;
         } else if ((v = json_obj_find(args_json, "actions")) != NULL && *v == '[') {
             const char *p = v + 1;
             while (*p != '\0' && *p != ']') {
@@ -1197,9 +1260,7 @@ static int exec_tool(ow_mcp_server *srv, const char *tool_name,
                 if (*p == ',') { p++; continue; }
                 if (*p == '"') {
                     char aname[64];
-                    if (decode_json_string(p, aname, sizeof(aname))) {
-                        sin.actions |= action_name_to_bit(aname);
-                    }
+                    if (decode_json_string(p, aname, sizeof(aname))) mcp_press(aname, 0, &sin, &unknown);
                     p = skip_json_string(p);
                 } else {
                     p = skip_json_value(p);
@@ -1214,15 +1275,7 @@ static int exec_tool(ow_mcp_server *srv, const char *tool_name,
                 if (*p == ',') { p++; continue; }
                 if (*p == '"') {
                     char kname[64];
-                    if (decode_json_string(p, kname, sizeof(kname))) {
-                        uint8_t dik = ow_dik_from_name(kname);
-                        if (dik != OW_DIK_NONE) {
-                            sin.dik_keys[dik] = 0x80u;
-                            sin.has_dik = 1;
-                        } else {
-                            sin.actions |= action_name_to_bit(kname);
-                        }
-                    }
+                    if (decode_json_string(p, kname, sizeof(kname))) mcp_press(kname, 1, &sin, &unknown);
                     p = skip_json_string(p);
                 } else if (isdigit((unsigned char)*p)) {
                     char *endp = NULL;
@@ -1240,9 +1293,16 @@ static int exec_tool(ow_mcp_server *srv, const char *tool_name,
 
         ow_game_set_input(srv->game, &sin);
         snprintf(tmp, sizeof(tmp),
-                 "{\"ok\":true,\"actions\":%u,\"mouse_dx\":%.3f,\"mouse_dy\":%.3f}",
-                 (unsigned)ow_sim_resolve_actions(&sin), (double)sin.mouse_dx, (double)sin.mouse_dy);
+                 "{\"ok\":true,\"actions\":%" PRIu64 ",\"mouse_dx\":%d,\"mouse_dy\":%d",
+                 ow_sim_resolve_actions(&sin), (int)sin.mouse_dx, (int)sin.mouse_dy);
         jb_puts(out_payload, tmp);
+        if (unknown.len != 0u) { /* whoever has asked for something that there is not is told so */
+            jb_puts(out_payload, ",\"unknown\":[");
+            jb_puts(out_payload, unknown.data);
+            jb_puts(out_payload, "]");
+        }
+        jb_puts(out_payload, "}");
+        jb_free(&unknown);
         return 0;
     }
 

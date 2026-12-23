@@ -63,14 +63,18 @@ class PlanTests(unittest.TestCase):
         self.assertNotEqual(eg.plan("fight", 300, 4), eg.plan("fight", 300, 5))
 
     def test_every_key_that_the_program_knows_is_pressed(self):
-        keys = {kind: 0 for kind in ("wild", "lock", "fight")}
+        keys = {kind: 0 for kind in ("wild", "lock", "fight", "aim")}
         for kind in keys:
             for down, _, _ in eg.plan(kind, 3000, 1):
                 keys[kind] |= down
         locks = 1 << 27 | 1 << 28
-        self.assertEqual(keys["wild"] & locks, 0, "it would change what the older recordings press")
+        self.assertEqual(keys["wild"] >> 16, 0, "it would change what the older recordings press")
         self.assertEqual(keys["lock"] ^ keys["fight"], locks, "a fight that keeps and lets go of its targets")
-        self.assertEqual(keys["wild"] | locks, sum(1 << i for i, actions in enumerate(eg.ACTIONS) if actions and i != 10))
+        self.assertEqual(keys["aim"] >> 35, (1 << 19) - 1, "all that aim, and a weapon each")
+        # The view before is not pressed, and what his wings do comes with what he does on foot.
+        alone = 1 << 10 | sum(1 << i for i in range(29, 35))
+        self.assertEqual(keys["wild"] | keys["aim"] | locks,
+                         sum(1 << i for i, actions in enumerate(eg.ACTIONS) if actions) & ~alone)
         self.assertLessEqual(len({a for actions in eg.ACTIONS for a in actions}), len(eg.SPARE))
 
     def test_keys_by_hand(self):
@@ -81,6 +85,9 @@ class PlanTests(unittest.TestCase):
     def test_the_mouse_moves_only_when_it_is_asked_for(self):
         self.assertEqual({k[1:] for k in eg.Run.new("Mik01", 400, "wild").keys}, {(0, 0)})
         self.assertGreater(len({k[1:] for k in eg.Run.new("Mik01", 400, "wild", mouse=True).keys}), 5)
+        aims = [k[1:] for k in eg.Run.new("Mik01", 4000, "aim", mouse=True).keys]
+        self.assertTrue(any(abs(right) == 1 for right, _ in aims), "a single one, which does not turn him")
+        self.assertTrue(any(abs(right) > 100 for right, _ in aims))
 
     def test_a_man_or_a_woman(self):
         for seed in range(1, 6):
@@ -327,6 +334,20 @@ class PlayingTests(unittest.TestCase):
         ups = [eg.Update.parse(text) for text in lines]
         self.assertEqual(eg.heard_hashes(ups), one.heard[:2])
         self.assertIn("58", " ".join(u.more.get("s", "") for u in ups), "the door")
+
+    def test_the_mouse_turns_him_in_the_program(self):
+        """By two for each count, but not for a single one. It keeps them in a byte, and 300 are 44. The engine does
+        not do that after it. The key to turn round turns him by the half."""
+        run = eg.Run.new("Mik01", 12)
+        for update, keys in ((5, (0, 10, 0)), (6, (0, 1, 0)), (7, (0, -100, 4)), (8, (0, 300, 0)), (9, (1 << 16, 0, 0))):
+            run.keys[update] = keys
+        game = eg.Game(GAME, run)
+        self.assertIsNone(game.play())
+        yaw = [int(eg.Update.parse(text).head[eg.HEAD.index("yaw")])
+               for text in game.recording("a test", 99, 0).splitlines() if text.startswith("T ")]
+        turned = [(b - a) & 0xFFF for a, b in zip(yaw, yaw[1:])]
+        self.assertEqual(turned[:8], [0, 0, 0, 0, 20, 0, 0x1000 - 200, 88])
+        self.assertIn(turned[8], (0x800, 0x801))
 
     def test_the_same_run_twice_and_the_commands(self):
         with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()) as said:

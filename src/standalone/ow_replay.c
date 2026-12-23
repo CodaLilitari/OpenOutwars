@@ -11,6 +11,7 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -48,6 +49,12 @@ static int replay_push_kf(ow_replay_script *s, const ow_replay_keyframe *kf)
         s->total_frames = kf->frame + 1u;
     }
     return 0;
+}
+
+/* A script may have fractions of a count */
+static int32_t replay_counts(float moved)
+{
+    return moved >= -1.0e6f && moved <= 1.0e6f ? (int32_t)lroundf(moved) : 0;
 }
 
 int ow_replay_parse_csv(const char *csv_text, ow_replay_script *out)
@@ -94,13 +101,13 @@ int ow_replay_parse_csv(const char *csv_text, ow_replay_script *out)
             }
             q = end1 + 1;
             while (*q == ' ' || *q == '\t') q++;
-            kf.actions = (uint32_t)strtoul(q, &end2, 0);
+            kf.actions = strtoull(q, &end2, 0);
             if (end2 != q && *end2 == ',') {
                 q = end2 + 1;
-                kf.mouse_dx = strtof(q, &end3);
+                kf.mouse_dx = replay_counts(strtof(q, &end3));
                 if (end3 != q && *end3 == ',') {
                     q = end3 + 1;
-                    kf.mouse_dy = strtof(q, &end4);
+                    kf.mouse_dy = replay_counts(strtof(q, &end4));
                     if (end4 != q && *end4 == ',') {
                         q = end4 + 1;
                         kf.dt_ms = (uint32_t)strtoul(q, NULL, 10);
@@ -223,7 +230,7 @@ int ow_replay_run(ow_sim *sim, const ow_replay_script *script,
 {
     uint64_t f;
     uint32_t kf_idx = 0u;
-    uint32_t held_actions = 0u;
+    uint64_t held_actions = 0u;
     uint32_t held_dt = (default_dt_ms > 0u) ? default_dt_ms : OW_SIM_DEFAULT_DT_MS;
     uint64_t sample_stride;
 

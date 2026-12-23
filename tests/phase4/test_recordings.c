@@ -40,7 +40,7 @@
 
 enum { MOST = 3000, CHANGE = 4096, LINE = 16384, STEPS = 26, HEARD = 30 };
 
-static const char *const FILES[] = {"arms", "fight", "lock", "long", "music", "near", "special", "wild"};
+static const char *const FILES[] = {"aim", "arms", "fight", "lock", "long", "music", "near", "special", "wild"};
 
 static int g_checks, g_bad;
 
@@ -64,11 +64,11 @@ typedef struct recording {
     uint32_t at_load, after_load, first;
     int      whole[2];              /* his hit points and armour before each update, or 0 */
     char     change[CHANGE];        /* what is changed in the mission's file */
-    int32_t  keys[MOST][3];         /* with the mouse */
-    int32_t  steps[MOST][2];        /* the times there are: 70ths of a second, microseconds */
-    int32_t  clock[MOST][1];        /* what the mission's clock moved besides */
-    int32_t  draws[MOST][1];        /* random numbers until the next update */
-    int32_t  moves[MOST][1];        /* the first of them, for what moves in the picture. -1: there was none */
+    int64_t  keys[MOST][3];         /* with the mouse */
+    int64_t  steps[MOST][2];        /* the times there are: 70ths of a second, microseconds */
+    int64_t  clock[MOST][1];        /* what the mission's clock moved besides */
+    int64_t  draws[MOST][1];        /* random numbers until the next update */
+    int64_t  moves[MOST][1];        /* the first of them, for what moves in the picture. -1: there was none */
     uint16_t lines[MOST];
     uint16_t heard[MOST];           /* of the sounds of every 30 updates */
     uint8_t  times[MOST];           /* which of the steps */
@@ -92,15 +92,15 @@ static char *read_file(const char *path, size_t *size)
 
 /* The values of one line: each is width numbers with commas between them, those
  * at its end left out when they are 0, and *N when it comes N times. */
-static int take_values(const char *p, int width, int32_t *out, uint32_t *n)
+static int take_values(const char *p, int width, int64_t *out, uint32_t *n)
 {
     while (*p != '\0') {
-        int32_t v[3] = {0, 0, 0};
+        int64_t v[3] = {0, 0, 0};
         uint32_t times = 1u;
         char *end;
         int i;
         for (i = 0; i < width; i++) {
-            v[i] = (int32_t)strtol(p, &end, 0);
+            v[i] = strtoll(p, &end, 0);
             if (end == p) return 0;
             p = end;
             if (*p != ',') break;
@@ -238,7 +238,7 @@ static uint32_t fnv_sounds(uint32_t h, const char *text)
     return h;
 }
 
-static uint32_t draw(uint32_t state, int32_t count)
+static uint32_t draw(uint32_t state, int64_t count)
 {
     while (count-- > 0) state = state * 0x41C64E6Du + 0x3039u;
     return state;
@@ -378,12 +378,12 @@ static void play(const char *game_dir, const recording *r)
     for (i = 0u; i < r->count; i++) {
         ow_trace_frame *fr = &trace.frames[i];
         fr->tick = i;
-        fr->actions = (uint32_t)r->keys[i][0];
-        fr->mouse_dx = r->keys[i][1];
-        fr->mouse_dy = r->keys[i][2];
-        fr->dt_ticks = r->steps[r->times[i]][0];
+        fr->actions = (uint64_t)r->keys[i][0];
+        fr->mouse_dx = (int32_t)r->keys[i][1];
+        fr->mouse_dy = (int32_t)r->keys[i][2];
+        fr->dt_ticks = (int32_t)r->steps[r->times[i]][0];
         fr->dt_us = (uint32_t)r->steps[r->times[i]][1];
-        clock += r->steps[r->times[i]][1] + r->clock[i][0];
+        clock += (int32_t)(r->steps[r->times[i]][1] + r->clock[i][0]);
         fr->has_rng = fr->has_clock = 1;
         fr->clock_us = clock;
         fr->rng_state = state;

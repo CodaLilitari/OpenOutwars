@@ -19,8 +19,12 @@ struct ow_input_ctx {
     /* Raw relative mouse accumulator (sub-pixel remainder preserved) */
     double            mouse_acc_x;
     double            mouse_acc_y;
-    int32_t           mouse_wheel_y;
-    uint32_t          mouse_buttons; /* bits 0..4: L, R, M, X1, X2 */
+    double            mouse_acc_wheel; /* fine wheels send parts of a notch */
+    uint32_t          mouse_buttons;   /* bits 0..4: L, R, M, X1, X2 */
+
+    /* What has gone down since somebody has read it last. A click may be over before that. */
+    uint32_t          buttons_pressed;
+    uint8_t           dik_pressed[256];
 
     /* Gamepad state (live SDL_Gamepad or synthetic override) */
     SDL_Gamepad      *gamepad;
@@ -225,6 +229,7 @@ static void record_key_transition(ow_input_ctx *ctx, int sdl_scancode,
 
     if (dik != OW_DIK_NONE) {
         ctx->dik_state[dik] = pressed ? 0x80u : 0x00u;
+        if (pressed) ctx->dik_pressed[dik] = 0x80u;
         enqueue_dik_event(ctx, dik, pressed, ts);
     }
 }
@@ -346,14 +351,42 @@ void ow_input_destroy(ow_input_ctx *ctx)
     free(ctx);
 }
 
-int ow_input_set_relative_mouse(ow_input_ctx *ctx, void *sdl_window, int enabled)
+int ow_input_hold_pointer(ow_input_ctx *ctx, int hold)
 {
-    (void)ctx;
-    SDL_SetHint(SDL_HINT_MOUSE_RELATIVE_SYSTEM_SCALE, "0");
-    if (!sdl_window) {
-        return 0;
+    SDL_Window *win;
+    if (ctx == NULL || !ctx->sdl_initialized || (win = SDL_GetKeyboardFocus()) == NULL) return 0;
+    if (SDL_GetWindowRelativeMouseMode(win) != (hold != 0) && SDL_SetWindowRelativeMouseMode(win, hold != 0)) {
+        SDL_PumpEvents(); /* what it has gone until now is not meant for what comes */
+        SDL_FlushEvent(SDL_EVENT_MOUSE_MOTION);
+        ctx->mouse_acc_x = ctx->mouse_acc_y = 0.0;
     }
-    return SDL_SetWindowRelativeMouseMode((SDL_Window *)sdl_window, enabled != 0) ? 0 : -1;
+    return SDL_GetWindowRelativeMouseMode(win);
+}
+
+int ow_input_pointer_place(const ow_input_ctx *ctx, float place[2], int32_t size[2])
+{
+    SDL_Window *win;
+    int points[2], pixels[2];
+    if (ctx == NULL || !ctx->sdl_initialized || (win = SDL_GetMouseFocus()) == NULL ||
+        !SDL_GetWindowSize(win, &points[0], &points[1]) || !SDL_GetWindowSizeInPixels(win, &pixels[0], &pixels[1]) ||
+        points[0] <= 0 || points[1] <= 0)
+        return 0;
+    (void)SDL_GetMouseState(&place[0], &place[1]);
+    place[0] = place[0] * (float)pixels[0] / (float)points[0];
+    place[1] = place[1] * (float)pixels[1] / (float)points[1];
+    size[0]  = pixels[0];
+    size[1]  = pixels[1];
+    return 1;
+}
+
+static void record_button(ow_input_ctx *ctx, uint32_t bit, int pressed)
+{
+    if (pressed) {
+        ctx->mouse_buttons   |= bit;
+        ctx->buttons_pressed |= bit;
+    } else {
+        ctx->mouse_buttons &= ~bit;
+    }
 }
 
 static uint32_t sdl_mouse_button_bit(uint8_t sdl_button)
@@ -399,17 +432,13 @@ int ow_input_pump_events(ow_input_ctx *ctx)
             ctx->mouse_acc_y += (double)ev.motion.yrel;
             break;
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
-            ctx->mouse_buttons |= sdl_mouse_button_bit(ev.button.button);
+            record_button(ctx, sdl_mouse_button_bit(ev.button.button), 1);
             break;
         case SDL_EVENT_MOUSE_BUTTON_UP:
-            ctx->mouse_buttons &= ~sdl_mouse_button_bit(ev.button.button);
+            record_button(ctx, sdl_mouse_button_bit(ev.button.button), 0);
             break;
         case SDL_EVENT_MOUSE_WHEEL:
-            if (ev.wheel.y > 0.0f) {
-                ctx->mouse_wheel_y += (int32_t)lroundf(ev.wheel.y);
-            } else if (ev.wheel.y < 0.0f) {
-                ctx->mouse_wheel_y += (int32_t)lroundf(ev.wheel.y);
-            }
+            ctx->mouse_acc_wheel += (double)ev.wheel.y;
             break;
         case SDL_EVENT_GAMEPAD_ADDED:
             if (!ctx->gamepad) {
@@ -442,8 +471,9 @@ int ow_input_pump_events(ow_input_ctx *ctx)
     return ctx->quit_requested ? 0 : 1;
 }
 
-void ow_input_read_dik_state(const ow_input_ctx *ctx, uint8_t out_keys[256])
+void ow_input_read_dik_state(ow_input_ctx *ctx, uint8_t out_keys[256])
 {
+    uint32_t i;
     if (!out_keys) {
         return;
     }
@@ -451,7 +481,8 @@ void ow_input_read_dik_state(const ow_input_ctx *ctx, uint8_t out_keys[256])
         memset(out_keys, 0, 256u);
         return;
     }
-    memcpy(out_keys, ctx->dik_state, 256u);
+    for (i = 0u; i < 256u; i++) out_keys[i] = ctx->dik_state[i] | ctx->dik_pressed[i];
+    memset(ctx->dik_pressed, 0, sizeof(ctx->dik_pressed));
 }
 
 void ow_input_read_special_keys(const ow_input_ctx *ctx, ow_special_keys *out_special)
@@ -492,13 +523,13 @@ void ow_input_peek_pointer(const ow_input_ctx *ctx, ow_p3_pointer_state *out_ptr
     }
     out_ptr->rel_x   = (int32_t)trunc(ctx->mouse_acc_x);
     out_ptr->rel_y   = (int32_t)trunc(ctx->mouse_acc_y);
-    out_ptr->wheel_y = ctx->mouse_wheel_y;
+    out_ptr->wheel_y = (int32_t)trunc(ctx->mouse_acc_wheel);
     out_ptr->buttons = ctx->mouse_buttons;
 }
 
 void ow_input_read_pointer(ow_input_ctx *ctx, ow_p3_pointer_state *out_ptr)
 {
-    int32_t dx, dy;
+    int32_t dx, dy, wheel;
     if (!out_ptr) {
         return;
     }
@@ -508,14 +539,16 @@ void ow_input_read_pointer(ow_input_ctx *ctx, ow_p3_pointer_state *out_ptr)
     }
     dx = (int32_t)trunc(ctx->mouse_acc_x);
     dy = (int32_t)trunc(ctx->mouse_acc_y);
-    ctx->mouse_acc_x -= (double)dx;
-    ctx->mouse_acc_y -= (double)dy;
+    wheel = (int32_t)trunc(ctx->mouse_acc_wheel);
+    ctx->mouse_acc_x     -= (double)dx;
+    ctx->mouse_acc_y     -= (double)dy;
+    ctx->mouse_acc_wheel -= (double)wheel;
 
     out_ptr->rel_x   = dx;
     out_ptr->rel_y   = dy;
-    out_ptr->wheel_y = ctx->mouse_wheel_y;
-    out_ptr->buttons = ctx->mouse_buttons;
-    ctx->mouse_wheel_y = 0;
+    out_ptr->wheel_y = wheel;
+    out_ptr->buttons = ctx->mouse_buttons | ctx->buttons_pressed;
+    ctx->buttons_pressed = 0u;
 }
 
 void ow_input_read_gamepad(ow_input_ctx *ctx, ow_p3_gamepad_state *out_pad)
@@ -609,11 +642,7 @@ void ow_input_inject_mouse_button(ow_input_ctx *ctx, uint32_t button_index_0_to_
     if (!ctx || button_index_0_to_4 >= 5u) {
         return;
     }
-    if (pressed) {
-        ctx->mouse_buttons |= (1u << button_index_0_to_4);
-    } else {
-        ctx->mouse_buttons &= ~(1u << button_index_0_to_4);
-    }
+    record_button(ctx, 1u << button_index_0_to_4, pressed);
 }
 
 void ow_input_inject_mouse_wheel(ow_input_ctx *ctx, int32_t wheel_y)
@@ -621,7 +650,7 @@ void ow_input_inject_mouse_wheel(ow_input_ctx *ctx, int32_t wheel_y)
     if (!ctx) {
         return;
     }
-    ctx->mouse_wheel_y += wheel_y;
+    ctx->mouse_acc_wheel += (double)wheel_y;
 }
 
 void ow_input_inject_gamepad_raw(ow_input_ctx *ctx, const ow_gamepad_raw *raw)

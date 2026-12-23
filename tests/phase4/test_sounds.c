@@ -23,7 +23,7 @@
 static char g_text[16384];
 
 /* What an update asks for, or the picture after it. The player keeps still. */
-static const char *heard(stage *s, uint32_t actions, int picture_too)
+static const char *heard(stage *s, uint64_t actions, int picture_too)
 {
     ow_sim_input in;
     memset(&in, 0, sizeof in);
@@ -497,7 +497,7 @@ static void test_his_wings(void)
     OW_ASSERT_EQ_INT((int)s->sim->players[0].combat.body.glider_active, 1);
     OW_ASSERT(strstr(g_text, "53@") != NULL);
     for (i = 0; i < 400 && warned == 0; i++) /* up, until they hardly hold him */
-        warned = strncmp(heard(s, OW_SIM_ACT_FORWARD, 0), "80.0@", 5) == 0;
+        warned = strncmp(heard(s, OW_SIM_ACT_NOSE_UP, 0), "80.0@", 5) == 0;
     OW_ASSERT_EQ_INT(warned, 1);
     (void)heard(s, OW_SIM_ACT_GLIDER, 0);
     OW_ASSERT_EQ_INT((int)s->sim->players[0].combat.body.glider_active, 0);

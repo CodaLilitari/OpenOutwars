@@ -813,7 +813,7 @@ static void test_player_posture_draws(void)
      * to check the exact clearance threshold without a model fixture. */
     static const struct {
         int32_t clearance;
-        uint32_t actions;
+        uint64_t actions;
         size_t second_draws;
     } cases[] = {
         {524, 0u, 4}, {161, 0u, 4}, {160, 0u, 1}, {0, 0u, 1},
@@ -831,7 +831,7 @@ static void test_player_posture_draws(void)
         for (tick = 0; tick < 3; ++tick) {
             rng.draws = 0;
             ow_body_control_tick(&body, pos, NULL, 340, 0, 0, tick == 1 ? cases[i].actions : 0u,
-                                 0.0f, 0.0f, 1, &clk, NULL, NULL, bubble_rand15, &rng, NULL, NULL);
+                                 0, 0, 1, &clk, NULL, NULL, bubble_rand15, &rng, NULL, NULL);
             OW_ASSERT_EQ_INT(body.clearance, cases[i].clearance);
             OW_ASSERT_EQ_SIZE(rng.draws, tick == 1 ? cases[i].second_draws : 1u);
         }
@@ -1388,7 +1388,7 @@ static void run_determinism_scenario(char out_hash[OW_SHA256_HEX_SIZE])
     for (f = 0; f < 60; f++) {
         in.actions = (f < 15) ? (OW_SIM_ACT_FORWARD | OW_SIM_ACT_JUMP)
                               : ((f == 20) ? OW_SIM_ACT_FIRE_PRIMARY : OW_SIM_ACT_FORWARD);
-        in.mouse_dx = (f == 10) ? 12.5f : 0.0f;
+        in.mouse_dx = (f == 10) ? 18 : 0;
         ow_sim_set_input(&sim, &in);
         ow_sim_step(&sim, 33u);
     }
@@ -1444,8 +1444,8 @@ static void test_adversarial_and_audit_regressions(void)
         OW_ASSERT_EQ_INT(ow_sim_load(&sim, "adv_nan", &mis, &dpc, NULL, 77u), 0);
 
         memset(&in, 0, sizeof(in));
-        in.mouse_dx = qnan_f;
-        in.mouse_dy = qnan_f;
+        in.mouse_dx = INT32_MIN;
+        in.mouse_dy = INT32_MAX;
         in.actions  = OW_SIM_ACT_GLIDER | OW_SIM_ACT_FORWARD;
         ow_sim_set_input(&sim, &in);
         ow_sim_step(&sim, 33u);

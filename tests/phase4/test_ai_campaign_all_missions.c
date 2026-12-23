@@ -880,7 +880,7 @@ static void test_assassin_grab_in_a_level(void)
     OW_ASSERT_EQ_U32(player_shots(g.sim), 0u);
     for (f = 0; f < 10; f++) {
         g.sim->input.actions = OW_SIM_ACT_FORWARD | OW_SIM_ACT_TURN_LEFT;
-        g.sim->input.mouse_dx = 40.0f;
+        g.sim->input.mouse_dx = 57;
         ow_sim_step(g.sim, 33u);
         ow_sim_step(still.sim, 33u);
         OW_ASSERT_EQ_INT(g.sim->player.combat.body.held, 1);

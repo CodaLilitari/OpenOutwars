@@ -132,7 +132,7 @@ async function main() {
   mod._ow_wasm_set_input(0, 15.0, 0.0);
   assert(mod._ow_wasm_step(33) === 0, 'ow_wasm_step mouse accum failed');
   const yawAfter = JSON.parse(mod.UTF8ToString(mod._ow_wasm_read_state_json())).player.angles[0];
-  assert(Math.abs(yawAfter - (25.0 * 0.25)) < 0.05, `expected accumulated yaw=6.25, got ${yawAfter}`);
+  assert(Math.abs(yawAfter - (25.0 * 360 / 2048)) < 0.05, `expected accumulated yaw=4.39, got ${yawAfter}`);
 
   /* Regression: Classic Software visual mode (0) succeeds cleanly */
   assert(mod._ow_wasm_set_visual_mode(0, 640, 480) === 0, 'Classic Software visual mode (0) failed');
@@ -161,6 +161,24 @@ async function main() {
   const keyState = JSON.parse(mod.UTF8ToString(mod._ow_wasm_read_state_json()));
   assert(keyState.state_hash === synthState.state_hash,
     `the key W went another way than its action: ${JSON.stringify(keyState.player.pos)}`);
+
+  /* The mouse's buttons do what a key does, and so does a notch of its wheel, once */
+  const hashAfter = (press) => {
+    rc = mod.ccall('ow_wasm_load_mission', 'number', ['string', 'number'], ['wasm_synth', 77]);
+    assert(rc === 0, `ow_wasm_load_mission(wasm_synth) #4 failed: ${rc}`);
+    for (let i = 0; i < 12; i++) {
+      press(i);
+      assert(mod._ow_wasm_step(33) === 0, 'ow_wasm_step with a mouse failed');
+    }
+    return JSON.parse(mod.UTF8ToString(mod._ow_wasm_read_state_json())).state_hash;
+  };
+  const still = hashAfter(() => {});
+  const fired = hashAfter((i) => mod._ow_wasm_set_key(0x1D, i < 6 ? 1 : 0)); /* Ctrl */
+  assert(fired !== still, 'Ctrl did nothing');
+  assert(fired === hashAfter((i) => mod._ow_wasm_set_mouse(i < 6 ? 1 : 0, 0)), 'the left button does not fire as Ctrl does');
+  const changed = hashAfter((i) => mod._ow_wasm_set_key(0x34, i === 2 ? 1 : 0)); /* the full stop */
+  assert(changed !== still, 'the key for the next weapon did nothing');
+  assert(changed === hashAfter((i) => mod._ow_wasm_set_mouse(0, i === 2 ? -1 : 0)), 'a notch of the wheel is another weapon');
   console.log(`PASS wasm_synthetic: tick=${synthState.tick} result=${synthState.mission_result} hash=${synthState.state_hash}`);
 
   /* Verify WebRTC browser transport returns OW_NET_ERR_UNSUPPORTED (-3) cleanly in headless Node */
@@ -198,7 +216,7 @@ async function main() {
     rc = mod.ccall('ow_wasm_load_mission', 'number', ['string', 'number'], ['Mik01', 42]);
     assert(rc === 0, `ow_wasm_load_mission(Mik01) failed: ${rc}`);
 
-    const csv = 'frame,actions_hex,mouse_dx,mouse_dy,dt_ms\n0,0x01,580.0,0.0,33\n160,0x01,-210.0,0.0,33\n161,0x01,0.0,0.0,33\n1320,0x01,360.0,0.0,33\n1321,0x01,0.0,0.0,33\n1800,0x00,0.0,0.0,33\n';
+    const csv = 'frame,actions_hex,mouse_dx,mouse_dy,dt_ms\n0,0x01,827,0,33\n160,0x01,-316,0,33\n161,0x01,0.0,0.0,33\n1320,0x01,512,0,33\n1321,0x01,0.0,0.0,33\n1800,0x00,0.0,0.0,33\n';
     const res1 = mod.ccall('ow_wasm_run_replay_csv', 'number', ['string', 'number', 'number'], [csv, 42, 33]);
     assert(res1 === 4, `WASM Mik01 replay expected result=4, got ${res1}`);
     const st1 = JSON.parse(mod.UTF8ToString(mod._ow_wasm_read_state_json()));

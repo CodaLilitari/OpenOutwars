@@ -470,7 +470,8 @@ static void test_the_menu_of_commands(void)
 static void test_the_menus_letters(void)
 {
     level l;
-    int32_t x, y, weapon;
+    const int32_t *aim;
+    int32_t x, y, left;
     level_new(&l, 0, -1);
     level_start(&l);
     l.sim->player.combat.gender = 1;
@@ -520,17 +521,22 @@ static void test_the_menus_letters(void)
     hold_key(&l, OW_DIK_W, 0);
     steps(&l, 30);
 
-    /* E changes the weapon, but not from the menu, and A moves him aside. */
-    weapon = l.sim->player.combat.active_weapon_slot;
+    /* E sets his aim straight again, but not from the menu, and A moves him aside. */
+    aim = l.sim->players[0].combat.body.aim_off;
+    l.sim->input.actions = OW_SIM_ACT_AIM_LEFT;
+    steps(&l, 9);
+    l.sim->input.actions = 0u;
+    left = aim[2];
+    OW_ASSERT(left < 0);
     x = l.sim->player.pos[0];
     press(&l, OW_DIK_C);
     press(&l, OW_DIK_E);
     press(&l, OW_DIK_C);
     press(&l, OW_DIK_A);
-    OW_ASSERT_EQ_INT(l.sim->player.combat.active_weapon_slot, weapon);
+    OW_ASSERT_EQ_INT(aim[2], left);
     OW_ASSERT_EQ_INT(l.sim->player.pos[0], x);
     press(&l, OW_DIK_E);
-    OW_ASSERT(l.sim->player.combat.active_weapon_slot != weapon);
+    OW_ASSERT_EQ_INT(aim[2], 0);
 
     /* There are no squads in a network game. */
     press(&l, OW_DIK_C);

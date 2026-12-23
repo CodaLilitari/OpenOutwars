@@ -1412,7 +1412,7 @@ static void host_step_remote_players_fallback(ow_net_session *sess, ow_sim *sim,
     for (s = 1u; s < OW_SIM_MAX_PLAYERS; s++) {
         ow_sim_remote_player *rp = &sim->players[s];
         ow_body_tick_events bev;
-        uint32_t acts;
+        uint64_t acts;
         float yaw_rad, fx, fy;
 
         if (!rp->active || !rp->alive) continue;
@@ -1854,9 +1854,12 @@ static void host_handle_packet(ow_net_session *sess, ow_sim *sim, uint32_t peer_
         sess->inputs_rx++;
 
         rp = &sim->players[slot];
-        rp->last_input.actions       = inp.actions;
-        rp->last_input.mouse_dx      = 0.0f;
-        rp->last_input.mouse_dy      = 0.0f;
+        /* His own game has turned him round, and moved his aim and himself with the mouse */
+        rp->last_input.actions       = inp.actions & ~(OW_SIM_ACT_QUICK_TURN | OW_SIM_ACTS_AIM);
+        rp->last_input.mouse_dx      = 0;
+        rp->last_input.mouse_dy      = 0;
+        rp->combat.body.aim_off[0]   = inp.aim[0];
+        rp->combat.body.aim_off[2]   = inp.aim[1];
         rp->last_input_seq           = inp.seq;
         rp->yaw_deg                  = norm_deg(inp.yaw_deg);
         rp->pitch_deg                = (!isfinite(inp.pitch_deg)) ? 0.0f
@@ -2955,6 +2958,8 @@ int ow_net_session_step(ow_net_session *sess, ow_sim *sim, uint32_t dt_ms)
             inp.actions     = ow_sim_resolve_actions(&sim->input); /* his keys too */
             inp.yaw_deg     = sim->player.yaw_deg;
             inp.pitch_deg   = sim->player.pitch_deg;
+            inp.aim[0]      = (int16_t)sim->player.combat.body.aim_off[0];
+            inp.aim[1]      = (int16_t)sim->player.combat.body.aim_off[2];
             inp.weapon_slot = (sim->player.combat.active_weapon_slot >= 0 &&
                                sim->player.combat.active_weapon_slot < (int32_t)OW_SIM_MAX_WEAPON_SLOTS)
                             ? sim->player.combat.active_weapon_slot : 0;

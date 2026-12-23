@@ -26,8 +26,7 @@
 
 typedef struct ow_combat_ctx {
     ow_combat_state state; /* Must stay first for clean ow_combat_get_state() */
-    uint32_t        prev_actions[OW_SIM_MAX_PLAYERS];
-    int32_t         crouch_toggled[OW_SIM_MAX_PLAYERS];
+    uint64_t        prev_actions[OW_SIM_MAX_PLAYERS];
     int32_t         jet_tick_counter[OW_SIM_MAX_PLAYERS];
     int32_t         weapon_regen_ticks[OW_SIM_MAX_PLAYERS][OW_SIM_MAX_WEAPON_SLOTS];
     int32_t         prev_pos[OW_SIM_MAX_PLAYERS][3];
@@ -2025,7 +2024,7 @@ static int combat_lock_clear(void *user, const int32_t from[3], const int32_t to
 /* The player's target, as a part of player_local_actions_tick (0x46F6AD) keeps
  * it. The original does this only for whoever sits at the computer, and hears
  * from the others whom their missiles are for. */
-static void combat_step_target(ow_sim *sim, int slot, uint32_t acts)
+static void combat_step_target(ow_sim *sim, int slot, uint64_t acts)
 {
     ow_lock_actor who[LOCK_CAP];
     ow_sim_remote_player *rp = &sim->players[slot];
@@ -2092,7 +2091,8 @@ static int combat_fire(ow_sim *sim, int player_slot, int slot_idx)
     ow_combat_shot shot;
     int32_t wid, mat[9];
     int32_t *cooldown, *ammo;
-    int guided, made;
+    int16_t aim[3];
+    int guided, made, k;
 
     if (sim == NULL || !combat_valid_slot(player_slot)) return 0;
     if (slot_idx < 0 || (uint32_t)slot_idx >= OW_SIM_MAX_WEAPON_SLOTS) return 0;
@@ -2134,13 +2134,14 @@ static int combat_fire(ow_sim *sim, int player_slot, int slot_idx)
     shot.weapon            = wid;
     shot.owner_unit        = (player_slot == sim->local_player_slot) ? sim->player.unit_index : -1;
     shot.owner_player_slot = player_slot;
-    if (slot_idx < 4) memcpy(shot.ang, body->angles, sizeof shot.ang);
+    for (k = 0; k < 3; k++) aim[k] = (int16_t)(body->angles[k] + body->aim_off[k]);
+    if (slot_idx < 4) memcpy(shot.ang, aim, sizeof shot.ang);
     if (guided || slot_idx >= 4) {
         memcpy(mat, body->obj_rot, sizeof mat);
     } else {
         /* The rest turn with the camera, which follows the aim, or for the
          * other players on the network with the aim itself (0x471992). */
-        ow_col_angles_to_matrix(player_slot == sim->local_player_slot ? body->view : body->angles, mat);
+        ow_col_angles_to_matrix(player_slot == sim->local_player_slot ? body->view : aim, mat);
     }
     ow_proj_leave(rp->pos, mat, muzzles[slot_idx], body->vel, sim->clock.scale, shot.from, shot.carry);
     if (guided) shot.aim = rp->combat.target;
@@ -2218,14 +2219,25 @@ static void combat_heard_standing(ow_sim *sim, int slot)
 
 /* 0x46E974 #2: the keys for the next weapon and for the one before. They pass
  * over what is spent, though never over the first. Both must be up before
- * they change it again. */
-static void combat_change_weapon(ow_sim *sim, int slot, uint32_t keys, uint32_t before)
+ * they change it again. While they are, each weapon has a key of its own
+ * (0x46EBAB), and the first of those that are down counts. */
+static void combat_change_weapon(ow_sim *sim, int slot, uint64_t keys, uint64_t before)
 {
-    const uint32_t both = OW_SIM_ACT_WEAP_NEXT | OW_SIM_ACT_WEAP_PREV;
+    const uint64_t both = OW_SIM_ACT_WEAP_NEXT | OW_SIM_ACT_WEAP_PREV;
     const int slots = (int)OW_SIM_MAX_WEAPON_SLOTS;
     ow_sim_remote_player *rp = &sim->players[slot];
-    int in_hand = rp->combat.active_weapon_slot;
-    if ((keys & both) == 0u || (before & both) != 0u) return;
+    int in_hand = rp->combat.active_weapon_slot, k;
+    if ((keys & both) == 0u) {
+        for (k = 0; k < slots && (keys & OW_SIM_ACT_WEAPON(k)) == 0u; k++) {}
+        if (k < slots && rp->combat.weapon_ids[k] < 0) { /* there is none */
+            ow_sound(sim, 0x7A, OW_SOUND_NOBODY, 60, rp->pos);
+        } else if (k < slots) {
+            if (in_hand != k) combat_heard(sim, 0x5F, rp->pos);
+            rp->combat.active_weapon_slot = k;
+        }
+        return;
+    }
+    if ((before & both) != 0u) return;
     if (in_hand < 0 || in_hand >= slots) in_hand = 0;
     do {
         in_hand = (in_hand + ((keys & OW_SIM_ACT_WEAP_NEXT) != 0u ? 1 : slots - 1)) % slots;
@@ -2234,15 +2246,21 @@ static void combat_change_weapon(ow_sim *sim, int slot, uint32_t keys, uint32_t 
     combat_heard(sim, 0x5F, rp->pos);
 }
 
-/* 0x46E974 #8: the trigger, and the key that fires the second weapon whatever
- * he has in his hand. The rest of five swarm missiles leave even when he is
- * down. */
-static void combat_pull_trigger(ow_sim *sim, int slot, uint32_t keys)
+/* 0x46E974 #8: the trigger, and the keys that fire one weapon each, whatever
+ * he has in his hand: the first of those that are down counts. The rest of
+ * five swarm missiles leave even when he is down. */
+static void combat_pull_trigger(ow_sim *sim, int slot, uint64_t keys)
 {
-    const uint32_t triggers = OW_SIM_ACT_FIRE_PRIMARY | OW_SIM_ACT_FIRE_SECONDARY;
     ow_sim_remote_player *rp = &sim->players[slot];
-    const int gun = (keys & OW_SIM_ACT_FIRE_SECONDARY) != 0u ? 1 : rp->combat.active_weapon_slot;
-    const int pulled = (keys & triggers) != 0u && !combat_is_down(rp);
+    int gun = rp->combat.active_weapon_slot, pulled = (keys & OW_SIM_ACT_FIRE_PRIMARY) != 0u, k;
+    if ((keys & OW_SIM_ACT_FIRE_SECONDARY) != 0u) keys |= OW_SIM_ACT_FIRE_WEAPON(1);
+    for (k = 0; k < (int)OW_SIM_MAX_WEAPON_SLOTS; k++) {
+        if ((keys & OW_SIM_ACT_FIRE_WEAPON(k)) == 0u) continue;
+        gun    = k;
+        pulled = 1;
+        break;
+    }
+    if (combat_is_down(rp)) pulled = 0;
     if (gun < 0 || gun >= (int)OW_SIM_MAX_WEAPON_SLOTS) return;
     if (rp->combat.weapon_ids[gun] < 0) /* 0x47003C: nothing at all in his hand, and nobody has to pull */
         ow_sound(sim, 0x7A, OW_SOUND_NOBODY, 60, rp->pos);
@@ -2456,8 +2474,13 @@ void ow_combat_respawn_player(ow_sim *sim, int player_slot)
     rp->combat.glider_speed         = 0.0f;
     {
         int16_t resp_ang[3] = { 0, 0, 0 };
+        const uint8_t aim_free = rp->combat.body.aim_free;
+        int32_t aim_off[3];
+        memcpy(aim_off, rp->combat.body.aim_off, sizeof aim_off);
         ow_body_init_for_suit(&rp->combat.body, rp->combat.suit_class, rp->pos, resp_ang,
                               ow_mis_has_wings(&sim->mission));
+        rp->combat.body.aim_free = aim_free; /* he aims as he did before (0x4732C0) */
+        memcpy(rp->combat.body.aim_off, aim_off, sizeof aim_off);
         combat_sync_body_to_player(rp);
     }
     rp->combat.carrying_flag_team   = -1;
@@ -2819,10 +2842,9 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
 {
     ow_sim_remote_player *rp = &sim->players[slot];
     const ow_suit_spec *sp;
-    uint32_t acts = 0u, keys, before, pressed;
+    uint64_t keys, before, pressed;
     int is_local = (slot == sim->local_player_slot);
     ow_body_tick_events bev;
-    float mdx = 0.0f, mdy = 0.0f;
     int mp_resp = 0, mp_oob = 0;
     int32_t end_res = 0, shows;
     uint32_t s;
@@ -2912,15 +2934,13 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
     pressed = keys & ~before;
     ctx->prev_actions[slot] = combat_is_down(rp) ? 0u : keys;
 
-    if (rp->alive && rp->hp > 0 && rp->combat.body.dead == 0u) {
-        acts = keys;
+    const int helpless = !rp->alive || rp->hp <= 0 || rp->combat.body.dead != 0u;
+    const int32_t mouse_dx = rp->last_input.mouse_dx, mouse_dy = rp->last_input.mouse_dy;
+    rp->last_input.mouse_dx = rp->last_input.mouse_dy = 0;
+    if (is_local) sim->input.mouse_dx = sim->input.mouse_dy = 0;
 
-        /* Crouch toggle, Suit switch, Remote Mine Detonate */
-        if ((pressed & OW_SIM_ACT_CROUCH_TOGGLE) != 0u) {
-            ctx->crouch_toggled[slot] = !ctx->crouch_toggled[slot];
-        }
-        rp->combat.crouching = ((acts & OW_SIM_ACT_CROUCH) != 0u || ctx->crouch_toggled[slot]) ? 1 : 0;
-
+    if (!helpless) {
+        /* Another suit, and his remote mines */
         if ((pressed & OW_SIM_ACT_SUIT_NEXT) != 0u && !sim->mission.multiplayer) {
             int cur_suit  = (rp->combat.suit_class >= 0 && rp->combat.suit_class < (int)OW_COMBAT_SUIT_COUNT)
                           ? rp->combat.suit_class : 0;
@@ -2933,17 +2953,8 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
             (void)ow_combat_detonate_remote_mines(sim, slot);
         }
 
-        mdx = isfinite(rp->last_input.mouse_dx) ? rp->last_input.mouse_dx : 0.0f;
-        mdy = isfinite(rp->last_input.mouse_dy) ? rp->last_input.mouse_dy : 0.0f;
-        rp->last_input.mouse_dx = 0.0f;
-        rp->last_input.mouse_dy = 0.0f;
-        if (is_local) {
-            sim->input.mouse_dx = 0.0f;
-            sim->input.mouse_dy = 0.0f;
-        }
-
         {
-            const int wings = ow_body_toggle_glider(&rp->combat.body, (acts & OW_SIM_ACT_GLIDER) != 0u,
+            const int wings = ow_body_toggle_glider(&rp->combat.body, (keys & OW_SIM_ACT_GLIDER) != 0u,
                                                     ow_mis_has_wings(&sim->mission));
             if (wings != 0 && is_local) ow_body_camera_wings(&sim->camera, wings > 0);
         }
@@ -2964,7 +2975,7 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
     rp->combat.body.motion_female = (uint8_t)(rp->combat.gender != 0);
     rp->combat.body.own_eyes = is_local && sim->camera.view == OW_VIEW_FIRST;
     ow_body_control_context body_ctx = {combat_body_hurt, combat_body_place, combat_body_sound, sim, slot, is_local && sim->input.scripted,
-                                        &sim->crowd, sim->shot_left, keys};
+                                        &sim->crowd, sim->shot_left, helpless};
     const int held = rp->combat.body.held, was_wet = rp->combat.body.in_water;
     ow_body_control_tick(&rp->combat.body,
                          rp->pos,
@@ -2972,9 +2983,9 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
                          sp->max_fuel,
                          (rp->jets_enabled && sp->has_jets) ? 1 : 0,
                          (rp->combat.anti_jump_burn_ticks > 0) ? 1 : 0,
-                         acts,
-                         held ? 0.0f : mdx,
-                         held ? 0.0f : mdy,
+                         keys,
+                         mouse_dx,
+                         mouse_dy,
                          is_local,
                          &sim->clock,
                          sim->has_dpc ? &sim->dpc : NULL,
@@ -2988,6 +2999,7 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
     shows = combat_shows(&rp->combat.body, shows, dt_ticks);
 
     if (is_local) {
+        if (bev.quick_turn) sim->camera.rate = 6;
         ow_body_camera_place(&sim->camera, &rp->combat.body, bev.close_view, was_wet);
         sim->player.last_hf_hit     = bev.hf_hit;
         sim->player.last_hf_depth   = bev.hf_depth;
@@ -3020,7 +3032,7 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
     combat_step_target(sim, slot, keys);
     /* The body reads the trigger, so it does nothing in somebody's grip. The
      * key of the second weapon fires all the same. */
-    combat_pull_trigger(sim, slot, held ? keys & ~(uint32_t)OW_SIM_ACT_FIRE_PRIMARY : keys);
+    combat_pull_trigger(sim, slot, held ? keys & ~OW_SIM_ACT_FIRE_PRIMARY : keys);
 
     { /* 0x4706C6: he stands in a fire. Half the time flames come off him. */
         int thrower = -1;

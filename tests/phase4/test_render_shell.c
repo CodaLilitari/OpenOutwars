@@ -933,6 +933,29 @@ static void test_offscreen_gl3_mik01_all_modes(void)
         OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_menu, OW_VMODE_CLASSIC_D3D, 0, 0, &r_menu), 0);
         OW_ASSERT(r_menu.non_black_pct > 25.0f);
         OW_ASSERT(strcmp(r_menu.sha256_hex, r_d3d.sha256_hex) != 0);
+
+        /* A click on a choice takes the next one, and at its left end, where the arrow is, the one
+         * before. The page is 600 by 440 in the middle, and this is its fourth line. */
+        {
+            static const int32_t at[4] = {190, 560, 56, 180}, style[4] = {1, 2, 1, 0};
+            ow_shell *sh = ow_game_shell(game);
+            ow_capture_receipt page;
+            ow_shell_event ev;
+            int k;
+            ow_shell_set_screen(sh, OW_SHELL_CONTROLS);
+            OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_menu, OW_VMODE_CLASSIC_D3D, 0, 0, &page), 0);
+            for (k = 0; k < 4; k++) {
+                memset(&ev, 0, sizeof ev);
+                ev.type = OW_SHELL_EVT_MOUSE_DOWN;
+                ev.x    = at[k];
+                ev.y    = 20 + 44 + 102 + 14;
+                OW_ASSERT_EQ_INT(ow_shell_handle_event(sh, game, &ev), 1);
+                OW_ASSERT_EQ_INT(ow_game_get_hud_style(game), style[k]);
+            }
+            ev.y = 20 + 44 + 136 + 14; /* and the last line is no choice */
+            OW_ASSERT_EQ_INT(ow_shell_handle_event(sh, game, &ev), 1);
+            OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_OPTIONS);
+        }
     }
 
     printf("  PASS GL3 Mik01 3-mode + Shell captures: sw=%.1f%% d3d=%.1f%% enh=%.1f%% menu=%.1f%%\n",

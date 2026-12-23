@@ -6,33 +6,31 @@
 (function () {
   'use strict';
 
-  const OW_ACT_FIRE_PRIMARY   = 1 << 8;
-  const OW_ACT_FIRE_SECONDARY = 1 << 9;
-  const OW_ACT_WEAP_NEXT      = 1 << 14;
-  const OW_ACT_WEAP_PREV      = 1 << 15;
-
   /* The keys go to the game by their DirectInput codes. What each of them does
    * is decided there (ow_sim_resolve_actions), as in the other versions. */
   const KEY_DIK = {
     KeyW: 0x11, KeyA: 0x1E, KeyS: 0x1F, KeyD: 0x20,
     ArrowUp: 0xC8, ArrowDown: 0xD0, ArrowLeft: 0xCB, ArrowRight: 0xCD,
-    Space: 0x39, ControlLeft: 0x1D, KeyC: 0x2E, KeyG: 0x22, KeyR: 0x13,
-    KeyE: 0x12, KeyQ: 0x10, KeyF: 0x21, KeyX: 0x2D, KeyH: 0x23,
-    Enter: 0x1C, Backspace: 0x0E
+    End: 0xCF, PageDown: 0xD1, Insert: 0xD2, Delete: 0xD3,
+    Space: 0x39, ShiftLeft: 0x2A, ShiftRight: 0x36, ControlLeft: 0x1D, ControlRight: 0x9D,
+    KeyC: 0x2E, KeyE: 0x12, KeyF: 0x21, KeyG: 0x22, KeyH: 0x23, KeyQ: 0x10, KeyR: 0x13, KeyX: 0x2D,
+    Comma: 0x33, Period: 0x34, Slash: 0x35, CapsLock: 0x3A,
+    Digit1: 0x02, Digit2: 0x03, Digit3: 0x04, Digit4: 0x05, Digit5: 0x06, Digit6: 0x07,
+    Digit7: 0x08, Digit8: 0x09, Digit9: 0x0A, Digit0: 0x0B, Minus: 0x0C, Equal: 0x0D,
+    Enter: 0x1C, NumpadEnter: 0x9C, Backspace: 0x0E, NumpadMultiply: 0x37,
+    Numpad1: 0x4F, Numpad2: 0x50, Numpad3: 0x51, Numpad4: 0x4B, Numpad5: 0x4C, Numpad6: 0x4D, Numpad8: 0x48
   };
 
-  /* The views. They are the browser's own keys, to reload the page for one, so
-   * the game has them only while the canvas has the mouse. */
-  const VIEW_DIK = { F3: 0x3D, F4: 0x3E, F5: 0x3F, F6: 0x40, F7: 0x41, F8: 0x42, F9: 0x43 };
+  /* The views, and the key to aim without turning. They are the browser's own keys, to reload
+   * the page for one, so the game has them only while the canvas has the mouse. */
+  const PLAY_DIK = { F3: 0x3D, F4: 0x3E, F5: 0x3F, F6: 0x40, F7: 0x41, F8: 0x42, F9: 0x43, Tab: 0x0F };
 
   let mod = null;
   let engineReady = false;
   let audioMuted = false;
   let audioCtx = null;
-  let heldActions = 0;
   const heldKeys = new Set();
-  let mouseDx = 0;
-  let mouseDy = 0;
+  let wheelGone = 0;
   let telemetryTimer = null;
 
   const elCanvas       = document.getElementById('canvas');
@@ -218,13 +216,6 @@
     mod._ow_wasm_set_visual_mode(mode, w, h);
   }
 
-  function pushInputToWasm() {
-    if (!engineReady) return;
-    mod._ow_wasm_set_input(heldActions, mouseDx, mouseDy);
-    mouseDx = 0;
-    mouseDy = 0;
-  }
-
   function pollTelemetry() {
     if (!engineReady) return;
     const ptr = mod._ow_wasm_read_state_json();
@@ -247,19 +238,13 @@
     }
   }
 
-  function keyToAction(code) {
-    if (code === 'BracketRight') return OW_ACT_WEAP_NEXT;
-    if (code === 'BracketLeft') return OW_ACT_WEAP_PREV;
-    return 0;
-  }
-
   function dikOf(code) {
-    return KEY_DIK[code] || (document.pointerLockElement === elCanvas && VIEW_DIK[code]) || 0;
+    return KEY_DIK[code] || (document.pointerLockElement === elCanvas && PLAY_DIK[code]) || 0;
   }
 
   function setKey(code, down) {
     if (down) heldKeys.add(code); else heldKeys.delete(code);
-    if (engineReady) mod._ow_wasm_set_key(KEY_DIK[code] || VIEW_DIK[code], down ? 1 : 0);
+    if (engineReady) mod._ow_wasm_set_key(KEY_DIK[code] || PLAY_DIK[code], down ? 1 : 0);
   }
 
   window.addEventListener('keydown', (ev) => {
@@ -272,42 +257,29 @@
       }
       return;
     }
-    if (engineReady && ev.code >= 'Digit1' && ev.code <= 'Digit6' && typeof mod._ow_wasm_select_weapon === 'function') {
-      mod._ow_wasm_select_weapon(parseInt(ev.code.slice(5), 10) - 1);
-      return;
-    }
     if (dikOf(ev.code)) {
       ev.preventDefault();
       if (!heldKeys.has(ev.code)) setKey(ev.code, true);
-      return;
-    }
-    const bit = keyToAction(ev.code);
-    if (bit) {
-      ev.preventDefault();
-      heldActions |= bit;
-      pushInputToWasm();
     }
   });
 
   window.addEventListener('keyup', (ev) => {
     if (heldKeys.has(ev.code)) setKey(ev.code, false);
-    const bit = keyToAction(ev.code);
-    if (bit) {
-      heldActions &= ~bit;
-      pushInputToWasm();
-    }
   });
 
   function clearHeldInputs() {
     for (const code of [...heldKeys]) setKey(code, false);
-    heldActions = 0;
-    mouseDx = 0;
-    mouseDy = 0;
-    pushInputToWasm();
+    if (engineReady) mod._ow_wasm_set_mouse(0, 0);
   }
 
+  function menuIsOpen() {
+    const st = JSON.parse(mod.UTF8ToString(mod._ow_wasm_shell_get_state_json()));
+    return Boolean(st.active && st.screen !== 'in_game');
+  }
+
+  /* The game has the mouse from the first click on. A menu needs it to point. */
   elCanvas.addEventListener('click', () => {
-    if (elCanvas.requestPointerLock) {
+    if (elCanvas.requestPointerLock && engineReady && !menuIsOpen()) {
       elCanvas.requestPointerLock();
     }
   });
@@ -324,25 +296,29 @@
   });
 
   document.addEventListener('mousemove', (ev) => {
-    if (document.pointerLockElement === elCanvas) {
-      mouseDx += ev.movementX;
-      mouseDy += ev.movementY;
-      pushInputToWasm();
+    if (document.pointerLockElement === elCanvas && engineReady) {
+      mod._ow_wasm_set_input(0, ev.movementX, ev.movementY);
     }
   });
 
-  elCanvas.addEventListener('mousedown', (ev) => {
-    if (document.pointerLockElement !== elCanvas) return;
-    if (ev.button === 0) heldActions |= OW_ACT_FIRE_PRIMARY;
-    if (ev.button === 2) heldActions |= OW_ACT_FIRE_SECONDARY;
-    pushInputToWasm();
-  });
+  for (const type of ['mousedown', 'mouseup']) {
+    elCanvas.addEventListener(type, (ev) => {
+      if (document.pointerLockElement !== elCanvas || !engineReady) return;
+      ev.preventDefault();
+      mod._ow_wasm_set_mouse(ev.buttons, 0);
+    });
+  }
 
-  elCanvas.addEventListener('mouseup', (ev) => {
-    if (ev.button === 0) heldActions &= ~OW_ACT_FIRE_PRIMARY;
-    if (ev.button === 2) heldActions &= ~OW_ACT_FIRE_SECONDARY;
-    pushInputToWasm();
-  });
+  /* A wheel sends one event for each of its notches, a touch pad many small ones. */
+  elCanvas.addEventListener('wheel', (ev) => {
+    if (document.pointerLockElement !== elCanvas || !engineReady) return;
+    ev.preventDefault();
+    wheelGone += ev.deltaMode === 0 ? ev.deltaY : Math.sign(ev.deltaY) * 100;
+    if (Math.abs(wheelGone) >= 60) {
+      mod._ow_wasm_set_mouse(ev.buttons, -Math.sign(wheelGone));
+      wheelGone = 0;
+    }
+  }, { passive: false });
 
   elPickDir.addEventListener('click', async () => {
     if (!mod) return;

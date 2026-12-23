@@ -8,7 +8,7 @@
 
   const DIK = {
     ESCAPE: 0x01,
-    TAB:    0x0F,
+    N:      0x31,
     RETURN: 0x1C,
     SPACE:  0x39,
     UP:     0xC8,
@@ -413,10 +413,10 @@
         return;
       }
 
-      if (ev.code === 'Tab') {
-        if (typeof mod._ow_wasm_shell_send_key === 'function') {
+      if (ev.code === 'KeyN' && !lastShellActive) {
+        if (!ev.repeat && typeof mod._ow_wasm_shell_send_key === 'function') {
           ev.preventDefault();
-          mod._ow_wasm_shell_send_key(DIK.TAB, 1);
+          mod._ow_wasm_shell_send_key(DIK.N, 1);
         }
         return;
       }
@@ -445,20 +445,6 @@
 
     const canvas = (app && typeof app.getCanvas === 'function') ? app.getCanvas() : document.getElementById('canvas');
     if (canvas) {
-      canvas.addEventListener('wheel', (ev) => {
-        if (!mod || !app || !app.isEngineReady || !app.isEngineReady()) return;
-        if (lastShellActive) return;
-        ev.preventDefault();
-        const dir = ev.deltaY > 0 ? 1 : -1;
-        activeWeaponSlot = (activeWeaponSlot + dir + 6) % 6;
-        if (typeof mod._ow_wasm_select_weapon === 'function') {
-          mod._ow_wasm_select_weapon(activeWeaponSlot);
-        }
-        if (elWeaponBadge) {
-          elWeaponBadge.textContent = `SLOT ${activeWeaponSlot + 1}`;
-        }
-      }, { passive: false });
-
       canvas.addEventListener('mousemove', (ev) => {
         if (!mod || !lastShellActive || document.pointerLockElement === canvas) return;
         if (typeof mod._ow_wasm_shell_send_pointer !== 'function') return;

@@ -1,10 +1,11 @@
 /* OpenOutwars Phase 4: Emscripten WebAssembly + WebGL 2 Entrypoints.
  *
- * Drives the exact same non-blocking ow_game_step(game, dt_ms) frame tick via
+ * Drives the exact same non-blocking ow_game_step_us(game, dt_us) frame tick via
  * emscripten_set_main_loop (browser) or direct JS calls (Node.js smoke test).
  */
 
 #include "standalone/ow_combat.h"
+#include "standalone/ow_frame_timer.h"
 #include "standalone/ow_game.h"
 #include "standalone/ow_net_proto.h"
 #include "standalone/ow_render_scene.h"
@@ -21,12 +22,15 @@
 
 static ow_game *g_wasm_game = NULL;
 static int      g_loop_running = 0;
-static double   g_last_frame_ms = 0.0;
+static ow_frame_timer g_timer;
+static uint64_t g_asked;             /* when the browser has asked last */
 static uint32_t g_wasm_actions = 0u;
 static uint8_t  g_wasm_keys[256];   /* the keys that are down: 0x80, */
 static uint8_t  g_wasm_taken[256];  /* and those that a menu has taken, until they are let go */
 static float    g_wasm_mouse_dx = 0.0f;
 static float    g_wasm_mouse_dy = 0.0f;
+static uint32_t g_wasm_buttons = 0u; /* the mouse's, as in ow_game_press_mouse, */
+static int32_t  g_wasm_wheel = 0;    /* and the notches of its wheel since the last frame */
 static char     g_state_json_buf[65536];
 static char     g_aux_json_buf[16384];
 
@@ -37,42 +41,43 @@ ow_game *ow_wasm_get_game(void)
     return g_wasm_game;
 }
 
-static void wasm_push_pending_input(void)
+/* What has come from the page since the last frame */
+static void wasm_give_input(void)
 {
     ow_sim_input sin;
     uint32_t k;
-    if (g_wasm_game == NULL) return;
     memset(&sin, 0, sizeof(sin));
-    sin.actions  = g_wasm_actions;
-    sin.has_dik  = 1;
+    sin.actions = g_wasm_actions;
+    sin.has_dik = 1;
     for (k = 0u; k < 256u; k++) {
         sin.dik_keys[k] = g_wasm_taken[k] ? 0u : g_wasm_keys[k];
     }
-    sin.mouse_dx = g_wasm_mouse_dx;
-    sin.mouse_dy = g_wasm_mouse_dy;
+    ow_game_move_mouse(g_wasm_game, g_wasm_mouse_dx, g_wasm_mouse_dy, &sin);
+    ow_game_press_mouse(g_wasm_game, g_wasm_buttons, g_wasm_wheel, &sin);
+    g_wasm_mouse_dx = 0.0f;
+    g_wasm_mouse_dy = 0.0f;
+    g_wasm_wheel    = 0;
     ow_game_set_input(g_wasm_game, &sin);
 }
 
+/* The browser asks once for each picture that the screen shows, which is more often than the game
+ * has frames. A frame lasts until the picture that is nearest to its end. */
 static void wasm_main_loop_tick(void)
 {
-    double now_ms;
-    uint32_t dt_ms = OW_SIM_DEFAULT_DT_MS;
+    const uint64_t now = (uint64_t)(emscripten_get_now() * 1000.0), before = g_asked;
+    uint32_t dt_us = OW_SIM_DEFAULT_DT_MS * 1000u;
 
+    g_asked = now;
     if (g_wasm_game == NULL) {
         return;
     }
-    now_ms = emscripten_get_now();
-    if (g_last_frame_ms > 0.0) {
-        double delta = now_ms - g_last_frame_ms;
-        if (delta >= 1.0 && delta <= 100.0) {
-            dt_ms = (uint32_t)delta;
-        }
+    if (g_timer.runs) {
+        if (ow_frame_left(&g_timer, now) > (now - before) / 2u) return;
+        dt_us = ow_frame_end(&g_timer, now);
     }
-    g_last_frame_ms = now_ms;
-    wasm_push_pending_input();
-    (void)ow_game_step(g_wasm_game, dt_ms);
-    g_wasm_mouse_dx = 0.0f;
-    g_wasm_mouse_dy = 0.0f;
+    ow_frame_begin(&g_timer, now);
+    wasm_give_input();
+    (void)ow_game_step_us(g_wasm_game, dt_us);
 }
 
 EMSCRIPTEN_KEEPALIVE
@@ -93,6 +98,8 @@ int ow_wasm_init(const char *game_dir, int headless, int32_t visual_mode,
     g_wasm_actions  = 0u;
     g_wasm_mouse_dx = 0.0f;
     g_wasm_mouse_dy = 0.0f;
+    g_wasm_buttons  = 0u;
+    g_wasm_wheel    = 0;
 
     ow_game_config_defaults(&cfg);
     cfg.game_dir      = (game_dir != NULL && game_dir[0] != '\0') ? game_dir : NULL;
@@ -139,15 +146,11 @@ int ow_wasm_load_mission_file(const char *mis_path, const char *mission_name, ui
 EMSCRIPTEN_KEEPALIVE
 int ow_wasm_step(uint32_t dt_ms)
 {
-    int rc;
     if (g_wasm_game == NULL) {
         return -1;
     }
-    wasm_push_pending_input();
-    rc = ow_game_step(g_wasm_game, (dt_ms > 0u) ? dt_ms : OW_SIM_DEFAULT_DT_MS);
-    g_wasm_mouse_dx = 0.0f;
-    g_wasm_mouse_dy = 0.0f;
-    return rc;
+    wasm_give_input();
+    return ow_game_step(g_wasm_game, (dt_ms > 0u) ? dt_ms : OW_SIM_DEFAULT_DT_MS);
 }
 
 EMSCRIPTEN_KEEPALIVE
@@ -156,7 +159,15 @@ void ow_wasm_set_input(uint32_t actions, float mouse_dx, float mouse_dy)
     g_wasm_actions  = actions;
     g_wasm_mouse_dx += mouse_dx;
     g_wasm_mouse_dy += mouse_dy;
-    wasm_push_pending_input();
+}
+
+/* The mouse's buttons that are down (bit 0 the left one, 1 the right one, 2 the middle one, as a
+ * browser counts them), and by how many notches its wheel has gone up. */
+EMSCRIPTEN_KEEPALIVE
+void ow_wasm_set_mouse(uint32_t buttons, int wheel)
+{
+    g_wasm_buttons = buttons;
+    g_wasm_wheel  += wheel;
 }
 
 /* A key by its DirectInput code goes down or up. */
@@ -166,7 +177,6 @@ void ow_wasm_set_key(int dik_code, int down)
     const uint32_t k = (uint32_t)dik_code & 0xFFu;
     g_wasm_keys[k] = down ? 0x80u : 0u;
     if (!down) g_wasm_taken[k] = 0u;
-    wasm_push_pending_input();
 }
 
 EMSCRIPTEN_KEEPALIVE
@@ -253,8 +263,8 @@ EMSCRIPTEN_KEEPALIVE
 void ow_wasm_start_main_loop(void)
 {
     if (g_wasm_game == NULL || g_loop_running) return;
-    g_last_frame_ms = emscripten_get_now();
-    g_loop_running  = 1;
+    memset(&g_timer, 0, sizeof(g_timer));
+    g_loop_running = 1;
     emscripten_set_main_loop(wasm_main_loop_tick, 0, 0);
 }
 
@@ -330,7 +340,6 @@ int ow_wasm_shell_send_key(int dik_code, int pressed)
     taken = ow_shell_handle_event(ow_game_shell(g_wasm_game), g_wasm_game, &ev);
     if (taken && pressed && g_wasm_keys[ev.dik_code] != 0u) {
         g_wasm_taken[ev.dik_code] = 1u;
-        wasm_push_pending_input();
     }
     return taken;
 }

@@ -4,6 +4,7 @@
 #  endif
 #endif
 
+#include "standalone/ow_frame_timer.h"
 #include "standalone/ow_game.h"
 #include "standalone/ow_mcp_server.h"
 #include "standalone/ow_replay.h"
@@ -507,12 +508,13 @@ int main(int argc, char **argv)
     /* Clean up any leftover OpenOutwars `.old` backup files from a previous update. */
     (void)ow_updater_cleanup_old_backups(NULL);
 
-    /* Load persisted update preferences (CLI flags override saved config). */
+    /* Load persisted controls and update preferences (CLI flags override saved config). */
     {
         ow_asset_config acfg;
         int cfg_update_en = 1;
         ow_asset_config_defaults(&acfg);
         if (ow_asset_config_load(&acfg) == OW_ASSET_OK) {
+            if (!cfg.headless) cfg.controls = (ow_game_controls){acfg.mouse_x, acfg.mouse_y, acfg.letters_aim};
             cfg_update_en = acfg.update_check_enabled ? 1 : 0;
             if (!channel_explicit && acfg.update_channel[0] != '\0') {
                 (void)ow_updater_parse_channel(acfg.update_channel, &update_channel);
@@ -730,15 +732,18 @@ int main(int argc, char **argv)
                (unsigned)sim->total_triggers_fired,
                hash);
     } else {
-        /* Interactive windowed non-blocking step loop */
-        while (!ow_game_should_quit(game)) {
-            (void)ow_game_step(game, dt_ms);
 #if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
-            ow_time_sleep_ns((uint64_t)dt_ms * 1000000u);
-#else
-            break;
-#endif
+        ow_frame_timer timer = {0};
+        uint32_t dt_us = dt_ms * 1000u, left;
+        while (!ow_game_should_quit(game)) {
+            ow_frame_begin(&timer, ow_time_now_ns() / 1000u);
+            (void)ow_game_step_us(game, dt_us);
+            while ((left = ow_frame_left(&timer, ow_time_now_ns() / 1000u)) > 0u) ow_time_sleep_ns((uint64_t)left * 1000u);
+            dt_us = ow_frame_end(&timer, ow_time_now_ns() / 1000u);
         }
+#else
+        (void)ow_game_step(game, dt_ms); /* there is nothing to see */
+#endif
     }
 
     if (capture_png != NULL) {
