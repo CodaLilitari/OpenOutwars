@@ -138,13 +138,13 @@ Plain ASCII, line-oriented, strictly numeric values plus fixed schema keys:
 
 ```text
 OWTR 1 mission=<stem> original_sim=<0|1> tick_rate=<hz> seed=<u32> driver=<id> [rng_at_load=<hex>] [rng_after_load=<hex>]
-T <tick> <dt_ticks> <dt_us> <actions_hex> <mouse_dx> <mouse_dy> <px> <py> <pz> <yaw> <pitch> <roll> <vx> <vy> <vz> <hp> <armour> <fuel> <weapon> <grounded> <mode_hex> <result> | <trig_csv_or_-> | <units_semi_or_-> [| [r=<seed_hex>] [c=<clock_us>] [e=<seed_hex>] [p=<seed_hex>]]
+T <tick> <dt_ticks> <dt_us> <actions_hex> <mouse_dx> <mouse_dy> <px> <py> <pz> <yaw> <pitch> <roll> <vx> <vy> <vz> <hp> <armour> <fuel> <weapon> <grounded> <mode_hex> <result> | <trig_csv_or_-> | <units_semi_or_-> [| [r=<seed_hex>] [c=<clock_us>] [e=<seed_hex>] [p=<seed_hex>] [s=<sounds>] [f=<sounds>]]
 E ticks=<count> final_result=<i32> final_pos=<x>,<y>,<z> final_hp=<i32> final_armour=<i32>
 ```
 
 The bracketed parts are optional. The reader accepts a missing footer. When present it must be the final record and its tick count must equal the number of frames. Tick IDs are strictly increasing nonnegative signed 32-bit numbers. Each frame can list up to 64 triggers and 64 squads with unique, increasing, nonnegative IDs in each list. The replayer checks missing and extra squads as well as position and HP (`units`). It records the first differing flags independently (`unit_flags`). Both affect the frame match.
 
-The fourth section holds any of `r=`, `c=`, `e=` and `p=`, in that order; the recorder writes `r=` and `c=`, and a replay's dump and the emulator write `e=` and `p=` as well.
+The fourth section holds any of `r=`, `c=`, `e=`, `p=`, `s=` and `f=`, in that order; the recorder writes `r=` and `c=`, and a replay's dump and the emulator write the others as well.
 
 - **Angles (`yaw`, `pitch`, `roll`):** Original 4096-step signed integers (`0x1000 = 360°`).
 - **Mode bitmask (`mode_hex`):** `0x01` glider active, `0x02` jetpack thrusting, `0x04` underwater, `0x08` dead / death timer active, `0x10` mission end queued.
@@ -154,6 +154,7 @@ The fourth section holds any of `r=`, `c=`, `e=` and `p=`, in that order; the re
 - **Mission clock (`c=<clock_us>`, optional):** The original's mission clock as the simulation tick ends: the signed microsecond total at `0xA031A0` (offset `+4` of the objective block `0xA0319C`), read after the original's tick runs. `triggers_update` (`0x4843FC`, called from `mission_sim_tick`) adds the time since its previous call (`time_now_us` `0x4CC318`) to that total and fires the per-second time triggers when the whole seconds grow; the mission countdown advances by the same increment (`ow_triggers_update` in `src/hook/mission.c`). A replay of a tick with the token advances the standalone's clock and countdown by whatever ends the tick on the recorded total. Without it, the standalone's own clock runs: the first frame clamped to 50 ms, then each tick's `dt_us`. `--trace-dump` writes the standalone's total after each tick.
 - **The draws (`e=<seed_hex>`, a replay's dump and the emulator):** The generator's state as the tick ended. For a recording of the real game the comparison uses the next tick's `r=`. For a dump it uses that tick's `e=` directly, including the final tick. The following `r=` can differ when the replay resets the generator at the start of a tick. The JSON report counts the ticks that agree and the first that does not (`draws`), and `tools/replay_traces.py` prints them. No adjacent pair in the eight original recordings agrees with the current standalone. Generator checks are diagnostic and separate from frame matching.
 - **The picture's draws (`p=<seed_hex>`, a replay's dump and the emulator):** The generator's state when `render_collect` (`0x4DF338`) has gone through the picture after the tick, and so through all that [moves by itself](reverse-engineering.md#parts-that-move-by-themselves). Those draws are the first after the tick, before the clouds and fragments take theirs, so `e=` and `p=` together say how many there were. The JSON report has them under `pictures`. After the last tick of a mission that is over there is no picture.
+- **The sounds (`s=`, `f=`, a replay's dump and the emulator):** What is [asked of the sounds](reverse-engineering.md#what-is-heard) during the tick, and what in the frame after it, in the order in which that happens and with semicolons between. `41.0*67@1,-2,3` begins sound `0x41` of number 0, 67 loud, at that place; what is as it always is, is left out. With `>` before it a sound goes along to the place, and with `/` it ends (`/41` everybody's). Both stand there only if it has begun. `"cmders/h_o1a"` is a file below `voices/`, and `""` cuts off whoever speaks. A replay of a recording that has `s=` compares it (`sounds` in the JSON report). `emulate_game.py compare` compares `f=` as well, but for four sounds: the three that go with a change of music (`5d`, `71`, `72`), which the port does not make yet, and dead03's comets far away (`9a`), because they go by random numbers that come after those of the whole picture.
 - **Load states (`rng_at_load=<hex>`, `rng_after_load=<hex>`, optional header keys):** The generator state as `mission_load_entities` (`0x483258`) begins and as it returns. The replay reads both states and the draw count from the actual actor build, before the tactical fire timers are set. Every squad's creation draws come in between ([Unit actors](reverse-engineering.md#unit-actors)), so a port of the load that starts from `rng_at_load` must end on `rng_after_load`; the replay reports whether the standalone's does (`load` in the JSON report). The load runs before `mission_run` (`0x47916C`), so the recorder keeps both and writes them into the header when the mission starts; draws made between the load and the first tick separate `rng_after_load` from tick 0's `r=`.
 
 ## 4. Recording Traces on Native Windows (`src/hook/`)
@@ -193,7 +194,7 @@ python -B tools/record_original_traces.py `
 
 ## 5. Recordings Made Under Emulation
 
-`tools/emulate_game.py` plays the original without Windows: `outwars.exe` runs in Unicorn from its first instruction, and Python answers for Windows, DirectDraw, DirectInput and the sound library (`tools/win32_emulator.py`). It writes the same format as the recorder in the real game, with two fields more: `e=`, the generator's state as the update ended, and `p=`, the one after what [moves by itself](reverse-engineering.md#parts-that-move-by-themselves) in the picture. It needs the Unicorn package for Python (`pip install unicorn`; 2.1.4 works) and the game's files, which it only reads. What it has found: [Whole missions](reverse-engineering.md#whole-missions).
+`tools/emulate_game.py` plays the original without Windows: `outwars.exe` runs in Unicorn from its first instruction, and Python answers for Windows, DirectDraw, DirectInput and the sound library (`tools/win32_emulator.py`). It writes the same format as the recorder in the real game, with [four fields more](#3-owtr-v1-format-specification): `e=`, the generator's state as the update ended, `p=`, the one after what [moves by itself](reverse-engineering.md#parts-that-move-by-themselves) in the picture, and `s=` and `f=`, what is heard. It needs the Unicorn package for Python (`pip install unicorn`; 2.1.4 works) and the game's files, which it only reads. What it has found: [Whole missions](reverse-engineering.md#whole-missions).
 
 Record a mission, or without a name all 27 of the campaign, and play the same in the engine:
 
@@ -203,7 +204,7 @@ python3 tools/emulate_game.py record /path/to/outwars-gog /tmp/rec Jug01 \
 python3 tools/emulate_game.py compare /path/to/outwars-gog /path/to/openoutwars /tmp/rec/*.owtr
 ```
 
-A second of play takes about two seconds. `--keys` picks one of seven ways to play, or takes a list of keys, `--mouse` adds the mouse, and `--step vary` an uneven frame rate. `--mission-file` takes a changed copy of the mission's file, for a player who starts beside a door or a script that plays an effect at once. The recording then has in a comment what is changed, as numbers, so everybody else needs only the game's own file.
+A second of play takes about two seconds. `--keys` picks one of eight ways to play, or takes a list of keys, `--mouse` adds the mouse, and `--step vary` an uneven frame rate. `--mission-file` takes a changed copy of the mission's file, for a player who starts beside a door or a script that plays an effect at once. The recording then has in a comment what is changed, as numbers, so everybody else needs only the game's own file.
 
 **Against the real game.** `again` plays the recordings of `traces/original/` with their keys, their clock and their random states:
 
@@ -213,16 +214,18 @@ python3 tools/emulate_game.py again /path/to/outwars-gog traces/original/*.owtr
 
 All eight come out the same in every field, on all 6,882 updates. In two updates of `Anub01_combat_jet` the emulator begins with another random state than the recording: what the picture draws between two updates goes by the real machine's clock.
 
-**Small recordings.** Whole ones of all missions take more than ten megabytes. `small` keeps what is needed to play them again and to see whether anything is not the same, which is about 5 KB for a mission: the keys, the steps, how many random numbers there are from one update to the next and how many of them the picture's moving parts take, and 16 bits of a hash of each line. They are in `traces/emulated/`:
+**Small recordings.** Whole ones of all missions take more than ten megabytes. `small` keeps what is needed to play them again and to see whether anything is not the same, which is about 5 KB for a mission: the keys, the steps, how many random numbers there are from one update to the next and how many of them the picture's moving parts take, and 16 bits of a hash of each line and of what every 30 updates ask of the sounds. They are in `traces/emulated/`:
 
 | File | Missions | What he does |
 | --- | ---: | --- |
 | `fight.txt` | 27 | walks about and fights, for up to 29 seconds at an even 31 frames a second |
 | `wild.txt` | 27 | presses everything at once, the keys for the jets and the wings too, at 11 to 60 frames a second |
 | `arms.txt` | 18 | fires each of his six weapons: every rifle, heavy weapon and mine is in one of them, and every suit |
-| `special.txt` | 33 | goes through doors, those too that a [moving part](reverse-engineering.md#parts-that-move-by-themselves) of the level opens, tries the locks with and without the key, rides on the lift, throws napalm, has a script play each of its effects and switch what there is to switch in a level, is joined by La Diabla, shoots his own squad until it turns on him, and dies on his wings |
+| `lock.txt` | 6 | fights as well, and keeps his targets with the key for it, or lets go of them |
+| `near.txt` | 13 | begins beside each boss and others that he hardly meets otherwise: a dropship that brings a squad, spawns, a hopper, assassins that get hold of him; takes every item there is; and falls to his death |
+| `special.txt` | 47 | goes through doors, those too that a [moving part](reverse-engineering.md#parts-that-move-by-themselves) of the level opens, tries the locks with and without the key, rides on the lift, throws napalm, has a script play each of its effects and switch what there is to switch in a level, is joined by La Diabla, shoots his own squad until it turns on him, dies on his wings, and comes to where something is to be heard that only one level has: thunder, comets, the calls of Oasis06, dishes, generators, water, shredders that run, crafts that come by, and structures that burst |
 
-`tests/phase4/test_recordings.c` plays them in the engine and compares every line, 61,105 updates in ten seconds. `OW_RECORDINGS=Jug01,door` plays only those with one of these in their names. Without `OW_TEST_GAME_DIR` it checks only that the files make sense.
+`tests/phase4/test_recordings.c` plays them in the engine and compares every line and what is heard, 71,494 updates in thirteen seconds. `OW_RECORDINGS=Jug01,door` plays only those with one of these in their names. Without `OW_TEST_GAME_DIR` it checks only that the files make sense.
 
 **When one is not the same,** write it out whole and compare that:
 
