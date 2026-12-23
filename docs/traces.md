@@ -146,6 +146,8 @@ The bracketed parts are optional. The reader accepts a missing footer. When pres
 
 The fourth section holds any of `r=`, `c=`, `e=`, `p=`, `v=`, `s=`, `f=` and `m=`, in that order; the recorder writes `r=` and `c=`, and a replay's dump and the emulator write the others as well.
 
+- **Keys (`actions_hex`):** A bit for each action, `OW_SIM_ACT_*` in `src/standalone/ow_sim.h`, up to 54 of them. Bits 0 to 5 each stand for two: what the player does on foot, and what the same key does on his wings (forward and nose up, back and nose down, aside and roll, turn and bank). Bits 29 to 34 are the latter alone.
+- **Mouse (`mouse_dx`, `mouse_dy`):** How far it has gone since the last tick, in counts, to the right and towards the player. Each turns him by [two 4096ths](reverse-engineering.md#the-players-keys-and-mouse), or moves his nose or his aim.
 - **Angles (`yaw`, `pitch`, `roll`):** Original 4096-step signed integers (`0x1000 = 360°`).
 - **Mode bitmask (`mode_hex`):** `0x01` glider active, `0x02` jetpack thrusting, `0x04` underwater, `0x08` dead / death timer active, `0x10` mission end queued.
 - **Triggers (`trig_csv_or_->`):** Sorted unique `.MIS` trigger indices fired on that tick, or `-` if none.
@@ -207,7 +209,7 @@ python3 tools/emulate_game.py record /path/to/outwars-gog /tmp/rec Jug01 \
 python3 tools/emulate_game.py compare /path/to/outwars-gog /path/to/openoutwars /tmp/rec/*.owtr
 ```
 
-A second of play takes about two seconds. `--keys` picks one of eight ways to play, or takes a list of keys, `--mouse` adds the mouse, and `--step vary` an uneven frame rate. With `--whole` he is whole again before each update, for as long as he lives. `--mission-file` takes a changed copy of the mission's file, for a player who starts beside a door or a script that plays an effect at once. The recording then has in a comment what is changed, as numbers, so everybody else needs only the game's own file.
+A second of play takes about two seconds. `--keys` picks one of nine ways to play, or takes a list of keys, `--mouse` moves the mouse as well, and `--step vary` an uneven frame rate. With `--whole` he is whole again before each update, for as long as he lives. `--mission-file` takes a changed copy of the mission's file, for a player who starts beside a door or a script that plays an effect at once. The recording then has in a comment what is changed, as numbers, so everybody else needs only the game's own file.
 
 **Against the real game.** `again` plays the recordings of `traces/original/` with their keys, their clock and their random states:
 
@@ -227,10 +229,11 @@ All eight come out the same in every field, on all 6,882 updates. In two updates
 | `long.txt` | 6 | walks about and fights for up to four minutes, while nothing wears him down |
 | `music.txt` | 16 | the same in missions that have been given the music of another one, or of a network game |
 | `lock.txt` | 6 | fights as well, and keeps his targets with the key for it, or lets go of them |
+| `aim.txt` | 9 | moves the mouse, on foot and on his wings and while a flyer carries him off, aims with it and with every key for that, takes and fires weapons by their numbers, and turns round |
 | `near.txt` | 13 | begins beside each boss and others that he hardly meets otherwise: a dropship that brings a squad, spawns, a hopper, assassins that get hold of him; takes every item there is; and falls to his death |
 | `special.txt` | 47 | goes through doors, those too that a [moving part](reverse-engineering.md#parts-that-move-by-themselves) of the level opens, tries the locks with and without the key, rides on the lift, throws napalm, has a script play each of its effects and switch what there is to switch in a level, is joined by La Diabla, shoots his own squad until it turns on him, dies on his wings, and comes to where something is to be heard that only one level has: thunder, comets, the calls of Oasis06, dishes, generators, water, shredders that run, crafts that come by, and structures that burst |
 
-`tests/phase4/test_recordings.c` plays them in the engine and compares every line, what is heard and the music, 89,728 updates in 17 seconds. `OW_RECORDINGS=Jug01,door` plays only those with one of these in their names. Without `OW_TEST_GAME_DIR` it checks only that the files make sense.
+`tests/phase4/test_recordings.c` plays them in the engine and compares every line, what is heard and the music, 94,065 updates in 17 seconds. `OW_RECORDINGS=Jug01,door` plays only those with one of these in their names. Without `OW_TEST_GAME_DIR` it checks only that the files make sense.
 
 **When one is not the same,** write it out whole and compare that:
 
