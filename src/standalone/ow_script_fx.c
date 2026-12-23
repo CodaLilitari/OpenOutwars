@@ -20,17 +20,7 @@ static int32_t fx_ticks(const ow_sim *sim)
 
 static void fx_sound(ow_sim *sim, int32_t sound, const int32_t *pos)
 {
-    ow_sim_audio_event ev;
-    memset(&ev, 0, sizeof ev);
-    ev.kind        = OW_SFX_EVT_MISSION;
-    ev.sfx_id      = sound;
-    ev.vol_pct     = 100;
-    ev.source_slot = -1;
-    if (pos != NULL) {
-        ev.positional = 1;
-        memcpy(ev.pos, pos, sizeof ev.pos);
-    }
-    ow_sim_push_audio_event(sim, &ev);
+    ow_sound(sim, sound, OW_SOUND_NOBODY, OW_SOUND_AS_IT_IS, pos);
 }
 
 /* particle_spawn (0x431EC8): kinds 2 and 3 are fire, 7 is smoke */
@@ -54,6 +44,7 @@ static void fx_burst(ow_sim *sim, const int32_t pos[3], int32_t size, int32_t ki
 void ow_script_effect(ow_sim *sim, int32_t effect)
 {
     static const int32_t up[3] = {230, -125, 37056}, over[3] = {7011, 23546, 15168}; /* 0x5299E4, 0x5299F0 */
+    static const uint8_t events[17] = {0, 0, 4, 6, 1, 0, 0, 0, 0, 2, 0, 0, 0, 7, 0, 3, 5}; /* 0x484FCA to 0x48523D */
     ow_script_fx *fx = &sim->script_fx;
     ow_sim_remote_player *rp = &sim->players[0]; /* always the first player */
     int32_t i;
@@ -93,6 +84,9 @@ void ow_script_effect(ow_sim *sim, int32_t effect)
         sim->active_effects |= OW_EFF_COMETS;
         fx->comets = 3600;
         break;
+    case 2: case 3: case 4: case 9: case 13: case 15: case 16:
+        ow_sound_event(sim, events[effect]);
+        break;
     case 12:
         sim->active_effects |= OW_EFF_JETS_DISABLED;
         sim->player.jets_enabled = rp->jets_enabled = 0;
@@ -100,15 +94,17 @@ void ow_script_effect(ow_sim *sim, int32_t effect)
         break;
     case 14:
         fx_sound(sim, 0x9E, up);
+        sim->sounds.comets = 1;
         break;
     case 17: /* he has got what he came for. Its door stays shut from now on (0xF8C1CB). */
         sim->doors.sealed = 1u;
         fx_sound(sim, 0x68, NULL);
+        ow_sound_end(sim, 0x5C, OW_DOOR_HUM);
         break;
     case 18:
         fx_sound(sim, 0x8C, over);
         break;
-    default: /* 2, 3, 4, 9, 13, 15 and 16 change the music (sound_event, 0x4AEC04) */
+    default:
         break;
     }
 }
@@ -198,9 +194,11 @@ static void fx_sweep(ow_sim *sim, ow_script_bolt *b)
         }
 }
 
-static int fx_bolts_age(ow_sim *sim, ow_script_fx *fx)
+/* heard: lightning thunders at the point that is nearest to the listener, for as
+ * long as its time runs, even if the script has put it out before (0x48486D). */
+static int fx_bolts_age(ow_sim *sim, ow_script_fx *fx, int heard)
 {
-    int32_t i;
+    int32_t i, k;
     int any = 0;
     for (i = 0; i < OW_SCRIPT_BOLTS; i++) {
         ow_script_bolt *b = &fx->bolts[i];
@@ -210,6 +208,7 @@ static int fx_bolts_age(ow_sim *sim, ow_script_fx *fx)
             b->active = 0;
         }
         if (b->active) any = 1;
+        for (k = 0; k < OW_SCRIPT_BOLT_POINTS && heard && b->ticks > 0; k++) ow_sound_near(sim, 0x9C, b->points[k]);
     }
     for (i = 0; i < OW_SCRIPT_BOLTS; i++)
         if (fx->bolts[i].active) fx_sweep(sim, &fx->bolts[i]);
@@ -241,7 +240,7 @@ static const int32_t PYLONS[5][2][3] = {
  * up or down the same one. The first counter of the mission says how often. */
 static void fx_lightning(ow_sim *sim, ow_script_fx *fx)
 {
-    (void)fx_bolts_age(sim, fx);
+    (void)fx_bolts_age(sim, fx, 1);
     fx->wait -= fx_ticks(sim);
     if (fx->wait <= 0) {
         int32_t from[3], to[3], end, a, way, b, other, k;
@@ -260,17 +259,26 @@ static void fx_lightning(ow_sim *sim, ow_script_fx *fx)
 }
 
 /* The shaft's six force fields: arcs across the first one that is not yet more
- * than a hundred meters above him and whose counter says that it holds. */
+ * than a hundred meters above him and whose counter says that it holds. It
+ * crackles as long as there is an arc, straight above or below the listener. */
 static void fx_fields(ow_sim *sim, ow_script_fx *fx)
 {
     static const int32_t RING[5][2] = {{0, 653}, {621, 202}, {384, -528}, {-384, -528}, {-621, 202}}; /* 0x529A74 */
     static const int32_t HEIGHTS[6] = {5605, 4583, 3560, 2537, 1515, 492}; /* 0x529A9C */
     const int32_t z = sim->players[sim->local_player_slot].pos[2] / 32;
+    const int arc = fx_bolts_age(sim, fx, 0);
     int32_t field = -1, i;
-    (void)fx_bolts_age(sim, fx);
     for (i = 0; i < 6 && field < 0; i++)
         if (HEIGHTS[i] - z < 100 && sim->counters[i] < 2) field = i;
-    /* the crackling (0x99) goes on as long as there is an arc */
+    if (arc) {
+        /* Once none is left the original takes the height from a register that holds
+         * how many frames there have been, up to 301 (0x484B27, 0x47A9D5). */
+        const int32_t frames = (int32_t)((sim->tick + 299u) % 301u) + 1;
+        const int32_t at[3]  = {sim->ear[0], sim->ear[1], (field < 0 ? frames : HEIGHTS[field]) * 32};
+        ow_sound(sim, 0x99, 1, OW_SOUND_AS_IT_IS, at);
+    } else {
+        ow_sound_end(sim, 0x99, OW_SOUND_NOBODY);
+    }
     fx->wait -= fx_ticks(sim);
     if (fx->wait <= 0) {
         int32_t from[3], to[3], a, b;

@@ -14,17 +14,7 @@ static const int32_t HUMS[3] = {0, 640, -26080};
 
 static void door_sound(ow_sim *sim, int32_t sound, const int32_t *pos)
 {
-    ow_sim_audio_event ev;
-    memset(&ev, 0, sizeof ev);
-    ev.kind        = OW_SFX_EVT_MISSION;
-    ev.sfx_id      = sound;
-    ev.vol_pct     = 100;
-    ev.source_slot = -1;
-    if (pos != NULL) {
-        ev.positional = 1;
-        memcpy(ev.pos, pos, sizeof ev.pos);
-    }
-    ow_sim_push_audio_event(sim, &ev);
+    ow_sound(sim, sound, OW_SOUND_NOBODY, OW_SOUND_AS_IT_IS, pos);
 }
 
 static uint8_t *door_node(ow_sim *sim, uint32_t node)
@@ -120,7 +110,7 @@ int ow_door_open(ow_sim *sim, int32_t number)
     if (begins) {
         static const int32_t nowhere[3] = {0, 0, 0};
         if (door_is_at(at, HUMS))
-            door_sound(sim, 0x5C, at);
+            ow_sound(sim, 0x5C, OW_DOOR_HUM, OW_SOUND_AS_IT_IS, at);
         else if (door_is_at(at, nowhere))
             door_sound(sim, 0x7F, NULL);
         else
@@ -132,7 +122,10 @@ int ow_door_open(ow_sim *sim, int32_t number)
 static void door_shut_sound(ow_sim *sim, int32_t number)
 {
     const int32_t *at = door_heard(&sim->doors, number);
-    if (!door_is_at(at, HUMS)) door_sound(sim, 0x6E, at); /* that one just stops humming */
+    if (door_is_at(at, HUMS))
+        ow_sound_end(sim, 0x5C, OW_DOOR_HUM);
+    else
+        door_sound(sim, 0x6E, at);
 }
 
 int ow_door_shut(ow_sim *sim, int32_t number)
@@ -212,8 +205,8 @@ void ow_key_take(ow_sim *sim, int slot)
 
 /* It goes up a unit a tick for as long as he stands on it, and stays where it
  * is when he leaves it. On its way it sets the mission's first four flags, and
- * near the top the doors 0 and 1 open and stay so. (It hums all the while,
- * sound 0x88, which the port does not play yet.) */
+ * near the top the doors 0 and 1 open and stay so. It hums all the while,
+ * wherever the listener is. */
 static void lift_flag(ow_sim *sim)
 {
     const int32_t flag = sim->doors.lift_stage++;
@@ -236,7 +229,9 @@ void ow_lift_ride(ow_sim *sim)
     }
     if (d->lift_stage == 3 && d->lift_way >= 10784) lift_flag(sim);
     if (d->lift_way > 10816) d->lift_way = 10816;
-    if (!ow_dpc_node_place(&sim->dpc, d->lift_node, pos)) return;
-    pos[2] = d->lift_from + d->lift_way;
-    ow_dpc_move_node(&sim->dpc, d->lift_node, NULL, pos);
+    if (ow_dpc_node_place(&sim->dpc, d->lift_node, pos)) {
+        pos[2] = d->lift_from + d->lift_way;
+        ow_dpc_move_node(&sim->dpc, d->lift_node, NULL, pos);
+    }
+    ow_sound(sim, 0x88, 1, OW_SOUND_AS_IT_IS, sim->ear);
 }

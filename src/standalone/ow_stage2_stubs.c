@@ -348,6 +348,11 @@ void ow_ai_picture(ow_sim *sim, const ow_anim_view *view, ow_anim_clock *clock)
     (void)sim; (void)view; (void)clock;
 }
 
+void ow_ai_noises(ow_sim *sim)
+{
+    (void)sim;
+}
+
 void ow_ai_wings(ow_sim *sim)
 {
     (void)sim;
@@ -459,6 +464,16 @@ void ow_ai_reset_target_scan(ow_sim *sim, uint32_t ui)
 {
     (void)sim;
     (void)ui;
+}
+
+void ow_ai_touched(ow_sim *sim, uint32_t ui, int member, const ow_ai_hit *hit)
+{
+    (void)sim; (void)ui; (void)member; (void)hit;
+}
+
+void ow_ai_carry(ow_sim *sim, uint32_t ui, int member, const int32_t pos[3])
+{
+    (void)sim; (void)ui; (void)member; (void)pos;
 }
 
 void ow_ai_hurt(ow_sim *sim, uint32_t ui, int member, const ow_ai_hit *hit)
@@ -679,6 +694,12 @@ int ow_audio_bridge_on_mission_load(ow_audio_bridge *bridge, const ow_sim *sim,
 {
     (void)bridge; (void)sim; (void)audio;
     return 0;
+}
+
+void ow_audio_bridge_quiet(ow_audio_bridge *bridge, struct ow_audio_ctx *audio)
+{
+    (void)bridge;
+    (void)audio;
 }
 
 int ow_audio_bridge_sync(ow_audio_bridge *bridge, ow_sim *sim,

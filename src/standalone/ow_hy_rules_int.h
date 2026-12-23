@@ -54,7 +54,11 @@ void hyr_steer_at_target(ow_hy_rule_ctx *c, int32_t kind, int32_t actor, int8_t 
 void hyr_go(ow_hy_rule_ctx *c, int32_t most, int32_t turn_speed, int32_t speed);
 
 /* sound_play (0x4AE6B4) where the actor is */
+/* One of his sounds begins where he is, or the ones that have begun go along with him. */
 void hyr_sound(const ow_hy_rule_ctx *c, int32_t id);
+void hyr_sounds_go(const ow_hy_rule_ctx *c, const uint8_t *ids, int count);
+/* Whatever else is asked of the sounds */
+void hyr_voice(const ow_hy_rule_ctx *c, ow_hy_voice voice, int32_t id, const int32_t pos[3]);
 /* Below the world's floor: he dies there or stands on it, as the mission has
  * it. 1 when he is dead. */
 int hyr_floor_death(ow_hy_rule_ctx *c);

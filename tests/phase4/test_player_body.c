@@ -1,13 +1,15 @@
 /* test_player_body.c - what stops a player's body, and how (0x4EAFF0:
- * ow_col_part_collide_world and ow_col_collide_crowd in ow_collide.c), against
- * outwars.exe
+ * ow_col_part_collide_world and ow_col_collide_crowd in ow_collide.c), and
+ * where a suit's motion puts what is solid of it (0x41580C:
+ * ow_body_motion_joint in ow_body_core.c), against outwars.exe
  *
  * tools/emulate_player_body.py puts a player among the models of the suits and
- * the units, and in the levels of all missions, and prints
- * player_body_golden.h; this makes the same scenes from the same seed and
- * compares the hashes of what stops him. It needs the game's files, so without
- * OW_TEST_GAME_DIR it is skipped. With OW_BODY_ROWS=others or levels the
- * records go to stdout as the tool's --rows prints them. */
+ * the units, and in the levels of all missions, plays the suits' motions, and
+ * prints player_body_golden.h; this makes the same scenes from the same seed
+ * and compares the hashes. It needs the game's files, so without
+ * OW_TEST_GAME_DIR it is skipped. With OW_BODY_ROWS=others, levels or motions
+ * the records go to stdout as the tool's --rows prints them. */
+#include "standalone/ow_body_core.h"
 #include "standalone/ow_collide.h"
 #include "standalone/ow_dpc_walk.h"
 #include "standalone/ow_game.h"
@@ -207,6 +209,48 @@ static void in_level(ow_game *game, const char *mission, uint32_t want)
     end(mission, want);
 }
 
+/* Joint 1 of the suits, in every motion at every time. Where its way back from
+ * the last frame divides evenly the original can lose a unit: that is left out. */
+static void in_motion(ow_game *game)
+{
+    static const int32_t rates[4] = {8, 11, 5, 4};
+    const ow_sim *sim = ow_game_sim(game);
+    int32_t time;
+    int sex, clip, i, k, n = 0;
+    if (ow_game_load_mission(game, "Mik01", NULL, 1u) != 0) { /* a network mission does not need them */
+        fprintf(stderr, "FAIL no motions\n");
+        g_bad++;
+        return;
+    }
+    begin("motions");
+    for (sex = 0; sex < 2; sex++) {
+        for (clip = 0; clip < 30; clip++) {
+            const ow_mc_motion *const motion = &sim->suit_motion[sex][clip];
+            const int32_t frames = (int32_t)motion->frame_count;
+            for (i = 0; i < 4; i++) {
+                const int32_t period = (frames * 2 - 1) * 8 / rates[i];
+                for (time = -9; time < period + 4; time++) {
+                    ow_col_joint joint;
+                    int32_t now;
+                    for (k = 0; k < 3; k++) joint.angles[k] = (int16_t)span(700);
+                    for (k = 0; k < 3; k++) joint.pos[k] = (int16_t)span(700);
+                    now = ow_body_motion_joint(&joint, motion, clip, time, rates[i]);
+                    if (now > 0 && now % 2 && now / (16 / rates[i]) >= frames - 1 && period > 4)
+                        for (k = 0; k < 3; k++)
+                            if ((motion->frames[0].root_pos[k] - motion->frames[frames - 1].root_pos[k]) % (period - 2) == 0)
+                                joint.pos[k] = 0;
+                    if (g_rows) printf("motions %d", n++);
+                    for (k = 0; k < 3; k++) put(joint.angles[k]);
+                    for (k = 0; k < 3; k++) put(joint.pos[k]);
+                    put(now);
+                    if (g_rows) putchar('\n');
+                }
+            }
+        }
+    }
+    end("the motions", motions_golden);
+}
+
 static void load_models(const ow_game *game)
 {
     int i;
@@ -257,6 +301,7 @@ int main(void)
     for (i = 0; i < MODELS; i++) ow_dpc_free(&g_models[i]);
     for (m = 0; m < sizeof level_golden / sizeof level_golden[0]; m++)
         in_level(game, level_golden[m].mission, level_golden[m].want);
+    in_motion(game);
     ow_game_destroy(game);
     fprintf(getenv("OW_BODY_ROWS") != NULL ? stderr : stdout, "test_player_body: %s\n", g_bad ? "failed" : "passed");
     return g_bad != 0;

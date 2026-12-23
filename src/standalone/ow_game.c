@@ -1419,12 +1419,10 @@ int ow_game_step(ow_game *game, uint32_t dt_ms)
         (void)ow_net_session_step(game->net_session, &game->sim, dt_ms);
     }
 
+    if (game->audio_muted) game->sim.audio_event_count = 0u; /* nor are they heard later */
 #if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
     if (game->audio != NULL && game->sim.loaded && !game->audio_muted) {
-        if (!ow_audio_bridge_sync(game->audio_bridge, &game->sim, game->audio, dt_ms)) {
-            int32_t cues[OW_SIM_AUDIO_QUEUE_CAP];
-            (void)ow_sim_drain_audio_cues(&game->sim, cues, OW_SIM_AUDIO_QUEUE_CAP);
-        }
+        (void)ow_audio_bridge_sync(game->audio_bridge, &game->sim, game->audio, dt_ms);
     }
 #else
     if (game->audio_bridge != NULL && game->sim.loaded && !game->audio_muted) {
@@ -1674,6 +1672,9 @@ void ow_game_set_audio_muted(ow_game *game, int muted)
     if (game->audio != NULL) {
         ow_audio_set_device_paused(game->audio, game->audio_muted);
     }
+    if (muted) ow_audio_bridge_quiet(game->audio_bridge, game->audio);
+#else
+    if (muted) ow_audio_bridge_quiet(game->audio_bridge, NULL);
 #endif
 }
 

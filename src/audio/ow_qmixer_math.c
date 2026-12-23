@@ -62,75 +62,49 @@ static void cross_vec3(const float a[3], const float b[3], float out[3])
 
 void ow_qmix_sync_listener(ow_qmix_listener_state *dst, const ow_p3_listener *src)
 {
-    static const int32_t k_fwd_in[3] = { 0, 4096, 0 }; /* 0x52D164 */
-    static const int32_t k_up_in[3]  = { 0, 0, 4096 }; /* 0x52D170 */
-    int32_t rot_fwd[3];
-    int32_t rot_up[3];
+    static const int32_t k_down_in[3]  = { 0, 4096, 0 }; /* 0x52D164 */
+    static const int32_t k_ahead_in[3] = { 0, 0, 4096 }; /* 0x52D170 */
+    int32_t down[3] = { 0, 0, 0 };
+    int32_t ahead[3] = { 0, 0, 0 };
     float right_raw[3];
+    int k;
 
     if (!dst) {
         return;
     }
     memset(dst, 0, sizeof(*dst));
-    if (!src) {
-        dst->fwd[0] = 0.0f;  dst->fwd[1] = -1.0f; dst->fwd[2] = 0.0f;
-        dst->up[0]  = 0.0f;  dst->up[1]  = 0.0f;  dst->up[2]  = 1.0f;
-        dst->fwd_unit[1]   = -1.0f;
-        dst->up_unit[2]    = 1.0f;
-        dst->right_unit[0] = -1.0f;
-        dst->used_fallback = 1;
-        dst->synced        = 1;
-        return;
+    dst->synced = 1;
+    if (src) {
+        dst->master_vol = src->master_vol;
+        for (k = 0; k < 3; k++) {
+            dst->pos[k] = (float)(-((double)src->offset[k] * OW_QMIX_POS_SCALE));
+        }
+        ow_qmix_mat3_mul_vec_t(src->basis, k_down_in, down);
+        ow_qmix_mat3_mul_vec_t(src->basis, k_ahead_in, ahead);
     }
 
-    dst->master_vol = src->master_vol;
-    dst->pos[0] = (float)(-((double)src->offset[0] * OW_QMIX_POS_SCALE));
-    dst->pos[1] = (float)(-((double)src->offset[1] * OW_QMIX_POS_SCALE));
-    dst->pos[2] = (float)(-((double)src->offset[2] * OW_QMIX_POS_SCALE));
-
-    ow_qmix_mat3_mul_vec_t(src->basis, k_fwd_in, rot_fwd);
-    ow_qmix_mat3_mul_vec_t(src->basis, k_up_in,  rot_up);
-
-    if (rot_fwd[0] == 0 && rot_fwd[1] == 0 && rot_fwd[2] == 0) {
-        /* Exact 0x4D085B..0x4D087B fallback: up=(0,0,1), fwd=(0,-1,0) */
-        dst->up[0]  = 0.0f;  dst->up[1]  = 0.0f;  dst->up[2]  = 1.0f;
-        dst->fwd[0] = 0.0f;  dst->fwd[1] = -1.0f; dst->fwd[2] = 0.0f;
+    if (down[0] == 0 && down[1] == 0 && down[2] == 0) {
+        /* 0x4D085B to 0x4D087B */
+        dst->front[2] = 1.0f;
+        dst->up[1] = -1.0f;
         dst->used_fallback = 1;
     } else {
-        dst->fwd[0] = (float)(-rot_fwd[0]) * OW_QMIX_BASIS_SCALE;
-        dst->fwd[1] = (float)(-rot_fwd[1]) * OW_QMIX_BASIS_SCALE;
-        dst->fwd[2] = (float)(-rot_fwd[2]) * OW_QMIX_BASIS_SCALE;
-
-        dst->up[0]  = (float)(rot_up[0]) * OW_QMIX_BASIS_SCALE;
-        dst->up[1]  = (float)(rot_up[1]) * OW_QMIX_BASIS_SCALE;
-        dst->up[2]  = (float)(rot_up[2]) * OW_QMIX_BASIS_SCALE;
-        dst->used_fallback = 0;
-    }
-
-    if (!normalize_vec3(dst->fwd, dst->fwd_unit)) {
-        dst->fwd_unit[0] = 0.0f;
-        dst->fwd_unit[1] = -1.0f;
-        dst->fwd_unit[2] = 0.0f;
-    }
-    if (!normalize_vec3(dst->up, dst->up_unit)) {
-        dst->up_unit[0] = 0.0f;
-        dst->up_unit[1] = 0.0f;
-        dst->up_unit[2] = 1.0f;
-    }
-
-    cross_vec3(dst->fwd_unit, dst->up_unit, right_raw);
-    if (!normalize_vec3(right_raw, dst->right_unit)) {
-        /* Degenerate parallel fwd/up fallback */
-        float alt_up[3] = { 0.0f, 1.0f, 0.0f };
-        cross_vec3(dst->fwd_unit, alt_up, right_raw);
-        if (!normalize_vec3(right_raw, dst->right_unit)) {
-            dst->right_unit[0] = 1.0f;
-            dst->right_unit[1] = 0.0f;
-            dst->right_unit[2] = 0.0f;
+        for (k = 0; k < 3; k++) {
+            dst->front[k] = (float)ahead[k] * OW_QMIX_BASIS_SCALE;
+            dst->up[k]    = (float)(-down[k]) * OW_QMIX_BASIS_SCALE;
         }
     }
 
-    dst->synced = 1;
+    if (!normalize_vec3(dst->front, dst->front_unit)) {
+        dst->front_unit[2] = 1.0f;
+    }
+    if (!normalize_vec3(dst->up, dst->up_unit)) {
+        dst->up_unit[1] = -1.0f;
+    }
+    cross_vec3(dst->front_unit, dst->up_unit, right_raw);
+    if (!normalize_vec3(right_raw, dst->right_unit)) {
+        dst->right_unit[0] = 1.0f; /* front and up are parallel */
+    }
 }
 
 void ow_qmix_source_position(const ow_qmix_listener_state *listener,
@@ -231,19 +205,16 @@ int ow_qmix_compute_volume(int32_t master_vol,
         /* Mode A: QMixer distance mapping (0x4D0D09..0x4D0D84), skip manual rolloff */
         float dm_min = (float)((double)(uint32_t)pkt->min_dist * OW_QMIX_MIN_DIST_SCALE);
         float dm_scale = pkt->scale_f32;
-        float eff_scale = (dm_scale > 0.0f) ? dm_scale : 1.0f;
 
         out_res->use_distance_mapping = 1;
         out_res->dm_min_dist          = dm_min;
         out_res->dm_max_dist          = OW_QMIX_DIST_MAP_MAX;
         out_res->dm_scale             = dm_scale;
 
+        /* What the library makes of it, measured with QMIXER.DLL under emulation */
         if (polar_distance > dm_min) {
-            if (dm_min > 1e-6f) {
-                dm_atten = dm_min / (dm_min + eff_scale * (polar_distance - dm_min));
-            } else {
-                dm_atten = 1.0f / (1.0f + eff_scale * polar_distance);
-            }
+            const float less = dm_min + dm_scale * (polar_distance - dm_min);
+            dm_atten = (less > 0.0f) ? dm_min / less : 0.0f;
             if (dm_atten < 0.0f) dm_atten = 0.0f;
             if (dm_atten > 1.0f) dm_atten = 1.0f;
         }

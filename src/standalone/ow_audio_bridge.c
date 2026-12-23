@@ -1,16 +1,20 @@
-/* OpenOutwars Stage 2: 3D Positional Audio, Music & WebAudio JSON Bridge.
+/* OpenOutwars: what the simulation asks of the sounds (ow_sounds.h) gets to the
+ * mixer (src/audio), and to the browser.
  *
- * Bridges deterministic simulation audio cues (sim->audio_events & sim->audio_queue)
- * and continuous thruster/glider loops to:
- *   1. Native Phase 3 3D QMixer/SDL3 audio (`ow_audio_ctx`, .GRY banks, Track02..31.ogg)
- *   2. Compact JSON cue stream (`ow_audio_bridge_drain_web_events_json`) for browser
- *      WebAudio spatial playback in `web/shell_hud_audio.js`.
- */
+ *   - 0x4AE6B4 sound_play                               ab_request
+ *   - 0x4CCDE0 sound_submit, 0x4CCCD8 sound_update      ab_begins, ab_goes
+ *   - 0x4CD044 sound_stop_request                       ab_ends
+ *   - 0x4CD22C sound_sweep                              ab_sweep
+ *   - 0x4B631C sound_play_named                         ab_speech
+ *
+ * The browser has no samples yet: it gets the requests as JSON and makes a tone
+ * for each sort of sound (web/shell_hud_audio.js). */
 
 #include "standalone/ow_render_scene.h"
 
 #include "standalone/ow_combat.h"
-#include "standalone/ow_marine.h"
+#include "standalone/ow_proj_core.h"
+#include "standalone/ow_sounds.h"
 
 #if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
 #include "audio/ow_audio.h"
@@ -22,54 +26,47 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifndef OW_PI_F
-#define OW_PI_F 3.14159265358979323846f
-#endif
+#define AB_HEARD     20   /* as many can be heard at once (0xFA2690) */
+#define AB_SPEECH    16   /* what is still to be said */
+#define AB_WEB       64
+#define AB_WEB_TONE  220  /* how long one of the browser's tones is taken to last, in milliseconds */
 
-#define OW_AB_WEB_QUEUE_CAP 64u
-#define OW_AB_KEY_JETPACK   0x4A455401
-#define OW_AB_KEY_GLIDER    0x474C4401
-#define OW_AB_LINE_SLOT     20000 /* of this and the next three: lines can overlap */
+typedef struct ab_web_event {
+    int32_t sfx_id;
+    int32_t positional;
+    int32_t pos[3];
+    float   dist;
+    float   pan;
+    int32_t vol_pct;
+} ab_web_event;
 
-typedef struct ow_ab_web_event {
-    uint32_t kind;
-    int32_t  sfx_id;
-    int32_t  param;
-    int32_t  positional;
-    int32_t  pos[3];
-    float    dist;
-    float    pan;
-    int32_t  vol_pct;
-} ow_ab_web_event;
+typedef struct ab_pair {
+    int32_t id, who; /* id -1: nobody */
+    int32_t left;    /* the browser's only */
+} ab_pair;
 
 struct ow_audio_bridge {
-    const ow_vfs   *vfs;
-    int32_t         master_vol; /* 0..65534 (65534 = 100%) */
-    int32_t         current_track;
-    int             music_cue_pending;
-    char            current_mission[OW_MIS_LABEL_CAP];
+    const ow_vfs *vfs;
+    int32_t       master_vol; /* 0..65534 (65534 = 100%) */
+    int32_t       current_track;
+    int           music_cue_pending;
 
-    /* Continuous flight loop tracking */
-    int             jetpack_playing;
-    int             glider_playing;
-    int             glider_stalled_prev;
-    uint32_t        jetpack_web_accum_ms;
-    uint32_t        glider_web_accum_ms;
-    int32_t         next_key;
-    uint32_t        lines; /* how many of the squadmates' have been played */
+    ab_pair       heard[AB_HEARD];
 
-    /* Last known listener snapshot for WebAudio pan/dist computation */
-    int32_t         listener_pos[3];
-    int32_t         listener_axes[9]; /* to the right, ahead and up, each 4096 long */
+    int32_t       speech[AB_SPEECH]; /* one after another; a woman's have 1 << 16 on top */
+    uint32_t      said, to_say;
+    int32_t       speaks; /* the place of the file that is being played, or -1 */
 
-    /* Pending WebAudio cue ring (drained by ow_audio_bridge_drain_web_events_json) */
-    uint32_t        web_count;
-    ow_ab_web_event web_queue[OW_AB_WEB_QUEUE_CAP];
+    /* From where it is heard */
+    int32_t       listener_pos[3];
+    int32_t       listener_axes[9]; /* to the right, ahead and up, each 4096 long */
+
+    uint32_t      web_count;
+    ab_web_event  web_queue[AB_WEB];
+    ab_pair       web_heard[AB_WEB];
 };
 
-/* ---------------------------------------------------------------------------
- * Mission Bank & Soundtrack Track Mapping
- * --------------------------------------------------------------------------- */
+/* ---- music ---------------------------------------------------------------- */
 
 static int ab_starts_with_ci(const char *s, const char *prefix)
 {
@@ -123,192 +120,222 @@ static int32_t ab_select_music_track(const ow_sim *sim)
     return 2;
 }
 
+/* ---- to the mixer --------------------------------------------------------- */
+
 #if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
-static const char *ab_select_mission_gry(const ow_sim *sim)
+
+static int32_t ab_find(const ow_audio_bridge *b, int32_t id, int32_t who)
 {
-    const char *m;
-    if (sim == NULL) return NULL;
-    m = sim->mission_name;
-    if (ab_starts_with_ci(m, "oasis2") || ab_starts_with_ci(m, "o2")) return "gry/o2.gry";
-    if (ab_starts_with_ci(m, "oasis5") || ab_starts_with_ci(m, "o5")) return "gry/o5.gry";
-    if (ab_starts_with_ci(m, "oasis7") || ab_starts_with_ci(m, "o7")) return "gry/o7.gry";
-    if (ab_starts_with_ci(m, "anub02") || ab_starts_with_ci(m, "a2")) return "gry/a2.gry";
-    if (ab_starts_with_ci(m, "rag01")  || ab_starts_with_ci(m, "r1")) return "gry/r1.gry";
-    if (ab_starts_with_ci(m, "rag02")  || ab_starts_with_ci(m, "r2")) return "gry/r2.gry";
-    if (ab_starts_with_ci(m, "rag06")  || ab_starts_with_ci(m, "r6")) return "gry/r6.gry";
-    if (ab_starts_with_ci(m, "jug01")  || ab_starts_with_ci(m, "j1")) return "gry/j1.gry";
-    if (ab_starts_with_ci(m, "dead04") || ab_starts_with_ci(m, "d4")) return "gry/d4.gry";
-    return NULL;
+    int32_t i;
+    for (i = 0; i < AB_HEARD; i++)
+        if (b->heard[i].id == id && b->heard[i].who == who) return i;
+    return -1;
 }
 
-/* Map typed audio event -> valid packed bank_sfx_id in bank 0 (oc.gry). */
-static int32_t ab_map_event_to_bank_sfx(const ow_audio_ctx *audio,
-                                        const ow_sim_audio_event *ev)
+/* Whoever is over makes room for another. */
+static void ab_sweep(ow_audio_bridge *b, const ow_audio_ctx *audio)
 {
-    const ow_gry_bank *b0 = ow_audio_get_gry_bank(audio, 0u);
-    uint32_t idx = 0u;
-
-    if (b0 == NULL || b0->num_sfx == 0u) {
-        return -1;
-    }
-
-    if (ev->sfx_id >= 0) {
-        /* Support either raw oc.gry SFX index or pre-packed (sfx<<16)|bank_id */
-        if ((ev->sfx_id & 0xFFFF0000) != 0) {
-            return ev->sfx_id;
-        }
-        idx = (uint32_t)ev->sfx_id % b0->num_sfx;
-        return (int32_t)(((idx & 0x7FFFu) << 16u) | (uint32_t)b0->bank_id);
-    }
-
-    switch (ev->kind) {
-    case OW_SFX_EVT_WEAPON:
-        switch (ev->param) {
-        case OW_WEAP_PULSE_RIFLE:     idx = 0u;  break;
-        case OW_WEAP_AUTO_RIFLE:      idx = 1u;  break;
-        case OW_WEAP_FRAG_GRENADE:    idx = 6u;  break;
-        case OW_WEAP_GUIDED_MISSILE:  idx = 8u;  break;
-        case OW_WEAP_FLECHETTE:       idx = 3u;  break;
-        case OW_WEAP_ROCKET_POD:      idx = 9u;  break;
-        case OW_WEAP_FLAMETHROWER:    idx = 14u; break;
-        case OW_WEAP_PLASMA_CANNON:   idx = 16u; break;
-        case OW_WEAP_NAPALM_GRENADE:  idx = 18u; break;
-        default:                      idx = (uint32_t)(ev->param >= 0 ? ev->param : 0) % 24u; break;
-        }
-        break;
-    case OW_SFX_EVT_EXPLOSION: idx = 26u; break;
-    case OW_SFX_EVT_HURT:      idx = 42u; break;
-    case OW_SFX_EVT_FALL:      idx = 0x49u; break; /* retail fall hurt SFX 0x49 */
-    case OW_SFX_EVT_JETPACK:   idx = 0x52u; break; /* retail jetpack SFX 0x52 */
-    case OW_SFX_EVT_GLIDER:    idx = 0x80u; break; /* retail glider stall warning 0x80 */
-    case OW_SFX_EVT_PICKUP:    idx = 52u; break;
-    case OW_SFX_EVT_FLAG:      idx = 56u; break;
-    case OW_SFX_EVT_UI:        idx = 60u; break;
-    case OW_SFX_EVT_MISSION:
-    default:                   idx = 64u; break;
-    }
-
-    idx %= b0->num_sfx;
-    return (int32_t)(((idx & 0x7FFFu) << 16u) | (uint32_t)b0->bank_id);
+    int32_t i;
+    for (i = 0; i < AB_HEARD; i++)
+        if (b->heard[i].id >= 0 && !ow_audio_channel_is_active(audio, i)) b->heard[i].id = -1;
 }
 
-static void ab_play_native_event(ow_audio_bridge *bridge, ow_audio_ctx *audio,
-                                 const ow_sim_audio_event *ev)
+static void ab_begins(ow_audio_bridge *b, ow_audio_ctx *audio, ow_p3_sound_packet *pkt, int32_t id, int32_t most)
 {
+    int32_t i = pkt->key != OW_SOUND_NOBODY ? ab_find(b, id, pkt->key) : -1, now = 0, room = -1;
+    if (i >= 0) { /* his is heard already, and is where he is now */
+        ow_audio_update_packet(audio, pkt);
+        return;
+    }
+    for (i = AB_HEARD - 1; i >= 0; i--) {
+        now += b->heard[i].id == id;
+        if (b->heard[i].id < 0) room = i;
+    }
+    if (now >= most || room < 0) return;
+    pkt->logical_ch = room;
+    if (!ow_audio_start_packet(audio, pkt)) return;
+    b->heard[room].id  = id;
+    b->heard[room].who = pkt->key;
+}
+
+static void ab_goes(const ow_audio_bridge *b, ow_audio_ctx *audio, const ow_p3_sound_packet *pkt, int32_t id)
+{
+    if (ab_find(b, id, pkt->key) >= 0) ow_audio_update_packet(audio, pkt);
+}
+
+static void ab_ends(ow_audio_bridge *b, ow_audio_ctx *audio, const ow_p3_sound_packet *pkt, int32_t id)
+{
+    int32_t i;
+    for (i = 0; i < AB_HEARD; i++) {
+        if (b->heard[i].id != id || (pkt->key != OW_SOUND_NOBODY && b->heard[i].who != pkt->key)) continue;
+        ow_audio_stop_packet(audio, pkt);
+        b->heard[i].id = -1;
+        if (pkt->key != OW_SOUND_NOBODY) return;
+    }
+}
+
+static void ab_request(ow_audio_bridge *b, ow_audio_ctx *audio, const ow_sim_audio_event *ev)
+{
+    int32_t bank, index;
+    const ow_sound_info *const sound = ow_sound_look_up(ev->sfx_id, &bank, &index);
     ow_p3_sound_packet pkt;
-    int32_t bank_sfx;
-
-    if (audio == NULL || ev == NULL || ev->kind == OW_SFX_EVT_NONE) {
-        return;
-    }
-    if (ev->kind == OW_SFX_EVT_VOICE) {
-        char file[OW_MARINE_LINE_FILE];
-        int32_t strings[3];
-        const int32_t slot = OW_AB_LINE_SLOT + (int32_t)(bridge->lines++ % 4u);
-        (void)ow_marine_line_show(ev->sfx_id, file, strings);
-        if (ow_audio_voice_load(audio, file, slot) >= 0)
-            (void)ow_audio_voice_play(audio, slot);
-        return;
-    }
-    bank_sfx = ab_map_event_to_bank_sfx(audio, ev);
-    if (bank_sfx < 0) {
-        return;
-    }
-
-    memset(&pkt, 0, sizeof(pkt));
-    pkt.bank_sfx_id = bank_sfx;
-    pkt.key         = (bridge->next_key++ & 0x7FFF) + 1;
-    pkt.logical_ch  = (int32_t)ev->kind;
-    pkt.vol_pct     = (ev->vol_pct > 0 && ev->vol_pct <= 100)
-                    ? ((ev->vol_pct >= 100) ? 99 : ev->vol_pct) : 99;
-    pkt.min_dist    = 300;
-    pkt.max_dist    = (ev->kind == OW_SFX_EVT_EXPLOSION) ? 28000 : 16000;
-    pkt.scale_f32   = 1.0f;
-    pkt.has_pos     = ev->positional ? 1 : 0;
-    pkt.pos[0]      = ev->pos[0];
-    pkt.pos[1]      = ev->pos[1];
-    pkt.pos[2]      = ev->pos[2];
-    pkt.flags       = ev->positional ? OW_QMIX_FLAG_CULL_AT_MAX : OW_QMIX_FLAG_NON_POSITIONAL;
-
-    (void)ow_audio_start_packet(audio, &pkt);
+    if (sound == NULL || ev->muffled) return;
+    memset(&pkt, 0, sizeof pkt);
+    pkt.bank_sfx_id = index << 16 | bank;
+    pkt.key         = ev->who;
+    pkt.vol_pct     = ev->loud;
+    pkt.min_dist    = ev->near_by;
+    pkt.max_dist    = ev->far;
+    pkt.scale_f32   = ev->fades;
+    pkt.has_pos     = ev->positional;
+    memcpy(pkt.pos, ev->pos, sizeof pkt.pos);
+    if (ev->op == OW_SOUND_ENDS)
+        ab_ends(b, audio, &pkt, ev->sfx_id);
+    else if (ev->op == OW_SOUND_GOES)
+        ab_goes(b, audio, &pkt, ev->sfx_id);
+    else
+        ab_begins(b, audio, &pkt, ev->sfx_id, sound->most);
 }
-#endif
 
-/* ---------------------------------------------------------------------------
- * WebAudio Spatial Event Ring Buffer Helpers
- * --------------------------------------------------------------------------- */
-
-static void ab_push_web_event(ow_audio_bridge *bridge, const ow_sim_audio_event *ev)
+/* All voices share one channel of the mixer, on which they wait for each other. */
+static void ab_speech(ow_audio_bridge *b, ow_audio_ctx *audio)
 {
-    ow_ab_web_event w;
-    float dist = 0.0f;
-    float pan  = 0.0f;
+    if (b->speaks >= 0 && ow_audio_voice_is_done(audio)) {
+        ow_audio_voice_free(audio, b->speaks);
+        b->speaks = -1;
+    }
+    while (b->speaks < 0 && b->said != b->to_say) {
+        const int32_t what = b->speech[b->said++ % AB_SPEECH], slot = 600;
+        char file[OW_VOICE_FILE];
+        if (!ow_voice_file(what & 0xFFFF, what >> 16, file)) continue;
+        b->speaks = ow_audio_voice_load(audio, file, slot);
+        if (b->speaks >= 0) (void)ow_audio_voice_play(audio, slot);
+    }
+}
 
-    if (bridge == NULL || ev == NULL || ev->kind == OW_SFX_EVT_NONE) {
+static void ab_hush(ow_audio_bridge *b, ow_audio_ctx *audio)
+{
+    if (b->speaks >= 0) {
+        ow_audio_voice_stop(audio);
+        ow_audio_voice_free(audio, b->speaks);
+    }
+    b->speaks = -1;
+    b->said   = b->to_say;
+}
+
+static void ab_voice(ow_audio_bridge *b, ow_audio_ctx *audio, const ow_sim *sim, const ow_sim_audio_event *ev)
+{
+    if (ev->op == OW_SOUND_ENDS) {
+        ab_hush(b, audio);
         return;
     }
+    if (b->to_say - b->said >= AB_SPEECH) b->said++;
+    b->speech[b->to_say++ % AB_SPEECH] = ev->sfx_id | (sim->player.combat.gender != 0 ? 1 << 16 : 0);
+}
 
-    if (ev->positional) {
-        float dx = (float)((int64_t)ev->pos[0] - (int64_t)bridge->listener_pos[0]);
-        float dy = (float)((int64_t)ev->pos[1] - (int64_t)bridge->listener_pos[1]);
-        float dz = (float)((int64_t)ev->pos[2] - (int64_t)bridge->listener_pos[2]);
-        const int32_t *right = bridge->listener_axes;
-        dist = sqrtf(dx * dx + dy * dy + dz * dz);
-        if (!isfinite(dist) || dist < 0.0f) {
-            dist = 0.0f;
-        } else if (dist > 1e9f) {
-            dist = 1e9f;
-        }
-        if (dist > 1.0f) {
-            pan = (dx * (float)right[0] + dy * (float)right[1] + dz * (float)right[2]) / (4096.0f * dist);
-            if (!isfinite(pan)) pan = 0.0f;
-            if (pan < -1.0f) pan = -1.0f;
-            if (pan > 1.0f)  pan = 1.0f;
-        }
+static void ab_listen(const ow_audio_bridge *b, ow_audio_ctx *audio)
+{
+    const int32_t *axes = b->listener_axes;
+    ow_p3_listener lst;
+    int k;
+    memset(&lst, 0, sizeof lst);
+    /* The mixer takes the view's offset, which is the camera's place with the
+     * other sign (0x4AE960), and its basis: to the right, down and ahead. */
+    for (k = 0; k < 3; k++) {
+        lst.offset[k]    = b->listener_pos[k] == INT32_MIN ? INT32_MAX : -b->listener_pos[k];
+        lst.basis[k]     = axes[k];
+        lst.basis[3 + k] = -axes[6 + k];
+        lst.basis[6 + k] = axes[3 + k];
     }
+    lst.master_vol = b->master_vol;
+    ow_audio_refresh_listener(audio, &lst);
+    (void)ow_audio_cd_command(audio, OW_CD_CMD_STATUS, 0);
+}
 
-    memset(&w, 0, sizeof(w));
-    w.kind       = ev->kind;
+#endif /* OW_STANDALONE_HAVE_AUDIO */
+
+/* ---- to the browser ------------------------------------------------------- */
+
+/* What sort of tone it makes for that sound, or NULL: it has none for what goes
+ * on and on */
+static const char *ab_web_kind(int32_t id)
+{
+    static const struct {
+        uint8_t     id;
+        const char *kind;
+    } kinds[] = {
+        {0x47, "ui"},        {0x48, "explosion"}, {0x49, "fall"},      {0x4A, "weapon"},    {0x4B, "explosion"},
+        {0x4C, "explosion"}, {0x4D, "explosion"}, {0x4E, "explosion"}, {0x4F, "explosion"}, {0x50, "weapon"},
+        {0x52, "jetpack"},   {0x54, "explosion"}, {0x58, "mission"},   {0x5A, "mission"},   {0x5E, "pickup"},
+        {0x5F, "ui"},        {0x60, "pickup"},    {0x61, "ui"},        {0x62, "weapon"},    {0x63, "pickup"},
+        {0x65, "pickup"},    {0x66, "ui"},        {0x67, "mission"},   {0x68, "pickup"},    {0x69, "explosion"},
+        {0x6E, "mission"},   {0x74, "weapon"},    {0x7A, "ui"},        {0x7F, "mission"},   {0x80, "glider"},
+        {0x97, "weapon"},    {0x9D, "weapon"}
+    };
+    size_t i;
+    for (i = 0u; i < sizeof kinds / sizeof kinds[0]; i++)
+        if (kinds[i].id == id) return kinds[i].kind;
+    if ((id >= 0x22 && id < 0x2E) || (id >= 0x34 && id < 0x47)) return "weapon";
+    return id < 0x34 ? "hurt" : NULL;
+}
+
+/* Whether as many of it as there can be are still heard */
+static int ab_web_is_heard(ow_audio_bridge *b, const ow_sim_audio_event *ev)
+{
+    int32_t bank, index, now = 0;
+    const ow_sound_info *const sound = ow_sound_look_up(ev->sfx_id, &bank, &index);
+    size_t i, room = 0u;
+    if (sound == NULL) return 1;
+    for (i = 0u; i < AB_WEB; i++) {
+        const ab_pair *p = &b->web_heard[i];
+        if (p->left < b->web_heard[room].left) room = i;
+        if (p->left <= 0 || p->id != ev->sfx_id) continue;
+        if (ev->who != OW_SOUND_NOBODY && p->who == ev->who) return 1;
+        now++;
+    }
+    if (now >= sound->most) return 1;
+    b->web_heard[room].id   = ev->sfx_id;
+    b->web_heard[room].who  = ev->who;
+    b->web_heard[room].left = AB_WEB_TONE;
+    return 0;
+}
+
+static void ab_push_web_event(ow_audio_bridge *b, const ow_sim_audio_event *ev)
+{
+    ab_web_event w;
+    if (ev->voice != 0u || ev->op != OW_SOUND_BEGINS || ab_web_kind(ev->sfx_id) == NULL || ab_web_is_heard(b, ev)) return;
+    memset(&w, 0, sizeof w);
     w.sfx_id     = ev->sfx_id;
-    w.param      = ev->param;
-    w.positional = ev->positional ? 1 : 0;
-    w.pos[0]     = ev->pos[0];
-    w.pos[1]     = ev->pos[1];
-    w.pos[2]     = ev->pos[2];
-    w.dist       = dist;
-    w.pan        = pan;
-    w.vol_pct    = (ev->vol_pct > 0 && ev->vol_pct <= 100) ? ev->vol_pct : 100;
-
-    if (bridge->web_count < OW_AB_WEB_QUEUE_CAP) {
-        bridge->web_queue[bridge->web_count++] = w;
-    } else {
-        memmove(&bridge->web_queue[0], &bridge->web_queue[1],
-                (OW_AB_WEB_QUEUE_CAP - 1u) * sizeof(ow_ab_web_event));
-        bridge->web_queue[OW_AB_WEB_QUEUE_CAP - 1u] = w;
+    w.positional = ev->positional != 0;
+    memcpy(w.pos, ev->pos, sizeof w.pos);
+    w.vol_pct    = ev->loud == OW_SOUND_AS_IT_IS ? 100 : ev->loud;
+    if (ev->positional) {
+        const float dx = (float)((int64_t)ev->pos[0] - (int64_t)b->listener_pos[0]);
+        const float dy = (float)((int64_t)ev->pos[1] - (int64_t)b->listener_pos[1]);
+        const float dz = (float)((int64_t)ev->pos[2] - (int64_t)b->listener_pos[2]);
+        const int32_t *right = b->listener_axes;
+        w.dist = sqrtf(dx * dx + dy * dy + dz * dz);
+        if (w.dist > 1.0f) {
+            w.pan = (dx * (float)right[0] + dy * (float)right[1] + dz * (float)right[2]) / (4096.0f * w.dist);
+            if (w.pan < -1.0f) w.pan = -1.0f;
+            if (w.pan > 1.0f) w.pan = 1.0f;
+        }
     }
+    if (b->web_count >= AB_WEB) {
+        memmove(&b->web_queue[0], &b->web_queue[1], (AB_WEB - 1u) * sizeof b->web_queue[0]);
+        b->web_count = AB_WEB - 1u;
+    }
+    b->web_queue[b->web_count++] = w;
 }
 
-static const char *ab_kind_name(uint32_t kind)
+/* ---- the interface -------------------------------------------------------- */
+
+static void ab_forget(ow_audio_bridge *b)
 {
-    switch (kind) {
-    case OW_SFX_EVT_MISSION:   return "mission";
-    case OW_SFX_EVT_WEAPON:    return "weapon";
-    case OW_SFX_EVT_EXPLOSION: return "explosion";
-    case OW_SFX_EVT_HURT:      return "hurt";
-    case OW_SFX_EVT_FALL:      return "fall";
-    case OW_SFX_EVT_JETPACK:   return "jetpack";
-    case OW_SFX_EVT_GLIDER:    return "glider";
-    case OW_SFX_EVT_PICKUP:    return "pickup";
-    case OW_SFX_EVT_FLAG:      return "flag";
-    case OW_SFX_EVT_UI:        return "ui";
-    case OW_SFX_EVT_VOICE:     return "voice";
-    default:                   return "none";
-    }
+    size_t i;
+    for (i = 0u; i < AB_HEARD; i++) b->heard[i].id = -1;
+    memset(b->web_heard, 0, sizeof b->web_heard);
 }
-
-/* ---------------------------------------------------------------------------
- * Public API
- * --------------------------------------------------------------------------- */
 
 int ow_audio_bridge_init(ow_audio_bridge **out_bridge, const ow_vfs *vfs)
 {
@@ -319,10 +346,10 @@ int ow_audio_bridge_init(ow_audio_bridge **out_bridge, const ow_vfs *vfs)
     b = (ow_audio_bridge *)calloc(1u, sizeof(ow_audio_bridge));
     if (b == NULL) return -1;
 
-    b->vfs           = vfs;
-    b->master_vol    = 65534;
-    b->current_track = 0;
-    b->next_key      = 1;
+    b->vfs        = vfs;
+    b->master_vol = 65534;
+    b->speaks     = -1;
+    ab_forget(b);
 
     *out_bridge = b;
     return 0;
@@ -331,6 +358,21 @@ int ow_audio_bridge_init(ow_audio_bridge **out_bridge, const ow_vfs *vfs)
 void ow_audio_bridge_shutdown(ow_audio_bridge *bridge)
 {
     free(bridge);
+}
+
+void ow_audio_bridge_quiet(ow_audio_bridge *bridge, struct ow_audio_ctx *audio)
+{
+    if (bridge == NULL) return;
+    ab_forget(bridge);
+    bridge->web_count = 0u;
+#if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
+    if (audio != NULL) {
+        ow_audio_flush_channels(audio, -1);
+        ab_hush(bridge, audio);
+    }
+#else
+    (void)audio;
+#endif
 }
 
 int ow_audio_bridge_on_mission_load(ow_audio_bridge *bridge, const ow_sim *sim,
@@ -342,23 +384,18 @@ int ow_audio_bridge_on_mission_load(ow_audio_bridge *bridge, const ow_sim *sim,
     }
 
     track = ab_select_music_track(sim);
-    bridge->current_track       = track;
-    bridge->music_cue_pending   = 1;
-    bridge->jetpack_playing     = 0;
-    bridge->glider_playing      = 0;
-    bridge->glider_stalled_prev = 0;
-    snprintf(bridge->current_mission, sizeof(bridge->current_mission), "%s",
-             sim->mission_name[0] ? sim->mission_name : "unknown");
+    bridge->current_track     = track;
+    bridge->music_cue_pending = 1;
+    ow_audio_bridge_quiet(bridge, audio);
 
 #if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
     if (audio != NULL) {
-        const char *m_gry = ab_select_mission_gry(sim);
-        ow_audio_flush_channels(audio, -1);
+        const char *bank = ow_sound_bank(sim->mission.environment_stem);
         if (ow_audio_get_gry_bank(audio, 0u) == NULL) {
             (void)ow_audio_load_gry_bank(audio, 0u, "gry/oc.gry");
         }
-        if (m_gry != NULL) {
-            (void)ow_audio_load_gry_bank(audio, 1u, m_gry);
+        if (bank != NULL) {
+            (void)ow_audio_load_gry_bank(audio, 1u, bank);
         } else {
             ow_audio_unload_gry_bank(audio, 1u);
         }
@@ -377,130 +414,39 @@ int ow_audio_bridge_sync(ow_audio_bridge *bridge, ow_sim *sim,
                          struct ow_audio_ctx *audio, uint32_t dt_ms)
 {
     ow_sim_audio_event evs[OW_SIM_MAX_AUDIO_EVENTS];
-    int32_t legacy_cues[OW_SIM_AUDIO_QUEUE_CAP];
-    uint32_t n_ev, n_leg, i;
-    int jet_active, glider_active;
+    uint32_t n, i;
 
     if (bridge == NULL || sim == NULL) {
         return 0;
     }
 
     ow_sim_camera(sim, bridge->listener_pos, bridge->listener_axes);
+    for (i = 0u; i < AB_WEB; i++)
+        if (bridge->web_heard[i].left > 0) bridge->web_heard[i].left -= (int32_t)dt_ms;
 
 #if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
     if (audio != NULL) {
-        ow_p3_listener lst;
-        int k;
-
-        memset(&lst, 0, sizeof(lst));
-        /* The mixer takes the view's offset, which is the camera's place with the
-         * other sign (0x4AE960). */
-        for (k = 0; k < 3; k++)
-            lst.offset[k] = bridge->listener_pos[k] == INT32_MIN ? INT32_MAX : -bridge->listener_pos[k];
-        memcpy(lst.basis, bridge->listener_axes, sizeof lst.basis);
-        lst.master_vol = bridge->master_vol;
-        ow_audio_refresh_listener(audio, &lst);
-        (void)ow_audio_cd_command(audio, OW_CD_CMD_STATUS, 0);
+        ab_listen(bridge, audio);
+        ab_sweep(bridge, audio);
     }
 #else
     (void)audio;
 #endif
 
-    /* Drain legacy queue (sim_push_audio already mirrors into audio_events, so just clear queue) */
-    n_leg = ow_sim_drain_audio_cues(sim, legacy_cues, OW_SIM_AUDIO_QUEUE_CAP);
-    (void)n_leg;
-
-    /* Drain typed Stage 2 audio events */
-    n_ev = ow_sim_drain_audio_events(sim, evs, OW_SIM_MAX_AUDIO_EVENTS);
-    for (i = 0u; i < n_ev; i++) {
+    n = ow_sim_drain_audio_events(sim, evs, OW_SIM_MAX_AUDIO_EVENTS);
+    for (i = 0u; i < n; i++) {
         ab_push_web_event(bridge, &evs[i]);
 #if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
-        ab_play_native_event(bridge, audio, &evs[i]);
+        if (audio == NULL) continue;
+        if (evs[i].voice != 0u)
+            ab_voice(bridge, audio, sim, &evs[i]);
+        else
+            ab_request(bridge, audio, &evs[i]);
 #endif
     }
-
-    /* Continuous Jetpack thrust hum (SFX 0x52) & Glider wind / stall warning (0x80) */
-    jet_active = (sim->loaded && sim->player.hp > 0 && !sim->player.grounded &&
-                  sim->player.jets_enabled && sim->player.jet_fuel > 0 &&
-                  ((ow_sim_resolve_actions(&sim->input) & OW_SIM_ACT_JUMP) != 0u));
-    glider_active = (sim->loaded && sim->player.hp > 0 && sim->player.combat.glider_active);
-
-    if (jet_active) {
-        bridge->jetpack_web_accum_ms += dt_ms;
-        if (!bridge->jetpack_playing || bridge->jetpack_web_accum_ms >= 220u) {
-            ow_sim_audio_event jev;
-            memset(&jev, 0, sizeof(jev));
-            jev.kind       = OW_SFX_EVT_JETPACK;
-            jev.sfx_id     = 0x52;
-            jev.param      = sim->player.jet_fuel;
-            jev.positional = 0;
-            jev.vol_pct    = 65;
-            ab_push_web_event(bridge, &jev);
-            bridge->jetpack_web_accum_ms = 0u;
 #if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
-            if (audio != NULL && !bridge->jetpack_playing) {
-                int32_t bsid = ab_map_event_to_bank_sfx(audio, &jev);
-                if (bsid >= 0) {
-                    ow_p3_sound_packet pkt;
-                    memset(&pkt, 0, sizeof(pkt));
-                    pkt.bank_sfx_id = bsid;
-                    pkt.key         = OW_AB_KEY_JETPACK;
-                    pkt.logical_ch  = (int32_t)OW_SFX_EVT_JETPACK;
-                    pkt.vol_pct     = 65;
-                    pkt.flags       = OW_QMIX_FLAG_NON_POSITIONAL;
-                    (void)ow_audio_start_packet(audio, &pkt);
-                }
-            }
+    if (audio != NULL) ab_speech(bridge, audio);
 #endif
-        }
-        bridge->jetpack_playing = 1;
-    } else if (bridge->jetpack_playing) {
-        bridge->jetpack_playing      = 0;
-        bridge->jetpack_web_accum_ms = 0u;
-#if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
-        if (audio != NULL) {
-            ow_p3_sound_packet pkt;
-            ow_sim_audio_event jev;
-            memset(&jev, 0, sizeof(jev));
-            jev.kind   = OW_SFX_EVT_JETPACK;
-            jev.sfx_id = 0x52;
-            memset(&pkt, 0, sizeof(pkt));
-            pkt.bank_sfx_id = ab_map_event_to_bank_sfx(audio, &jev);
-            pkt.key         = OW_AB_KEY_JETPACK;
-            if (pkt.bank_sfx_id >= 0) {
-                ow_audio_stop_packet(audio, &pkt);
-            }
-        }
-#endif
-    }
-
-    if (glider_active) {
-        int stalled = sim->player.combat.glider_stalled ? 1 : 0;
-        bridge->glider_web_accum_ms += dt_ms;
-        if (!bridge->glider_playing || (stalled && !bridge->glider_stalled_prev) ||
-            bridge->glider_web_accum_ms >= 350u) {
-            ow_sim_audio_event gev;
-            memset(&gev, 0, sizeof(gev));
-            gev.kind       = OW_SFX_EVT_GLIDER;
-            gev.sfx_id     = 0x80;
-            gev.param      = stalled ? 1 : 0;
-            gev.positional = 0;
-            gev.vol_pct    = stalled ? 90 : 45;
-            ab_push_web_event(bridge, &gev);
-            bridge->glider_web_accum_ms = 0u;
-#if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
-            if (stalled && !bridge->glider_stalled_prev) {
-                ab_play_native_event(bridge, audio, &gev);
-            }
-#endif
-        }
-        bridge->glider_playing      = 1;
-        bridge->glider_stalled_prev = stalled;
-    } else {
-        bridge->glider_playing      = 0;
-        bridge->glider_stalled_prev = 0;
-        bridge->glider_web_accum_ms = 0u;
-    }
 
     return 1;
 }
@@ -547,18 +493,18 @@ int ow_audio_bridge_drain_web_events_json(ow_audio_bridge *bridge, ow_sim *sim,
         {
             uint32_t drained = 0u;
             for (i = 0u; i < bridge->web_count; i++) {
-                const ow_ab_web_event *e = &bridge->web_queue[i];
+                const ab_web_event *e = &bridge->web_queue[i];
+                const char *const kind = ab_web_kind(e->sfx_id);
                 char tmp[224];
                 double d_safe = isfinite(e->dist) ? (double)e->dist : 0.0;
                 double p_safe = isfinite(e->pan)  ? (double)e->pan  : 0.0;
                 int w = snprintf(tmp, sizeof(tmp),
-                                 "%s{\"kind\":\"%s\",\"sfx_id\":%d,\"param\":%d,"
+                                 "%s{\"kind\":\"%s\",\"sfx_id\":%d,"
                                  "\"positional\":%s,\"pos\":[%d,%d,%d],"
                                  "\"dist\":%.1f,\"pan\":%.2f,\"vol\":%d}",
                                  first ? "" : ",",
-                                 ab_kind_name(e->kind),
+                                 kind != NULL ? kind : "",
                                  (int)e->sfx_id,
-                                 (int)e->param,
                                  e->positional ? "true" : "false",
                                  (int)e->pos[0], (int)e->pos[1], (int)e->pos[2],
                                  d_safe,
@@ -575,7 +521,7 @@ int ow_audio_bridge_drain_web_events_json(ow_audio_bridge *bridge, ow_sim *sim,
             if (drained > 0u) {
                 if (drained < bridge->web_count) {
                     memmove(&bridge->web_queue[0], &bridge->web_queue[drained],
-                            (size_t)(bridge->web_count - drained) * sizeof(ow_ab_web_event));
+                            (size_t)(bridge->web_count - drained) * sizeof(ab_web_event));
                     bridge->web_count -= drained;
                 } else {
                     bridge->web_count = 0u;

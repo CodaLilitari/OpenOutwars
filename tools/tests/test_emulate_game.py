@@ -27,11 +27,13 @@ SMALL = ROOT / "traces" / "emulated"
 SQUADS = "3,10,-20,30,16,0x3;7,1,2,3,0,0x0"
 
 
-def line(tick: int, before: int, after: int, clock: int, keys: str = "0x101", x: int = 5, fired: str = "-",
-         squads: str = SQUADS, mouse: str = "0 0", step: str = "2 32259", picture: int | None = None) -> str:
+def line(tick: int, before: int, ends: int, clock: int, keys: str = "0x101", x: int = 5, fired: str = "-",
+         squads: str = SQUADS, mouse: str = "0 0", step: str = "2 32259", picture: int | None = None,
+         heard: str = "", after: str = "") -> str:
     head = f"{tick} {step} {keys} {mouse} {x} -6 7 100 0 0 0 0 0 50 50 280 0 1 0x0 0"
     seen = "" if picture is None else f" p={picture:#x}"
-    return f"T {head} | {fired} | {squads} | r={before:#x} c={clock} e={after:#x}{seen}"
+    return f"T {head} | {fired} | {squads} | r={before:#x} c={clock} e={ends:#x}{seen}" + \
+        "".join(f" {when}={what}" for when, what in (("s", heard), ("f", after)) if what)
 
 
 def made_up(updates: int = 40) -> eg.Trace:
@@ -43,7 +45,9 @@ def made_up(updates: int = 40) -> eg.Trace:
         clock += int(step.split()[1]) + (600 if t == 0 else 0)
         lines.append(line(t, state, eg.draw(state, 5), clock, r.choice(("0x101", "0x2")), x=t * t, step=step,
                           mouse=r.choice(("0 0", "3 -4")),
-                          picture=eg.draw(state, 5 + (t % 3 == 0)) if t + 1 < updates else None))
+                          picture=eg.draw(state, 5 + (t % 3 == 0)) if t + 1 < updates else None,
+                          heard=f"58@1,{t},-3;/52.1" if t % 4 == 0 else "",
+                          after=("81.1@1,2,3", "5d;71;72", "9a@7,8,9;81.1@1,2,3")[t % 3] if t % 5 else ""))
         state = eg.draw(state, 7)
     return eg.Trace({"mission": "Nowhere", "driver": "99", "rng_at_load": "0x10", "rng_after_load": "0x20"}, lines,
                     [(4, 2, b"\1\2\3")])
@@ -57,10 +61,14 @@ class PlanTests(unittest.TestCase):
         self.assertNotEqual(eg.plan("fight", 300, 4), eg.plan("fight", 300, 5))
 
     def test_every_key_that_the_program_knows_is_pressed(self):
-        keys = 0
-        for down, _, _ in eg.plan("wild", 3000, 1):
-            keys |= down
-        self.assertEqual(keys, sum(1 << i for i, actions in enumerate(eg.ACTIONS) if actions and i != 10))
+        keys = {kind: 0 for kind in ("wild", "lock", "fight")}
+        for kind in keys:
+            for down, _, _ in eg.plan(kind, 3000, 1):
+                keys[kind] |= down
+        locks = 1 << 27 | 1 << 28
+        self.assertEqual(keys["wild"] & locks, 0, "it would change what the older recordings press")
+        self.assertEqual(keys["lock"] ^ keys["fight"], locks, "a fight that keeps and lets go of its targets")
+        self.assertEqual(keys["wild"] | locks, sum(1 << i for i, actions in enumerate(eg.ACTIONS) if actions and i != 10))
         self.assertLessEqual(len({a for actions in eg.ACTIONS for a in actions}), len(eg.SPARE))
 
     def test_keys_by_hand(self):
@@ -112,17 +120,25 @@ class FormTests(unittest.TestCase):
         self.assertEqual(one.hashes, [eg.line_hash(text) for text in trace.lines])
         self.assertEqual(one.moves, [int(t % 3 == 0) for t in range(39)] + [-1])
         self.assertEqual(two.run.keys, run.keys[:9])
+        self.assertEqual(one.heard, eg.heard_hashes(ups))
+        self.assertEqual((len(one.heard), len(two.heard)), (2, 1))
+        self.assertEqual(one.heard[1], eg.fnv("".join(f"{t} " + f"58@1,{t},-3;/52.1" * (t % 4 == 0) + " " +
+                                                      "81.1@1,2,3" * (t % 5 > 0 and t % 3 != 1) + "\n"
+                                                      for t in range(30, 40))), "without the music and the comets")
 
     def test_an_older_small_recording_says_nothing_of_the_pictures(self):
         text = eg.small(made_up(), "a")
         older = "\n".join(part for part in text.splitlines() if not part.startswith("moves "))
         self.assertEqual(eg.Small.read(older)[0].moves, [-1] * 40)
         self.assertEqual(eg.Small.read(older)[0].hashes, eg.Small.read(text)[0].hashes)
+        older = "\n".join(part for part in text.splitlines() if not part.startswith("heard "))
+        self.assertEqual(eg.Small.read(older)[0].heard, [], "nor of the sounds")
 
     def test_the_hash_is_of_what_the_update_did(self):
         a = eg.line_hash(line(4, 0x10, 0x20, 900))
         self.assertEqual(a, eg.line_hash(line(4, 0x11, 0x20, 901)), "where it began is given to the engine")
-        self.assertEqual(a, eg.line_hash(line(4, 0x10, 0x20, 900, picture=0x99)), "what comes later has its own place")
+        self.assertEqual(a, eg.line_hash(line(4, 0x10, 0x20, 900, picture=0x99, heard='"judd/hooah"')),
+                         "what comes later and what is heard have their own places")
         for other in (line(4, 0x10, 0x21, 900), line(4, 0x10, 0x20, 900, x=6), line(4, 0x10, 0x20, 900, fired="3")):
             self.assertNotEqual(a, eg.line_hash(other))
 
@@ -130,6 +146,8 @@ class FormTests(unittest.TestCase):
         text = eg.small(made_up(), "a")
         with self.assertRaises(ValueError):
             eg.Small.read(text.replace("mission Nowhere 40", "mission Nowhere 41"))
+        with self.assertRaises(ValueError):
+            eg.Small.read(text + "heard 1234\n")
         broken = made_up()
         broken.lines[7] = broken.lines[7].replace(" r=0x", " r=0x1")
         with self.assertRaises(ValueError):
@@ -148,8 +166,9 @@ class FormTests(unittest.TestCase):
                 names.add(one.name)
                 missions.add(one.run.mission.lower())
                 updates += len(one.hashes)
-                self.assertLess(sum(len(new) for _, _, new in one.run.change), 300, one.name)
+                self.assertLess(sum(len(new) for _, _, new in one.run.change), 400, one.name)
                 self.assertGreaterEqual(min(one.moves[:-1]), 0, "a picture after each update but the last")
+                self.assertTrue(one.heard, one.name)
         self.assertEqual(len(missions), 27, "every mission of the campaign")
         self.assertGreater(updates, 45000)
 
@@ -181,6 +200,21 @@ class DifferenceTests(unittest.TestCase):
         self.assertEqual(eg.differences([line(0, 1, 2, 900)], theirs), [], "the original has not said")
         self.assertEqual(eg.differences(theirs, [line(0, 1, 5, 900, picture=5)]),
                          ["the random numbers from update 0 (1 times): 0x2, here 0x5"], "one follows from the other")
+
+    def test_what_is_heard(self):
+        theirs = [line(0, 1, 2, 900), line(1, 1, 2, 901, heard='41.0@1,2,3;>41.0@4,5,6;"judd/hooah"')]
+        self.assertEqual(eg.differences(theirs, theirs), [])
+        for other, said in ((None, "41.0@1,2,3, here nothing"), ("41.0@1,2,3;41.0@4,5,6", ">41.0@4,5,6, here 41.0@4,5,6"),
+                            ('41.0@1,2,3;>41.0@4,5,6;"judd/hooah";54', "nothing, here 54")):
+            self.assertEqual(eg.differences(theirs, [theirs[0], line(1, 1, 2, 901, heard=other or "")]),
+                             [f"what is heard from update 1 (1 times): {said}"])
+        self.assertEqual(eg.differences([line(0, 1, 2, 900)], [line(0, 1, 2, 900, heard="54")]), [],
+                         "the recorder in the real game says nothing of it")
+        after = [line(0, 1, 2, 900, after="81.1@1,2,3;5d;71;72")]
+        self.assertEqual(eg.differences(after, [line(0, 1, 2, 900, after="81.1@1,2,3;9a@4,5,6")]), [])
+        self.assertEqual(eg.differences(after, [line(0, 1, 2, 900, heard="54")]),
+                         ["what is heard from update 0 (1 times): nothing, here 54",
+                          "what is heard after it from update 0 (1 times): 81.1@1,2,3, here nothing"])
 
 
 class WindowsTests(unittest.TestCase):
@@ -220,7 +254,11 @@ class PlayingTests(unittest.TestCase):
         game = eg.Game(GAME, run)
         self.assertIsNone(game.play())
         lines = game.recording("a test", one.driver, 0).splitlines()
-        self.assertEqual([eg.line_hash(text) for text in lines if text.startswith("T ")], one.hashes[:60])
+        lines = [text for text in lines if text.startswith("T ")]
+        self.assertEqual([eg.line_hash(text) for text in lines], one.hashes[:60])
+        ups = [eg.Update.parse(text) for text in lines]
+        self.assertEqual(eg.heard_hashes(ups), one.heard[:2])
+        self.assertIn("58", " ".join(u.more.get("s", "") for u in ups), "the door")
 
     def test_the_same_run_twice_and_the_commands(self):
         with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()) as said:

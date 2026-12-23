@@ -128,16 +128,23 @@ int  ow_render_scene_get_last_stats(const ow_render_scene *scene, ow_dpc_eval_st
 int  ow_audio_bridge_init(ow_audio_bridge **out_bridge, const ow_vfs *vfs);
 void ow_audio_bridge_shutdown(ow_audio_bridge *bridge);
 
-/* Load mission-specific .GRY bank and start mission CD/OGG track. */
+/* Load the .GRY bank of the mission's level and start its CD/OGG track. */
 int  ow_audio_bridge_on_mission_load(ow_audio_bridge *bridge, const ow_sim *sim,
                                      struct ow_audio_ctx *audio);
 
-/* Refresh listener, drain sim audio cues + typed SFX events, drive looping jetpack/glider.
+/* A frame: the listener is where the camera is, and what the sim has asked of
+ * the sounds since the last one (ow_sounds.h) begins, goes along with its place
+ * and ends, by the rules of the original's mixer (0x4AE6B4, 0x4CCDE0, 0x4CD044,
+ * 0x4CD22C). Without audio the browser still gets its events.
  * Returns 1 if Stage 2 audio bridge handled sync, 0 if stub. */
 int  ow_audio_bridge_sync(ow_audio_bridge *bridge, ow_sim *sim,
                           struct ow_audio_ctx *audio, uint32_t dt_ms);
 
-/* Drain pending audio events as a compact JSON array for browser WebAudio playback.
+/* Everything that is heard ends, but for the music. */
+void ow_audio_bridge_quiet(ow_audio_bridge *bridge, struct ow_audio_ctx *audio);
+
+/* What has begun since the last time as a compact JSON array, for the browser's
+ * own tones: sfx_id is the game's number of the sound, kind a word for it.
  * Returns bytes written (excluding NUL) or -1 on error. */
 int  ow_audio_bridge_drain_web_events_json(ow_audio_bridge *bridge, ow_sim *sim,
                                            char *out_buf, size_t out_cap);

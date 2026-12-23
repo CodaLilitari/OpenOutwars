@@ -776,11 +776,14 @@ static void fl_engine(ow_hy_rule_ctx *c, int32_t sound)
     const int32_t speed = c->a->body.vel[1];
     if (!c->a->has_model)
         return;
-    if (speed < l->engine_was) {
-        l->engine_on = 0;
+    if (speed <= l->engine_was) {
+        hyr_voice(c, OW_HY_GOES, sound, c->a->pos);
+        if (speed < l->engine_was) l->engine_on = 0;
     } else if (speed > l->engine_was && !l->engine_on && l->engine_was < 70) {
         hyr_sound(c, sound);
         l->engine_on = 1;
+    } else {
+        hyr_voice(c, OW_HY_LEAVES, sound, c->a->pos);
     }
     l->engine_was = speed;
 }
@@ -789,21 +792,26 @@ static void fl_engine(ow_hy_rule_ctx *c, int32_t sound)
  * other one before it growls, the berzerker after. */
 static void fl_growl(ow_hy_rule_ctx *c)
 {
+    static const uint8_t sounds[2][2] = {{6, 7}, {19, 18}};
     ow_hy_laborer *l = c->l;
-    const int32_t first = l->type == 1040 ? 6 : 18;
-    if (l->hp < 1 || l->target == 0 || !c->a->has_model || hyr_listener_dist(c) >= l->close_range)
+    const int assassin = l->type == 1060;
+    const int32_t first = assassin ? 18 : 6;
+    int near;
+    if (l->hp < 1 || l->target == 0 || !c->a->has_model)
         return;
-    if (l->growl_timer != 0) {
+    near = hyr_listener_dist(c) < l->close_range;
+    if (near && l->growl_timer != 0) {
         l->growl_timer--;
-        return;
+    } else if (near) {
+        if (assassin)
+            l->growl_sound = l->growl_sound == first + 1 ? first : first + 1;
+        hyr_sound(c, l->growl_sound);
+        if (!assassin)
+            l->growl_sound = l->growl_sound == first ? first + 1 : first;
+        l->growl_timer = 70 + (int32_t)(hyr_rand(c) & 63u);
+        l->growl_timer += (int32_t)(hyr_rand(c) & 63u);
     }
-    if (l->type == 1060)
-        l->growl_sound = l->growl_sound == first + 1 ? first : first + 1;
-    hyr_sound(c, l->growl_sound);
-    if (l->type == 1040)
-        l->growl_sound = l->growl_sound == first ? first + 1 : first;
-    l->growl_timer = 70 + (int32_t)(hyr_rand(c) & 63u);
-    l->growl_timer += (int32_t)(hyr_rand(c) & 63u);
+    if (near || !assassin) hyr_sounds_go(c, sounds[assassin], 2);
 }
 
 /* flyer_tick, 0x433160 */
@@ -857,6 +865,8 @@ void ow_hy_flyer_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
     a->body.seed = seed;
     if (l->type == 5012 || l->type == 5028)
         fl_engine(&c, l->type == 5012 ? 0x70 : 0x86);
+    if (l->type != 1040 && l->type != 1060) /* the crafts are heard from afar */
+        hyr_voice(&c, OW_HY_NEAR, l->type == 5012 ? 0x51 : l->type == 5028 ? 0x55 : l->type == 1200 ? 0x75 : 0x57, a->pos);
     fl_tick(&c, ground, ground_user);
     if (l->type == 1040 || l->type == 1060)
         fl_growl(&c);

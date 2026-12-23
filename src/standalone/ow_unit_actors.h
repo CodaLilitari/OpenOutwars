@@ -103,6 +103,8 @@ typedef struct ow_unit_actors {
      * (0xFF when given back). So the visual of a member whose index is 128
      * or more stays free to the next member, and is never given back. */
     uint8_t      vis_owner[OW_UA_VISUALS];
+    int32_t      vis_who[OW_UA_VISUALS]; /* +0x15C of each: the actor that it was given to last, and one more.
+                                            His sounds go by that number. */
     int16_t      vis_ang[OW_UA_VISUALS][3];     /* a visual's angles outlive its owner */
     int32_t      vis_pos[OW_UA_VISUALS][3];
     uint32_t     load_draws;

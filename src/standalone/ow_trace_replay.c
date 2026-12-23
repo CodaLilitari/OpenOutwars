@@ -27,7 +27,8 @@ enum {
     TR_CAT_UNIT_FLAGS = 1u << 12
 };
 
-#define OW_TRACE_DUMP_LINE_CAP 16384u
+#define OW_TRACE_DUMP_LINE_CAP 49152u
+#define OW_TRACE_SOUNDS_CAP    16384u
 
 void ow_trace_diff_opts_defaults(ow_trace_diff_opts *opts)
 {
@@ -183,9 +184,19 @@ static int parse_footer_line(const char *line, ow_trace_file *out)
     return *skip_ws(p) == '\0' ? 0 : -1;
 }
 
+/* FNV-1a; 0 is for none */
+static uint32_t sounds_sum(const char *text, size_t n)
+{
+    uint32_t h = 0x811C9DC5u;
+    size_t i;
+    for (i = 0u; i < n; i++) h = (h ^ (uint8_t)text[i]) * 0x01000193u;
+    return n == 0u ? 0u : h == 0u ? 1u : h;
+}
+
 static int parse_tick_line(const char *line, ow_trace_frame *fr)
 {
     const char *p = skip_ws(line);
+    int i;
     memset(fr, 0, sizeof(*fr));
     if (*p != 'T' || (p[1] != ' ' && p[1] != '\t')) return -1;
     p++;
@@ -272,8 +283,8 @@ static int parse_tick_line(const char *line, ow_trace_frame *fr)
 
     /* Optional fourth section: the game's rand() state as the tick began
      * (r=), the mission clock after it (c=) and, in a replay's dump, the
-     * rand() state as it ended (e=) and after its picture (p=), in that
-     * order, any of them */
+     * rand() state as it ended (e=) and after its picture (p=), and the
+     * sounds of both (s=, f=), in that order, any of them */
     p = skip_ws(p);
     if (*p == '|') {
         p = skip_ws(p + 1);
@@ -301,6 +312,13 @@ static int parse_tick_line(const char *line, ow_trace_frame *fr)
             fr->has_rng_picture = 1;
             p = skip_ws(p);
         }
+        for (i = 0; i < 2; i++)
+            if (p[0] == "sf"[i] && p[1] == '=') {
+                const size_t n = strcspn(p + 2, " \t|");
+                if (n == 0u) return -1;
+                fr->sounds_sum[i] = sounds_sum(p + 2, n);
+                p = skip_ws(p + 2 + n);
+            }
         if (!fr->has_rng && !fr->has_clock && !fr->has_rng_end && !fr->has_rng_picture) return -1;
     }
     return (*p == '\0') ? 0 : -1;
@@ -621,6 +639,8 @@ size_t ow_trace_format_frame(char *buf, size_t cap, const ow_trace_frame *fr)
         if (fr->has_rng_picture) {
             TR_PUT(" p=0x%x", (unsigned)fr->rng_picture);
         }
+        for (i = 0u; i < 2u; i++)
+            if (fr->sounds[i] != NULL && fr->sounds[i][0] != '\0') TR_PUT(" %c=%s", "sf"[i], fr->sounds[i]);
     }
     TR_PUT("\n");
 #undef TR_PUT
@@ -926,6 +946,8 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
     uint32_t prev_trigs[OW_MIS_MAX_TRIGGERS];
     FILE *dump = NULL;
     char *dump_line = NULL;
+    char *sounds = NULL; /* the text of the update's requests, and of its picture's */
+    int k, hears = 0;
     ow_trace_frame last_sa;
     uint32_t tick_rng = 0u, load_begin, load_end;
 
@@ -958,6 +980,8 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
     out_report->max_pos_err_tick    = -1;
     out_report->draws_first_div     = -2; /* -1 once a tick has both states */
     out_report->picture_first_div   = -2;
+    out_report->sounds_first_div    = -2;
+    for (i = 0u; i < trace->frame_count && !hears; i++) hears = trace->frames[i].sounds_sum[0] != 0u;
 
     /* Measure the actual member build. Recomputing from the mission alone
      * would count wingmen even without a loaded single-player level. */
@@ -969,12 +993,15 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
                                ? (load_begin == trace->rng_at_load && load_end == trace->rng_after_load)
                                : -1;
 
+    if (hears || opts->frame != NULL || (opts->dump_path != NULL && opts->dump_path[0] != '\0'))
+        sounds = (char *)malloc(2u * OW_TRACE_SOUNDS_CAP);
     if (opts->dump_path != NULL && opts->dump_path[0] != '\0') {
         dump = fopen(opts->dump_path, "wb");
         dump_line = (char *)malloc(OW_TRACE_DUMP_LINE_CAP);
         if (dump == NULL || dump_line == NULL) {
             if (dump != NULL) fclose(dump);
             free(dump_line);
+            free(sounds);
             return -1;
         }
         if (fprintf(dump, "# openoutwars standalone replay of %s\n"
@@ -985,6 +1012,7 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
                 (unsigned)load_begin, (unsigned)load_end) < 0) {
             fclose(dump);
             free(dump_line);
+            free(sounds);
             return -1;
         }
     }
@@ -1029,17 +1057,31 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
             sim->clock_target_us  = (int64_t)orig->clock_us;
         }
 
+        sim->audio_event_count = 0u; /* nobody plays them here */
         ow_sim_step_exact(sim, orig->dt_ticks, orig->dt_us);
 
         ow_trace_capture_sim_frame(sim, orig->tick, orig->dt_ticks, orig->dt_us,
                                    orig->actions, orig->mouse_dx, orig->mouse_dy,
                                    prev_trigs, &sa);
+        if (sounds != NULL)
+            for (k = 0; k < 2; k++) {
+                (void)ow_sound_text(sim, k, sounds + (size_t)k * OW_TRACE_SOUNDS_CAP, OW_TRACE_SOUNDS_CAP);
+                sa.sounds[k] = sounds + (size_t)k * OW_TRACE_SOUNDS_CAP;
+                sa.sounds_sum[k] = sounds_sum(sa.sounds[k], strlen(sa.sounds[k]));
+            }
+        if (hears) {
+            if (out_report->sounds_first_div == -2) out_report->sounds_first_div = -1;
+            if (sa.sounds_sum[0] == orig->sounds_sum[0])
+                out_report->sounds_alike++;
+            else if (out_report->sounds_first_div < 0)
+                out_report->sounds_first_div = (int32_t)orig->tick;
+        }
         sa.has_rng     = 1;
         sa.rng_state   = tick_rng;
         sa.has_rng_end = 1;
         sa.rng_end     = sim->rng_updated;
         sa.has_rng_picture = 1;
-        sa.rng_picture     = sim->rng_state;
+        sa.rng_picture     = sim->rng_pictured;
         /* A standalone dump records the end directly, even for its last
          * tick. Its next tick can start on a different, recorded stream. */
         if (orig->has_rng_end || (orig->has_rng && i + 1u < trace->frame_count &&
@@ -1056,7 +1098,7 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
         if (orig->has_rng_picture) {
             if (out_report->picture_first_div == -2)
                 out_report->picture_first_div = -1;
-            if (sim->rng_state == orig->rng_picture) {
+            if (sim->rng_pictured == orig->rng_picture) {
                 out_report->pictures_alike++;
             } else if (out_report->picture_first_div < 0) {
                 out_report->picture_first_div = (int32_t)orig->tick;
@@ -1071,6 +1113,7 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
             if (n == 0u || fwrite(dump_line, 1u, n, dump) != n) {
                 fclose(dump);
                 free(dump_line);
+                free(sounds);
                 return -1;
             }
             last_sa = sa;
@@ -1151,6 +1194,7 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
         }
     }
 
+    free(sounds);
     if (dump != NULL) {
         int written = fprintf(dump, "E ticks=%u final_result=%d final_pos=%d,%d,%d final_hp=%d final_armour=%d\n",
                 (unsigned)trace->frame_count, (int)last_sa.result, (int)last_sa.pos[0],
@@ -1209,7 +1253,8 @@ int ow_trace_format_report_json(const ow_trace_file *trace,
         "\"fuel\":%d,\"grounded\":%d,\"result\":%d,\"triggers\":%u},"
         "\"load\":{\"draws\":%u,\"rng\":\"%s\"},"
         "\"draws\":{\"first_div\":%d,\"alike\":%u},"
-        "\"pictures\":{\"first_div\":%d,\"alike\":%u}}",
+        "\"pictures\":{\"first_div\":%d,\"alike\":%u},"
+        "\"sounds\":{\"first_div\":%d,\"alike\":%u}}",
         (unsigned)trace->schema_version,
         esc_mission,
         (int)trace->original_sim,
@@ -1247,7 +1292,8 @@ int ow_trace_format_report_json(const ow_trace_file *trace,
         (unsigned)rep->load_draws,
         rep->load_rng < 0 ? "absent" : (rep->load_rng ? "match" : "mismatch"),
         (int)rep->draws_first_div, (unsigned)rep->draws_alike,
-        (int)rep->picture_first_div, (unsigned)rep->pictures_alike);
+        (int)rep->picture_first_div, (unsigned)rep->pictures_alike,
+        (int)rep->sounds_first_div, (unsigned)rep->sounds_alike);
 
     if (n < 0 || (size_t)n >= out_cap) return -1;
     return n;

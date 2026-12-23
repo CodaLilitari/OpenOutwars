@@ -193,6 +193,7 @@ static void test_synthetic_wav_gry_pack_and_3d_mix(void)
     cfg.open_device  = 1;
     cfg.start_paused = 1; /* Keep callback paused so mix_frames is 100% deterministic */
     OW_ASSERT_EQ_INT(ow_audio_create(&ctx, &cfg), 0);
+    ow_audio_set_device_paused(ctx, 1); /* it is there, but it does not take the sounds away */
     OW_ASSERT_EQ_INT(ow_audio_device_is_open(ctx), 1);
 
     OW_ASSERT_EQ_INT(ow_audio_load_gry_bank_memory(ctx, 0u, gry_bytes, gry_size, "synth.gry"), 0);
@@ -233,7 +234,7 @@ static void test_synthetic_wav_gry_pack_and_3d_mix(void)
         ow_pcm16_free(&dumped);
     }
 
-    /* 3D spatial mix check: listener at origin looking -Y (right = -X), source at (-2400,0,0) = hard right! */
+    /* 3D spatial mix check: the listener is at the origin and x goes to the right, so (2400,0,0) = hard right! */
     {
         ow_p3_listener lis;
         ow_p3_sound_packet pkt;
@@ -253,7 +254,7 @@ static void test_synthetic_wav_gry_pack_and_3d_mix(void)
         pkt.min_dist    = 1000;
         pkt.max_dist    = 5000;
         pkt.has_pos     = 1;
-        pkt.pos[0]      = -2400; /* -1.0 along +X == +1.0 along right_unit (-1,0,0) */
+        pkt.pos[0]      = 2400;
         OW_ASSERT_EQ_INT(ow_audio_start_packet(ctx, &pkt), 1);
 
         ow_audio_mix_frames(ctx, mix_orig, 2048u);
@@ -262,8 +263,8 @@ static void test_synthetic_wav_gry_pack_and_3d_mix(void)
         OW_ASSERT(rms_r > 0.10);
         OW_ASSERT(rms_l < 0.01);
 
-        /* Dynamic update_packet: move source to (+2400, 0, 0) = hard left! */
-        pkt.pos[0] = 2400;
+        /* Dynamic update_packet: move source to (-2400, 0, 0) = hard left! */
+        pkt.pos[0] = -2400;
         ow_audio_update_packet(ctx, &pkt);
         {
             float mix_left[1024 * 2];
@@ -277,7 +278,7 @@ static void test_synthetic_wav_gry_pack_and_3d_mix(void)
         /* stop_packet frees the physical channel cleanly */
         ow_audio_stop_packet(ctx, &pkt);
         OW_ASSERT_EQ_INT(ow_audio_available_channels(ctx), 20);
-        pkt.pos[0] = -2400;
+        pkt.pos[0] = 2400;
 
         ow_audio_destroy(ctx);
         ctx = NULL;
@@ -291,6 +292,7 @@ static void test_synthetic_wav_gry_pack_and_3d_mix(void)
         cfg.open_device  = 1;
         cfg.start_paused = 1;
         OW_ASSERT_EQ_INT(ow_audio_create(&ctx, &cfg), 0);
+        ow_audio_set_device_paused(ctx, 1);
 
         OW_ASSERT_EQ_INT(ow_audio_load_gry_bank_memory(ctx, 0u, gry_bytes, gry_size, "synth.gry"), 0);
         OW_ASSERT_EQ_U32(ow_audio_get_gry_wave_buffer(ctx, 0u, 0u)->is_replaced, 1u);
@@ -497,6 +499,7 @@ static void test_real_gog_gry_msadpcm_ogg_and_hd_pack(void)
         cfg.open_device  = 1;
         cfg.start_paused = 1;
         OW_ASSERT_EQ_INT(ow_audio_create(&ctx, &cfg), 0);
+        ow_audio_set_device_paused(ctx, 1);
         OW_ASSERT_EQ_INT(ow_audio_load_gry_bank(ctx, 1u, "gry/j1.gry"), 0);
         OW_ASSERT(ow_audio_voice_load(ctx, "voices/jet/JetMik.WAV", 10) >= 0);
 
@@ -540,6 +543,7 @@ static void test_real_gog_gry_msadpcm_ogg_and_hd_pack(void)
         cfg.open_device  = 1;
         cfg.start_paused = 1;
         OW_ASSERT_EQ_INT(ow_audio_create(&ctx, &cfg), 0);
+        ow_audio_set_device_paused(ctx, 1);
         OW_ASSERT_EQ_INT(ow_audio_load_gry_bank(ctx, 1u, "gry/j1.gry"), 0);
         OW_ASSERT(ow_audio_voice_load(ctx, "voices/jet/JetMik.WAV", 10) >= 0);
 

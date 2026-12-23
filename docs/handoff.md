@@ -5,6 +5,52 @@ what does not work yet, what to pick up next, and how to get set up. Read
 [AGENTS.md](../AGENTS.md) first for contribution rules, address conventions,
 and the no-game-files policy.
 
+**23 December 2026** · What is heard is the original's, all but the music and the
+ambience (#49, by Red).
+
+- **What is new.** The game asks for its sounds in its updates and in the frames
+  between them. The port asks for the same ones, in the same order, at the same
+  place and as loud, and what flies or falls takes its sound along ([What is
+  heard](reverse-engineering.md#what-is-heard), `src/standalone/ow_sounds.c`).
+  `ow_audio_bridge.c` does with them what the original's mixer does: how many of a
+  sound there may be at once, how far each carries, which bank a level has, and
+  that one voice waits for the other.
+- **To be heard in play:** shots that pass by, a click when a weapon is empty,
+  what bounces, wings as they open and beat, the lift and the force fields, the
+  commanders' voices where there had been growls, and all that a level has of its
+  own: waterfalls, fires, pipes and generators, thunder, the engines of tanks and
+  dropships that come by.
+- **How it was found.** `tools/emulate_game.py` writes down what each update and
+  each frame ask for, and the 138 small recordings have a hash of it for every 30
+  updates ([traces.md](traces.md#5-recordings-made-under-emulation)). The port asks
+  for the same 656,875 times, with 146 of the 164 sounds. Most of the others belong
+  to the menus.
+- **What else has been corrected.** New recordings begin beside each boss, take
+  every item and keep targets with the key for it. The queen of jug03 now pulls
+  whomever her bolt meets to where she shot it from. A rocket that touches a
+  squadmate counts as an insult, like any other shot. A trigger pulled with nothing
+  in his hand clicks. The camera does not lean while somebody holds the player.
+- **Longer runs** of all 27 missions, up to four minutes each and with a player whom
+  nothing wears down, found five more. (The tool learns to make them together with
+  the music.) A ray of more than 1,448 meters meets nothing, so a marine that far
+  from his goal flies straight on. A suit was solid a little beside its place at some
+  moments of its motions. The jets of whoever is held fall silent, the cry of one who
+  falls goes on for as long as he falls, and a force field's crackle wanders about
+  once the last field is gone.
+- **Left and right were the wrong way round**, and voices 3 dB too loud. The game's
+  own sound library now runs in the emulator as well and says how loud a sound is on
+  each side (`tools/emulate_mixer.py`, [How loud, and from
+  where](reverse-engineering.md#how-loud-and-from-where)).
+- **For whoever adds a sound:** `ow_sound(sim, number, whose, how loud, where)`,
+  with the original's number. `ow_sound_along` and `ow_sound_end` do the rest, and
+  `ow_sound_near` is for those of whom only the nearest is heard. The queue of cues
+  and the kinds of events are gone.
+- **Not in it:** the ambience of each mission, and the music that changes with what
+  happens, with the three sounds that go with a change. What the library's filters do
+  to a sound from beside or behind him. The browser still makes tones of its own.
+- **Next** is that, and then the original's mouse and its keys to aim
+  ([the goal](roadmap.md#goal-the-original-under-emulation-plays-the-same)).
+
 **23 December 2026** · What moves by itself in a level does so as in the
 original, and every recording is the same to its end (#48, by Red).
 
@@ -30,9 +76,6 @@ original, and every recording is the same to its end (#48, by Red).
 - **Not in it:** the units' own pictures still show the first frame of each of
   their animations, but for the wings. That belongs to
   [the picture](roadmap.md#goal-the-picture-is-the-originals).
-- **Next:** what is heard, compared in the same way, and then the original's mouse
-  and its keys to aim
-  ([the goal](roadmap.md#goal-the-original-under-emulation-plays-the-same)).
 
 **22 December 2026** · The original plays whole missions under emulation, and
 the port does the same (#47, by Red).
@@ -365,7 +408,7 @@ builds and brought it to `main` (#34).
     behind the body by the aim's pitch and not by its own.
 - **Open about shots:**
   - The bolt of weapon 34 (type 1270) does not drag its victim back
-    (`0x43883C`).
+    (`0x43883C`). (It does since #49.)
   - A guided shot of the player's takes whoever is nearest to the middle of the
     view: the target lock (`0x436554`) is not ported. (It is since #44.)
   - A squad whose class has no members of its own yet still shoots and is hit
@@ -496,10 +539,6 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
   the same as the original under emulation in all 27 missions of the campaign
   ([Whole missions](reverse-engineering.md#whole-missions)), and matches the eight
   recordings of the real game on every tick, but for this:
-  - Animations inside levels and models do not run. Some of them open doors and
-    drop shields ([Parts that command
-    others](reverse-engineering.md#parts-that-command-others)), so Anub01, dead03
-    and dead04 may not go on where they should.
   - The mouse is our own: how far a count of it turns him, that on foot the look
     up and down springs back, and that there are no keys to aim. The desktop
     program does not hold the pointer in its window either.
@@ -510,9 +549,10 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
     ([free runs](traces.md#current-measurements)).
   - Network games go by rules of our own in much. Players do not stop each other,
     for one, and pickups come back by a clock of ours.
+  - The music does not change with what happens, and each mission's ambience is
+    missing ([What is heard](reverse-engineering.md#what-is-heard)).
   - The picture is far from the original's in many ways ([the
-    goal](roadmap.md#goal-the-picture-is-the-originals)), and so are sounds that go
-    on and on, and the script's changes of music.
+    goal](roadmap.md#goal-the-picture-is-the-originals)).
 - **The `v0.1.0` release predates these fixes.** Its bundles contain the lobby
   build affected by #8 and lack `LICENSE-ADDENDUM.md`. The release workflow now
   stages and audits the addendum (#13); a new release needs Andrei's approval.

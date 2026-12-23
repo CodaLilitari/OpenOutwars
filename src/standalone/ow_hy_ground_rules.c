@@ -425,15 +425,16 @@ static void bz_tail(ow_hy_rule_ctx *c)
         l->growl_sound = l->growl_sound == 0;
         hyr_sound(c, sounds[l->growl_sound]);
     }
-    if ((c->w->order.command != 3u && c->w->order.command != 2u) || l->hunt_kind > 1)
-        return;
-    if (l->growl_timer != 0) {
-        l->growl_timer--;
-        return;
+    if ((c->w->order.command == 3u || c->w->order.command == 2u) && l->hunt_kind <= 1) {
+        if (l->growl_timer != 0) {
+            l->growl_timer--;
+        } else {
+            l->growl_other = l->growl_other == 2 ? 3 : 2;
+            hyr_sound(c, sounds[l->growl_other]);
+            l->growl_timer = (int32_t)(hyr_rand(c) & 63u) + 20;
+        }
     }
-    l->growl_other = l->growl_other == 2 ? 3 : 2;
-    hyr_sound(c, sounds[l->growl_other]);
-    l->growl_timer = (int32_t)(hyr_rand(c) & 63u) + 20;
+    hyr_sounds_go(c, sounds, 4);
 }
 
 /* ---- the spawn ---------------------------------------------------------- */
@@ -525,8 +526,11 @@ static void sp_tail(ow_hy_rule_ctx *c)
             l->growl_timer = (int32_t)(hyr_rand(c) & 63u) + 70;
         }
     }
+    hyr_voice(c, l->hp >= 1 ? OW_HY_GOES : OW_HY_ENDS, 0, c->a->pos);
     if (m->now == 6 && m->frame == 1)
         hyr_sound(c, 1);
+    else
+        hyr_voice(c, l->hp >= 1 ? OW_HY_GOES : OW_HY_ENDS, 1, c->a->pos);
 }
 
 /* ---- the hopper --------------------------------------------------------- */
@@ -637,18 +641,20 @@ static int hp_attack_end(ow_hy_rule_ctx *c)
 /* 0x439B65: the leap's and the landing's sounds, two of each in turn */
 static void hp_tail(ow_hy_rule_ctx *c)
 {
+    static const uint8_t sounds[4] = {22, 28, 23, 29}; /* 0x527C4C */
     ow_hy_laborer *l = c->l;
     const ow_hy_motion *m = &c->a->motion;
-    if (!c->a->has_model || m->frame != 1)
+    if (!c->a->has_model)
         return;
-    if (m->now == 5) {
-        hyr_sound(c, l->growl_timer == 0 ? 22 : 28); /* 0x527C4C */
+    if (m->now == 5 && m->frame == 1) {
+        hyr_sound(c, sounds[l->growl_timer != 0]);
         l->growl_timer = l->growl_timer != 1;
-    } else if (m->now == 7) {
-        hyr_sound(c, l->growl_sound == 0 ? 23 : 29);
+    } else if (m->now == 7 && m->frame == 1) {
+        hyr_sound(c, sounds[2 + (l->growl_sound != 0)]);
         l->growl_sound = l->growl_sound != 1;
-        hyr_sound(c, 0x21);
+        hyr_voice(c, OW_HY_THERE, 0x21, c->a->pos);
     }
+    hyr_sounds_go(c, sounds, 4);
 }
 
 /* ---- the shredder ------------------------------------------------------- */
@@ -747,9 +753,10 @@ static int sh_hunt_end(ow_hy_rule_ctx *c)
     return 1;
 }
 
-/* 0x48E972: as the dash begins, and as it stops after a run */
+/* 0x48E972: as the dash begins, as it stops after a run, and on the run */
 static void sh_tail(ow_hy_rule_ctx *c)
 {
+    static const uint8_t sounds[2] = {9, 8};
     ow_hy_laborer *l = c->l;
     const ow_hy_motion *m = &c->a->motion;
     if (l->hp >= 1 && c->a->has_model && m->frame == 1) {
@@ -758,6 +765,8 @@ static void sh_tail(ow_hy_rule_ctx *c)
         else if (m->now == 0 && l->motion_was == 2)
             hyr_sound(c, 8);
     }
+    hyr_sounds_go(c, sounds, 2);
+    if (m->now == 2 && l->hp >= 1 && c->a->has_model) hyr_voice(c, OW_HY_NEAR, 0x6F, c->a->pos);
     l->motion_was = (int8_t)m->now;
 }
 
@@ -969,26 +978,31 @@ static int rg_defend_end(ow_hy_rule_ctx *c)
 /* 0x47841F */
 static void rg_tail(ow_hy_rule_ctx *c)
 {
+    static const uint8_t sounds[2] = {16, 17}; /* 0x5299B0 */
     ow_hy_laborer *l = c->l;
     const uint8_t order = c->w->order.command;
-    if (hyr_listener_dist(c) >= l->close_range ||
-        !(order == 4u || (order == 3u && l->hunt_kind == 0) ||
-          (order == 2u && l->hunt_kind == 1 && c->a->has_model)))
-        return;
-    if (l->growl_timer != 0) {
-        l->growl_timer--;
-        return;
+    if (hyr_listener_dist(c) < l->close_range &&
+        (order == 4u || (order == 3u && l->hunt_kind == 0) || (order == 2u && l->hunt_kind == 1 && c->a->has_model))) {
+        if (l->growl_timer != 0) {
+            l->growl_timer--;
+        } else {
+            l->growl_sound = l->growl_sound == 0;
+            hyr_sound(c, sounds[l->growl_sound != 0]);
+            l->growl_timer = (int32_t)(hyr_rand(c) & 63u) + 20;
+        }
     }
-    l->growl_sound = l->growl_sound == 0;
-    hyr_sound(c, l->growl_sound == 0 ? 16 : 17); /* 0x5299B0 */
-    l->growl_timer = (int32_t)(hyr_rand(c) & 63u) + 20;
+    if (c->a->has_model) hyr_sounds_go(c, sounds, 2);
 }
 
 /* ---- setup -------------------------------------------------------------- */
 
 void hyg_tail(ow_hy_rule_ctx *c)
 {
+    static const uint8_t masters[1] = {4};
     switch (c->l->type) {
+    case 1000: /* 0x41E04E */
+        hyr_sounds_go(c, masters, 1);
+        break;
     case 1150:
     case 1160:
         bz_tail(c);

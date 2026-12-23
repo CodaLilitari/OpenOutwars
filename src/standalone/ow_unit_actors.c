@@ -314,6 +314,7 @@ int ow_ua_materialize(ow_unit_actors *ua, uint32_t s, const int32_t pos[3],
         mb->hy.placed = 0;
         mb->hy.model.dirty = 0; /* not to be seen (+0x0C) before he has moved: 0x4534A0 */
         ua->vis_owner[slot] = (uint8_t)(sq->first_actor + m);
+        ua->vis_who[slot] = sq->first_actor + m + 1; /* 0x453487 */
         if (mb->alive) {
             int32_t off[3];
             ow_ua_formation_world(sq->formation, rank, OW_UA_SPACING, mat, off);
@@ -594,7 +595,7 @@ static void ua_show_wings(ow_unit_actors *ua, ow_ua_member *mb)
     beats = ang[0] < 0x71 || ang[0] > 0x400;
     if (beats && ((w->beat == begins && l->beat_frame != begins) ||
                   (l->type == 1060 && l->wing_motion == 2 && w->beat >= 1 && w->beat <= 5)))
-        ow_actor_noise_add(&ua->marines, 0x6B, mb->hy.pos, 0);
+        l->beats = 1;
     if (beats || l->type == 1060)
         l->beat_frame = w->beat;
     l->wing_motion = beats ? 1 : 2;
@@ -653,6 +654,12 @@ static void ua_show(ow_ua_member *mb, int32_t type)
         ow_hy_motion_step(&mb->hy, type);
 }
 
+static void ua_voice(ow_unit_actors *ua, const ow_ua_member *mb, ow_hy_voice voice, int32_t id, const int32_t pos[3])
+{
+    const int shown = mb->visual >= 0 && mb->visual < OW_UA_VISUALS;
+    ow_actor_voice(&ua->marines, voice, id, shown ? ua->vis_who[mb->visual] : -1, pos);
+}
+
 /* The parts of a queen that break: the shell (0x4472BC, 0x4761B5), and what is
  * left of her when she dies (0x447A40, 0x476933) */
 enum { UA_QUEEN_BODY = 6, UA_QUEEN_SHELL = 7 };
@@ -678,7 +685,7 @@ static void ua_burst(ow_unit_actors *ua, uint32_t s, int32_t m, uint32_t *seed)
         memcpy(low, mb->hy.pos, sizeof low);
         low[2] = (int32_t)((uint32_t)low[2] - 0x1900u);
         ow_hy_queen_cried(&ua->queens[type == 1270], (uint32_t)ow_unit_rand(seed));
-        ow_actor_noise_add(&ua->marines, 0xA3, mb->hy.pos, 0);
+        ua_voice(ua, mb, OW_HY_HIS, 0xA3, mb->hy.pos);
         ow_actor_noise_add(&ua->marines, 0x54, low, 0x1400);
         ow_actor_noise_add(&ua->marines, 0x48, mb->hy.pos, 0);
     }
@@ -766,7 +773,7 @@ int32_t ow_ua_member_damage(ow_unit_actors *ua, uint32_t s, int32_t m, int32_t d
     if (type == 1000) { /* 0x41E0B0: it cries out, three times in eight and the first time */
         const int again = mb->lab.hp > 0 && (ow_unit_rand(seed) & 7) < 3;
         if (again || !mb->lab.cried)
-            ow_actor_noise_add(&ua->marines, 4, mb->hy.pos, 0);
+            ua_voice(ua, mb, OW_HY_HIS, 4, mb->hy.pos);
         mb->lab.cried = 1;
     }
     return dealt;
@@ -792,11 +799,6 @@ void ow_ua_member_signature(ow_unit_actors *ua, ow_ua_member *mb, int32_t dt)
     if (mb->signature < current) mb->signature = current;
 }
 
-static void ua_sound(void *user, int32_t id, const int32_t pos[3])
-{
-    ow_actor_noise_add(&((ow_unit_actors *)user)->marines, id, pos, 0);
-}
-
 static void ua_puff(void *user, const int32_t pos[3], int32_t size, int32_t light)
 {
     (void)light;
@@ -810,6 +812,12 @@ typedef struct ua_who {
     uint32_t *seed;
     ow_hy_world *w;
 } ua_who;
+
+static void ua_sound(void *user, ow_hy_voice voice, int32_t id, const int32_t pos[3])
+{
+    const ua_who *who = (const ua_who *)user;
+    ua_voice(who->ua, &who->ua->squads[who->s].m[who->m], voice, id, pos);
+}
 
 static void ua_dies(void *user)
 {
@@ -895,7 +903,7 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
         sw.target_kind = &sq->target_kind;
         sw.target_index = &sq->target_index;
         sw.sound = ua_sound;
-        sw.sound_user = ua;
+        sw.sound_user = &who;
         if (sw.puff == NULL) {
             sw.puff = ua_puff;
             sw.puff_user = ua;

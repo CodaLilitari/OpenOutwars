@@ -5,6 +5,7 @@
  * No game files needed. */
 #include "standalone/ow_combat.h"
 #include "standalone/ow_hy_rules.h"
+#include "standalone/ow_hy_rules_int.h"
 #include "standalone/ow_proj_core.h"
 #include "standalone/ow_units_core.h"
 #include "standalone/ow_unit_actors.h"
@@ -2524,6 +2525,251 @@ static void test_class_shots(void)
     }
 }
 
+/* ---- what is heard of them ----------------------------------------------- */
+
+typedef struct tail_heard {
+    char   text[160];
+    size_t n;
+} tail_heard;
+
+/* h: one of his own begins, g: it goes along, e: it ends, n: near by, t: there */
+static void tail_hears(void *user, ow_hy_voice voice, int32_t id, const int32_t pos[3])
+{
+    tail_heard *h = (tail_heard *)user;
+    (void)pos;
+    h->n += (size_t)snprintf(h->text + h->n, sizeof h->text - h->n, "%s%c%x", h->n > 0u ? " " : "", "thgenl"[voice],
+                             (unsigned)id);
+}
+
+/* Whatever begins, without what goes along */
+static void tail_begins(char *text, char *out, size_t cap)
+{
+    const char *word;
+    for (word = strtok(text, " "); word != NULL; word = strtok(NULL, " ")) {
+        const size_t n = strlen(out);
+        if (word[0] != 'g') snprintf(out + n, cap - n, "%s%s", n > 0u ? " " : "", word);
+    }
+}
+
+/* The sounds with which the walking classes' ticks end. In order: the class, what
+ * the squad does and what he hunts, the motion and its frame, whether he lives, is
+ * in the picture and has been silent for long enough, and how far the player is.
+ * Then what is heard. After a growl he is silent for a while (0x44F957, 0x48F88A,
+ * 0x439B65, 0x48E972, 0x47841F). */
+static void test_what_is_heard_of_them(void)
+{
+    static const struct {
+        int32_t type, command, hunt, motion, frame, hp, model, timer, away;
+        const char *heard;
+        int32_t least; /* what the timer is afterwards, or that much and up to 63 more */
+    } scenes[] = {
+        {1150, 2, 0, 0, 0, 9, 1, 0, 0, "h10 g11 gb g10 ga", 20},
+        {1150, 2, 1, 0, 0, 9, 1, 0, 0, "h10 g11 gb g10 ga", 20},
+        {1160, 3, 1, 0, 0, 9, 1, 0, 0, "h10 g11 gb g10 ga", 20},
+        {1160, 3, 2, 0, 0, 9, 1, 0, 0, "g11 gb g10 ga", 0},
+        {1160, 4, 0, 0, 0, 9, 1, 0, 0, "g11 gb g10 ga", 0},
+        {1150, 3, 0, 0, 0, 9, 1, 7, 0, "g11 gb g10 ga", 6},
+        {1150, 5, 0, 6, 1, 9, 1, 7, 0, "hb g11 gb g10 ga", 7},
+        {1150, 5, 0, 6, 2, 9, 1, 7, 0, "g11 gb g10 ga", 7},
+        {1150, 3, 0, 6, 1, 9, 0, 0, 0, "", 0},
+        {1190, 3, 0, 0, 0, 9, 1, 0, 0x63F, "h0 g0 g1", 70},
+        {1190, 3, 0, 0, 0, 9, 1, 0, 0x640, "g0 g1", 0},
+        {1190, 3, 0, 0, 0, 9, 1, 7, 0, "g0 g1", 6},
+        {1190, 3, 1, 0, 0, 9, 1, 0, 0, "g0 g1", 0},
+        {1190, 2, 0, 0, 0, 9, 1, 0, 0, "g0 g1", 0},
+        {1190, 3, 0, 0, 0, 9, 0, 0, 0, "g0 g1", 0},
+        {1190, 3, 0, 6, 1, 1, 1, 0, 0, "g0 h1", 0},
+        {1190, 3, 0, 6, 2, 1, 1, 0, 0, "g0 g1", 0},
+        {1190, 2, 0, 0, 0, 0, 1, 0, 0, "e0 e1", 0},
+        {1190, 2, 0, 6, 1, 0, 1, 0, 0, "e0 h1", 0},
+        {1230, 5, 0, 5, 1, 9, 1, 0, 0, "h16 g16 g1c g17 g1d", 1},
+        {1230, 5, 0, 5, 1, 9, 1, 1, 0, "h1c g16 g1c g17 g1d", 0},
+        {1230, 5, 0, 5, 2, 9, 1, 0, 0, "g16 g1c g17 g1d", 0},
+        {1230, 5, 0, 7, 1, 9, 1, 0, 0, "h17 t21 g16 g1c g17 g1d", 0},
+        {1230, 5, 0, 7, 2, 9, 1, 0, 0, "g16 g1c g17 g1d", 0},
+        {1230, 5, 0, 5, 1, 9, 0, 0, 0, "", 0},
+        {1250, 5, 0, 1, 1, 9, 1, 0, 0, "h9 g9 g8", 0},
+        {1250, 5, 0, 1, 2, 9, 1, 0, 0, "g9 g8", 0},
+        {1250, 5, 0, 1, 1, 0, 1, 0, 0, "g9 g8", 0},
+        {1250, 5, 0, 2, 1, 1, 1, 0, 0, "g9 g8 n6f", 0},
+        {1250, 5, 0, 2, 1, 0, 1, 0, 0, "g9 g8", 0},
+        {1250, 5, 0, 2, 1, 9, 0, 0, 0, "g9 g8", 0},
+        {1260, 4, 5, 0, 0, 9, 1, 0, 0x18FF, "h11 g10 g11", 20},
+        {1260, 4, 5, 0, 0, 9, 1, 0, 0x1900, "g10 g11", 0},
+        {1260, 4, 5, 0, 0, 9, 1, 7, 0, "g10 g11", 6},
+        {1260, 3, 0, 0, 0, 9, 1, 0, 0, "h11 g10 g11", 20},
+        {1260, 3, 1, 0, 0, 9, 1, 0, 0, "g10 g11", 0},
+        {1260, 2, 1, 0, 0, 9, 1, 0, 0, "h11 g10 g11", 20},
+        {1260, 2, 0, 0, 0, 9, 1, 0, 0, "g10 g11", 0},
+        {1260, 2, 1, 0, 0, 9, 0, 0, 0, "", 0},
+        {1260, 3, 0, 0, 0, 9, 0, 0, 0, "h11", 20},
+        {1000, 5, 0, 0, 0, 9, 1, 0, 0, "g4", 0}
+    };
+    size_t i;
+    for (i = 0; i < sizeof scenes / sizeof scenes[0]; i++) {
+        const int32_t player[3] = {0, scenes[i].away, 0};
+        const int growls = scenes[i].least >= 20;
+        tail_heard heard = {"", 0u};
+        uint32_t seed = 77u;
+        ow_hy_laborer l;
+        ow_hy_actor a;
+        ow_hy_world w;
+        ow_hy_rule_ctx c;
+        char what[256];
+        memset(&a, 0, sizeof a);
+        memset(&w, 0, sizeof w);
+        memset(&c, 0, sizeof c);
+        memset(&l, 0, sizeof l);
+        ow_hy_ground_init(&l, NULL, 1, 9, scenes[i].type);
+        l.hp            = scenes[i].hp;
+        l.target        = 1;
+        l.hunt_kind     = (uint8_t)scenes[i].hunt;
+        l.growl_timer   = scenes[i].timer;
+        l.growl_sound   = l.growl_other = 0;
+        a.has_model     = (uint8_t)scenes[i].model;
+        a.motion.now    = scenes[i].motion;
+        a.motion.frame  = scenes[i].frame;
+        w.order.command = (uint8_t)scenes[i].command;
+        w.player_pos    = w.listener_pos = player;
+        w.sound         = tail_hears;
+        w.sound_user    = &heard;
+        c.l             = &l;
+        c.a             = &a;
+        c.w             = &w;
+        c.seed          = &seed;
+        hyg_tail(&c);
+        snprintf(what, sizeof what, "scene %d (type %d): \"%s\" is heard", (int)i, (int)scenes[i].type, heard.text);
+        CHECK(strcmp(heard.text, scenes[i].heard) == 0, what);
+        snprintf(what, sizeof what, "scene %d: silent for %d", (int)i, (int)l.growl_timer);
+        CHECK(growls ? l.growl_timer >= scenes[i].least && l.growl_timer < scenes[i].least + 64
+                     : l.growl_timer == scenes[i].least, what);
+        CHECK(growls == (seed != 77u), "he draws only when he growls");
+    }
+}
+
+/* Two sounds take turns, and the shredder is heard as it stops after a run. */
+static void test_they_take_turns(void)
+{
+    static const struct {
+        int32_t type, command, motion[5];
+        const char *heard;
+    } turns[] = {
+        {1150, 5, {6, 6, 6, -1}, "hb h11 hb"},
+        {1150, 3, {0, 0, 0, -1}, "h10 ha h10"},
+        {1230, 5, {5, 5, 5, -1}, "h16 h1c h16"},
+        {1230, 5, {7, 7, 7, -1}, "h17 t21 h1d t21 h17 t21"},
+        {1260, 4, {0, 0, 0, -1}, "h11 h10 h11"},
+        {1250, 5, {0, 2, 0, 0, 1}, "n6f h8 h9"}
+    };
+    static const int32_t player[3] = {0, 0, 0};
+    size_t i;
+    int k;
+    for (i = 0; i < sizeof turns / sizeof turns[0]; i++) {
+        char all[160] = "", what[256];
+        uint32_t seed = 5u;
+        ow_hy_laborer l;
+        ow_hy_actor a;
+        ow_hy_world w;
+        ow_hy_rule_ctx c;
+        memset(&a, 0, sizeof a);
+        memset(&w, 0, sizeof w);
+        memset(&c, 0, sizeof c);
+        memset(&l, 0, sizeof l);
+        ow_hy_ground_init(&l, NULL, 1, 9, turns[i].type);
+        l.target        = 1;
+        l.growl_other   = 0;
+        a.has_model     = 1;
+        a.motion.frame  = 1;
+        w.player_pos    = w.listener_pos = player;
+        w.order.command = (uint8_t)turns[i].command;
+        w.sound         = tail_hears;
+        c.l             = &l;
+        c.a             = &a;
+        c.w             = &w;
+        c.seed          = &seed;
+        for (k = 0; k < 5 && turns[i].motion[k] >= 0; k++) {
+            tail_heard heard = {"", 0u};
+            w.sound_user = &heard;
+            a.motion.now = turns[i].motion[k];
+            if (turns[i].type != 1230) l.growl_timer = 0;
+            hyg_tail(&c);
+            tail_begins(heard.text, all, sizeof all);
+        }
+        snprintf(what, sizeof what, "\"%s\" is heard", all);
+        CHECK(strcmp(all, turns[i].heard) == 0, what);
+    }
+}
+
+/* What a queen's end sounds like goes by the last of an update's draws (0x458B1C):
+ * one time in four for each of the bursts, and every other time for the last one. */
+static void test_what_is_heard_of_a_queen(void)
+{
+    static const struct {
+        int32_t hp;
+        int     burst, draws;
+        int32_t ids[4];
+    } stages[] = {
+        {29, 0, 1, {0x4F}}, {10, 0, 1, {0x4F}}, {9, 0, 2, {0x4F, 0x54}}, {5, 0, 2, {0x4F, 0x54}},
+        {4, 0, 4, {0x4F, 0x4E, 0x54, 0x69}}, {4, 1, 0, {0}}, {30, 0, 0, {0}}
+    };
+    static const int32_t player[3] = {0, 9000, 0};
+    int32_t type;
+    size_t i;
+    for (type = 1170; type <= 1270; type += 100)
+        for (i = 0; i < sizeof stages / sizeof stages[0]; i++) {
+            uint32_t first;
+            int wrong = 0, some[4] = {0, 0, 0, 0}, k;
+            char what[128];
+            for (first = 1u; first <= 64u; first++) {
+                uint32_t seed = first * 7919u, again = seed, last[4] = {0u, 0u, 0u, 0u};
+                char want[64] = "", all[160] = "";
+                tail_heard heard = {"", 0u};
+                ow_hy_queens queens;
+                ow_hy_laborer l;
+                ow_hy_actor a;
+                ow_hy_world w;
+                ow_hy_rule_ctx c;
+                int n = 0;
+                memset(&a, 0, sizeof a);
+                memset(&w, 0, sizeof w);
+                memset(&c, 0, sizeof c);
+                memset(&l, 0, sizeof l);
+                memset(&queens, 0, sizeof queens);
+                a.has_model = 1;
+                ow_hy_queen_init(&l, 1, 200, type);
+                l.hp         = l.last_hp = stages[i].hp;
+                queens.burst = (uint8_t)stages[i].burst;
+                w.queens     = &queens;
+                w.player_pos = w.listener_pos = player;
+                w.dt_ticks   = 2;
+                w.sound      = tail_hears;
+                w.sound_user = &heard;
+                ow_hy_queen_tick(&l, &a, &w, &seed, 20);
+                c.l    = &l;
+                c.a    = &a;
+                c.w    = &w;
+                c.seed = &again;
+                while (again != seed && n++ < 500) {
+                    for (k = 0; k < 3; k++) last[k] = last[k + 1];
+                    last[3] = hyr_rand(&c);
+                }
+                for (k = 0; k < stages[i].draws; k++) {
+                    const uint32_t draw = last[4 - stages[i].draws + k];
+                    const size_t at = strlen(want);
+                    if (stages[i].ids[k] == 0x69 ? (draw & 1u) == 0u : (draw & 3u) != 1u) continue;
+                    snprintf(want + at, sizeof want - at, "%st%x", at > 0u ? " " : "", (unsigned)stages[i].ids[k]);
+                    some[k]++;
+                }
+                tail_begins(heard.text, all, sizeof all);
+                wrong += strcmp(all, want) != 0;
+            }
+            snprintf(what, sizeof what, "a queen (%d) with %d hit points: %d of 64 sound otherwise", (int)type, (int)stages[i].hp,
+                     wrong);
+            CHECK(wrong == 0, what);
+            for (k = 0; k < stages[i].draws; k++) CHECK(some[k] > 4 && some[k] < 50, "now and then");
+        }
+}
+
 int main(void)
 {
     test_vectors();
@@ -2548,6 +2794,9 @@ int main(void)
     test_dropship_hold();
     test_a_flyer_forgets();
     test_a_flyer_recovers();
+    test_what_is_heard_of_them();
+    test_they_take_turns();
+    test_what_is_heard_of_a_queen();
     printf("test_hy_rules: %d passed, %d failed\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;
 }

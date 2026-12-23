@@ -15,7 +15,9 @@ typedef struct stage {
     ow_mis_mission *mis;
     ow_sim         *sim;
     int             sounds[256]; /* how often each was heard, */
-    int32_t         at[256][3];  /* and where the last time */
+    int32_t         at[256][3];  /* and where the last time, */
+    int32_t         who[256];    /* of whom; */
+    int             ended[256];  /* and how often it was ended */
 } stage;
 
 /* An empty stage */
@@ -66,9 +68,15 @@ static inline void stage_step(stage *s, uint32_t actions)
     ow_sim_step(s->sim, 33u);
     n = ow_sim_drain_audio_events(s->sim, heard, OW_SIM_MAX_AUDIO_EVENTS);
     for (i = 0u; i < n; i++) {
-        if (heard[i].sfx_id < 0 || heard[i].sfx_id > 255) continue;
-        s->sounds[heard[i].sfx_id]++;
-        memcpy(s->at[heard[i].sfx_id], heard[i].pos, sizeof heard[i].pos);
+        const int32_t id = heard[i].sfx_id;
+        if (heard[i].voice != 0u || id < 0 || id > 255) continue;
+        if (heard[i].op != OW_SOUND_BEGINS) {
+            s->ended[id] += heard[i].op == OW_SOUND_ENDS;
+            continue;
+        }
+        s->sounds[id]++;
+        s->who[id] = heard[i].who;
+        memcpy(s->at[id], heard[i].pos, sizeof heard[i].pos);
     }
 }
 

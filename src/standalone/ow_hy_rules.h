@@ -76,6 +76,16 @@ typedef struct ow_hy_order_view {
     uint8_t nav[13];   /* +0xAF */
 } ow_hy_order_view;
 
+/* What an actor asks of the sounds */
+typedef enum ow_hy_voice {
+    OW_HY_THERE, /* one begins at a place, and nobody owns it */
+    OW_HY_HIS,   /* one of his own begins, */
+    OW_HY_GOES,  /* goes along with him, */
+    OW_HY_ENDS,  /* or ends */
+    OW_HY_NEAR,  /* he is heard in the frame, if nobody of his sort is nearer (ow_sound_near) */
+    OW_HY_LEAVES /* he has filled in what he wants, and then does not ask (ow_sound_left) */
+} ow_hy_voice;
+
 /* What the rules read of the squad and the world. */
 typedef struct ow_hy_world ow_hy_world;
 /* 0x4E4B08 reserves one of four slots for eight groups of fragments. */
@@ -229,9 +239,9 @@ struct ow_hy_world {
     /* Makes the shot, with the draws that takes; 0 when a pool had no room
      * for it. NULL, for isolated actor updates: every shot is made. */
     int     (*launch)(const ow_hy_world *w, const ow_hy_shot *shot);
-    /* a sound begins at pos (sound_play, 0x4AE6B4); ow_ua_tick sets this.
-     * NULL: nobody hears it. */
-    void    (*sound)(void *user, int32_t id, const int32_t pos[3]);
+    /* what is asked of the sounds (sound_play, 0x4AE6B4); ow_ua_tick sets
+     * this. NULL: nobody hears anything. */
+    void    (*sound)(void *user, ow_hy_voice voice, int32_t id, const int32_t pos[3]);
     void     *sound_user;
     /* a little burst of that size, with a light (explosion_particle_spawn,
      * 0x431E54), such as a hurt flying assassin leaves behind. ow_ua_tick sets
@@ -410,6 +420,7 @@ typedef struct ow_hy_laborer {
     int32_t  growl_other;         /* +0x1FC of the berzerkers (drawn at load): 2 or 3 */
     int32_t  beat_frame;          /* +0x200 of the flyers with wings: the frame of the beat when they were */
     int32_t  wing_motion;         /* +0x204: drawn last, and whether they beat them (1) or glided (2) */
+    int32_t  beats;               /* a beat begins in the next picture, and is heard */
     /* The berzerkers' rage (+0x200): how many quarters of their hit points
      * are lost, the last one (+0x201) and whether they differ (+0x202) */
     uint8_t  rage, rage_was, rage_changed;

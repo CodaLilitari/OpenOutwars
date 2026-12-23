@@ -2261,14 +2261,10 @@ static void client_handle_packet(ow_net_session *sess, ow_sim *sim,
         ow_msg_damage_event dev;
         if (ow_net_proto_unpack_damage(data, (size_t)len, &dev, NULL) != 0) return;
         if (sim != NULL) {
-            ow_sim_audio_event aev;
-            memset(&aev, 0, sizeof(aev));
-            aev.kind        = OW_SFX_EVT_HURT;
-            aev.sfx_id      = -1;
-            aev.param       = dev.raw_dmg;
-            aev.vol_pct     = 100;
-            aev.source_slot = dev.victim_slot;
-            ow_sim_push_audio_event(sim, &aev);
+            if (dev.victim_slot >= 0 && dev.victim_slot < (int32_t)OW_SIM_MAX_PLAYERS) {
+                const ow_sim_remote_player *victim = &sim->players[dev.victim_slot];
+                ow_sound(sim, victim->combat.gender == 0 ? 0x31 : 0x30, OW_SOUND_NOBODY, OW_SOUND_AS_IT_IS, victim->pos);
+            }
         }
         break;
     }
@@ -2301,7 +2297,6 @@ static void client_handle_packet(ow_net_session *sess, ow_sim *sim,
 
     case OW_MSG_FLAG_EVENT: {
         ow_msg_flag_event fev;
-        ow_sim_audio_event aev;
         const char *verbs[4] = { "took", "dropped", "captured", "returned" };
         char msg[128];
         if (ow_net_proto_unpack_flag(data, (size_t)len, &fev, NULL) != 0) return;
@@ -2322,13 +2317,7 @@ static void client_handle_packet(ow_net_session *sess, ow_sim *sim,
                 fl->state        = OW_FLAG_AT_BASE;
                 fl->carrier_slot = -1;
             }
-            memset(&aev, 0, sizeof(aev));
-            aev.kind        = OW_SFX_EVT_FLAG;
-            aev.sfx_id      = -1;
-            aev.param       = fev.event_kind;
-            aev.vol_pct     = 100;
-            aev.source_slot = fev.actor_slot;
-            ow_sim_push_audio_event(sim, &aev);
+            if (fev.event_kind == 0) ow_sound(sim, 0x68, OW_SOUND_NOBODY, OW_SOUND_AS_IT_IS, fl->pos);
             (void)snprintf(msg, sizeof(msg), "Flag %d %s by slot %d",
                            (int)fev.flag_team, verbs[fev.event_kind & 3], (int)fev.actor_slot);
             ow_sim_push_text_message(sim, msg);

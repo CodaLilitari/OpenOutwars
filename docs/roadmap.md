@@ -121,10 +121,11 @@ Set on 22 December 2026. The two goals below compare parts: eight recordings of 
 | 1. The program in the emulator is the game: it plays the eight recordings of the real one the same | done, 22 December |
 | 2. The port does the same in all 27 missions, with everything that a player can do in them: walking, fighting, jets and wings, every weapon in every suit, doors, keys, the lift, the places, the script's effects | done, 22 December |
 | 3. What [moves by itself](reverse-engineering.md#parts-that-move-by-themselves) inside levels and models. That opens Anub01's door and drops Dead04's shields, and it draws random numbers | done, 23 December |
-| 4. What is heard: every sound in the same update and at the same place. The shots' own sounds still go by rules of the port's, and those of the lift and the force fields are missing | next |
-| 5. The original's mouse, its keys to aim, and those that choose and fire a certain weapon | |
-| 6. What the original draws between two updates: the clouds, fragments and lights that its picture makes. After that a run needs no recorded random states any more | |
-| 7. Network games: players who stop each other and are hit by the shape of their suits, pickups that come back as in the original | |
+| 4. [What is heard](reverse-engineering.md#what-is-heard): every sound and every voice, a level's own and those of whoever comes by, whose it is, how loud and where, and how the mixer deals with it | done, 23 December |
+| 5. The music, which changes with what happens, and the ambience of each mission. Then the [filters](reverse-engineering.md#how-loud-and-from-where) by which the sound library tells beside and behind | next |
+| 6. The original's mouse, its keys to aim, and those that choose and fire a certain weapon | |
+| 7. What the original draws between two updates: the clouds, fragments and lights that its picture makes. After that a run needs no recorded random states any more | |
+| 8. Network games: players who stop each other and are hit by the shape of their suits, pickups that come back as in the original | |
 
 ## Goal: the picture is the original's
 
@@ -162,13 +163,13 @@ The milestones, each with the squads it completes:
 4. **The flyers and dropships** (1040, 1060, 1200, 1300, 5012 and 5028; 31 squads). *Status, 22 December:* done. [All six](reverse-engineering.md#those-who-fly) run every order and fight by the original's rules, the flying berzerker carries its target off, and the flying assassin chases a glider. Whole squads of them run against the original too, and the two with wings beat them.
 5. **The rest** (38 squads): turrets (1100), marines, vehicles, and the single bosses and special units. Most of these register no rules, so their ticks decide what they do. *Status, 22 December:* done. The 15 squads of [marines](reverse-engineering.md#marines) are (two of them, which only stand, had counted before), and with them the player's own squad, which the count leaves out. The player's shots hit his squadmates, and they answer as in the original. So are [the turrets and the vehicles](reverse-engineering.md#the-turrets-and-the-vehicles) (1100, 1240, 5040, 5050 and 5060; 21 squads) and [the four bosses](reverse-engineering.md#the-bosses): the master (1000) of Jug01, the rail car (1140) of Dead04, and the queens (1170 and 1270) of ANUB05 and jug03.
 
-Four things go with it. The recordings check the rules together in real levels, where the emulation has squads in a world made of arithmetic, so new recordings with longer fights are wanted for each milestone. What the squads fire has to fly as in the original too, and since 21 December [every weapon's shots do](reverse-engineering.md#projectiles), but for the pull of one boss's bolt (weapon 34, type 1270). What the squads do has to be seen: every member is drawn now, and goes through its motions ([Switches in the units' models](reverse-engineering.md#models-and-textures)). And the count says nothing about multiplayer, whose 11 missions have 12 squads and five orders between them, all Hold.
+Four things go with it. The recordings check the rules together in real levels, where the emulation has squads in a world made of arithmetic, so new recordings with longer fights are wanted for each milestone. What the squads fire has to fly as in the original too, and since 21 December [every weapon's shots do](reverse-engineering.md#projectiles). What the squads do has to be seen: every member is drawn now, and goes through its motions ([Switches in the units' models](reverse-engineering.md#models-and-textures)). And the count says nothing about multiplayer, whose 11 missions have 12 squads and five orders between them, all Hold.
 
 Since the goal was reached, the player [commands his squad](reverse-engineering.md#the-players-commands) as in the original (#44), has [his target](reverse-engineering.md#the-players-target) as there, is [stopped](reverse-engineering.md#what-stops-the-players-body) by everybody's body (#45), and sees it all through [the original's camera](reverse-engineering.md#the-players-camera) (#46).
 
 What comes next is in the two goals above: [the same game under emulation](#goal-the-original-under-emulation-plays-the-same), which has shown since that much around the squads was not the original's yet, and [the same picture](#goal-the-picture-is-the-originals).
 
-Smaller things that belong to the squads and are still open: the clouds that bites make; the pickup for the sensors, which in the port also hides the player from multiplayer scans, while the original's only sees farther; how many of a sound may play at once (table `0x52BE80`, 20 channels in all); and the sounds that go on and on, which are the engines of the nearest vehicle and of the nearest craft of each kind (`0x4AF038`), the lift, the force fields and those of some structures. The standalone's own tactical movement has nothing left to move in the campaign and can go.
+Smaller things that belong to the squads and are still open: the clouds that bites make, and the pickup for the sensors, which in the port also hides the player from multiplayer scans, while the original's only sees farther. The standalone's own tactical movement has nothing left to move in the campaign and can go.
 
 ## Goal: unit parity in the eight traces
 

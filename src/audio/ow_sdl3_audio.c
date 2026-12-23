@@ -30,6 +30,7 @@ typedef struct ow_2d_voice {
     int32_t         slot_id;
     int             playing;
     uint32_t        cursor;
+    float           level;  /* what the library makes of it: 0.7 on each side for one channel, straight ahead */
     float           volume;
     ow_sound_buffer buf; /* Stereo float32 @ mix_rate */
 } ow_2d_voice;
@@ -692,6 +693,18 @@ int32_t ow_audio_available_channels(const ow_audio_ctx *ctx)
     return avail;
 }
 
+int ow_audio_channel_is_active(const ow_audio_ctx *ctx, int32_t logical_ch)
+{
+    int active;
+    if (!ctx || logical_ch < 0 || (uint32_t)logical_ch >= OW_QMIX_MAX_3D_CHANNELS) {
+        return 0;
+    }
+    SDL_LockMutex(ctx->lock);
+    active = ctx->pool.active[logical_ch] != 0u;
+    SDL_UnlockMutex(ctx->lock);
+    return active;
+}
+
 int32_t ow_audio_voice_load_pcm16(ow_audio_ctx *ctx, const ow_pcm16 *pcm,
                                   const char *origin_label, int32_t slot_id)
 {
@@ -717,7 +730,8 @@ int32_t ow_audio_voice_load_pcm16(ow_audio_ctx *ctx, const ow_pcm16 *pcm,
     ctx->voices_2d[idx].slot_id = slot_id;
     ctx->voices_2d[idx].playing = 0;
     ctx->voices_2d[idx].cursor  = 0u;
-    ctx->voices_2d[idx].volume  = 1.0f;
+    ctx->voices_2d[idx].level   = pcm->channels == 1u ? 0.7f : 1.0f;
+    ctx->voices_2d[idx].volume  = ctx->voices_2d[idx].level;
     ctx->voices_2d[idx].buf     = resolved;
     SDL_UnlockMutex(ctx->lock);
     return idx;
@@ -764,7 +778,10 @@ int32_t ow_audio_voice_play(ow_audio_ctx *ctx, int32_t slot_id)
         SDL_UnlockMutex(ctx->lock);
         return -1;
     }
+    ensure_listener_synced_locked(ctx);
     ctx->voices_2d[idx].cursor  = 0u;
+    ctx->voices_2d[idx].volume  = ctx->voices_2d[idx].level *
+                                  (float)(ctx->pool.listener.master_vol / 2) / 32767.0f; /* 0x4D3394 */
     ctx->voices_2d[idx].playing = 1;
     ctx->pool.voices[idx].playing = 1;
     ctx->active_voice_idx = idx;

@@ -19,6 +19,7 @@
 #include "standalone/ow_picture.h"
 #include "standalone/ow_proj_core.h"
 #include "standalone/ow_script_fx.h"
+#include "standalone/ow_sounds.h"
 #include "standalone/ow_structures.h"
 #include "standalone/ow_target_lock.h"
 #include "vfs/ow_pe_rsrc.h"
@@ -33,14 +34,13 @@ extern "C" {
 #define OW_SIM_DEFAULT_DT_MS      33u
 #define OW_SIM_MAX_PROJECTILES    90u /* OW_PROJ_POOL */
 #define OW_SIM_TEXT_LOG_CAP       16u
-#define OW_SIM_AUDIO_QUEUE_CAP    16u
 
 /* Stage 2 additive capacity constants */
 #define OW_SIM_MAX_PLAYERS        8u
 #define OW_SIM_PLAYER_AREAS       24u /* 0xA026A2 list cap in player_spawn_finalize (0x482940) */
 #define OW_SIM_MAX_WEAPON_SLOTS   6u
 #define OW_SIM_MAX_CTF_FLAGS      2u
-#define OW_SIM_MAX_AUDIO_EVENTS   64u
+#define OW_SIM_MAX_AUDIO_EVENTS   256u
 #define OW_SIM_MAX_FX_EVENTS      64u
 
 /* Mission result codes matching outwars.exe (1 = dead, 4 = victory, 5 = failed). */
@@ -186,29 +186,20 @@ typedef struct ow_player_combat_ext {
 } ow_player_combat_ext;
 
 /* Typed audio & visual FX event ring buffers (consumed by ow_audio_bridge & ow_render_scene) */
-typedef enum ow_sim_audio_event_kind {
-    OW_SFX_EVT_NONE      = 0,
-    OW_SFX_EVT_MISSION   = 1, /* Action kind 0 mission cue */
-    OW_SFX_EVT_WEAPON    = 2, /* param = weapon_id */
-    OW_SFX_EVT_EXPLOSION = 3, /* param = radius */
-    OW_SFX_EVT_HURT      = 4, /* param = effective_dmg */
-    OW_SFX_EVT_FALL      = 5, /* sfx 0x49 */
-    OW_SFX_EVT_JETPACK   = 6, /* sfx 0x52 */
-    OW_SFX_EVT_GLIDER    = 7, /* stall warning 0x80 / deploy */
-    OW_SFX_EVT_PICKUP    = 8, /* param = item_id */
-    OW_SFX_EVT_FLAG      = 9, /* param: 0=take, 1=drop, 2=cap, 3=return */
-    OW_SFX_EVT_UI        = 10,
-    OW_SFX_EVT_VOICE     = 11 /* a squadmate's line: sfx_id is its string (ow_marine_line_show) */
-} ow_sim_audio_event_kind;
-
+/* What is asked of the sounds (ow_sounds.h) */
 typedef struct ow_sim_audio_event {
-    uint32_t kind;        /* ow_sim_audio_event_kind */
-    int32_t  sfx_id;      /* .GRY wave/clip id or -1 */
-    int32_t  param;       /* weapon_id / item_id / intensity */
-    int32_t  positional;  /* 1 = 3D world position, 0 = 2D */
+    uint32_t op;         /* ow_sound_op */
+    uint32_t voice;      /* somebody speaks, and sfx_id is what he says (ow_voice_file) */
+    int32_t  sfx_id;     /* the number of the sound */
+    int32_t  who;        /* the number of whoever makes it, or OW_SOUND_NOBODY */
+    int32_t  vol_pct;    /* 0 to 99, or OW_SOUND_AS_IT_IS */
+    int32_t  positional; /* it is heard from pos, and not everywhere */
     int32_t  pos[3];
-    int32_t  vol_pct;     /* 0..100 (0 = default 100) */
-    int32_t  source_slot; /* player/unit slot or -1 */
+    /* What the mixer is told of a sound that begins or goes on */
+    int32_t  loud;         /* vol_pct, or what the sound makes of it */
+    int32_t  near_by, far; /* up to where it is as loud as that, and from where on silent (-1: as the mixer has it) */
+    float    fades;        /* and how fast it gets less between them */
+    int32_t  muffled;      /* it is not heard at all */
 } ow_sim_audio_event;
 
 typedef enum ow_sim_fx_event_kind {
@@ -377,7 +368,13 @@ typedef struct ow_sim_projectile {
     int32_t reach;             /* +0x3A: how near it touches somebody */
     int32_t blast;             /* the radius of its blast; 0: it hurts only whom it touches */
     int32_t guided;            /* a missile with a target (+0x14) */
+    int32_t sound;             /* +0x36: the number that its sound goes by */
     ow_aim  aim;
+    /* The bolt of weapon 34 */
+    int32_t left_at[3];        /* where it left (+0xE0 of the bolt), */
+    int32_t back;              /* whether it is on its way back there (+0x02 of its mover), */
+    int32_t has;               /* and brings somebody along (+0xD9, +0xDA): */
+    int32_t has_player, has_squad, has_member; /* a player's slot, or -1 and a squad's member */
     int32_t ttl_ms;            /* these two only where ow_combat.c is not built in */
     float   pos_frac[3];
 } ow_sim_projectile;
@@ -388,6 +385,7 @@ typedef struct ow_sim {
     uint32_t       seed;
     uint32_t       rng_state;
     uint32_t       rng_updated; /* as it was when the last update was over, and nothing drawn yet */
+    uint32_t       rng_pictured; /* and when its picture's moving parts had gone on */
     uint64_t       tick;
     uint64_t       sim_time_us;
     uint32_t       last_dt_ms;
@@ -433,9 +431,6 @@ typedef struct ow_sim {
     uint32_t       text_gone;  /* how many of these have left the screen */
     int32_t        text_ticks; /* how long the first of the rest has been on it */
 
-    uint32_t       audio_queue_count;
-    int32_t        audio_queue[OW_SIM_AUDIO_QUEUE_CAP];
-
     /* Mission & world collision assets (owned by ow_sim) */
     ow_mis_mission mission;
     ow_dpc_scene   dpc;
@@ -473,6 +468,7 @@ typedef struct ow_sim {
 
     uint32_t             audio_event_count;
     ow_sim_audio_event   audio_events[OW_SIM_MAX_AUDIO_EVENTS];
+    ow_sounds            sounds;
     uint32_t             fx_event_count;
     ow_sim_fx_event      fx_events[OW_SIM_MAX_FX_EVENTS];
 
@@ -526,9 +522,6 @@ void ow_sim_damage_unit(ow_sim *sim, uint32_t unit_idx, int32_t damage);
 void ow_sim_unit_hit(ow_sim *sim, uint32_t unit_idx, int32_t lost);
 void ow_sim_unit_dies(ow_sim *sim, uint32_t unit_idx);
 
-/* Drain pending audio clip IDs triggered by Action kind 0 (returns count copied). */
-uint32_t ow_sim_drain_audio_cues(ow_sim *sim, int32_t *out_ids, uint32_t max_ids);
-
 /* Stage 2 physics mode, multiplayer input, trigger/message & audio/FX ring buffer helpers. */
 void     ow_sim_set_res_strings(ow_sim *sim, const ow_pe_string_table *tbl);
 void     ow_sim_set_physics_mode(ow_sim *sim, int32_t mode);
@@ -540,10 +533,8 @@ void     ow_sim_broadcast_trigger_event(ow_sim *sim, uint8_t kind,
                                         int32_t ea, int32_t eb, int32_t ec, int32_t ed);
 void     ow_sim_push_text_message(ow_sim *sim, const char *msg);
 void     ow_sim_push_text_resource(ow_sim *sim, uint32_t id); /* a string of owres.dll */
-void     ow_sim_push_voice(ow_sim *sim, int32_t voice);       /* voice_play (0x487A10) */
 /* The areas of the script that a player stands in (0x485EB8) */
 void     ow_sim_player_area_tick(ow_sim *sim, const int32_t pos[3]);
-void     ow_sim_push_audio_event(ow_sim *sim, const ow_sim_audio_event *ev);
 uint32_t ow_sim_drain_audio_events(ow_sim *sim, ow_sim_audio_event *out_evs, uint32_t max_evs);
 void     ow_sim_push_fx_event(ow_sim *sim, const ow_sim_fx_event *ev);
 uint32_t ow_sim_drain_fx_events(ow_sim *sim, ow_sim_fx_event *out_evs, uint32_t max_evs);

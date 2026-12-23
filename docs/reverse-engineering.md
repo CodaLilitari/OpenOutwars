@@ -243,7 +243,7 @@ A switch without a picture of that number stays as it is (`0x4CCBC4`).
 
 **In the port** `src/standalone/ow_anim.c` does this, and `ow_picture.c` has the order. The simulation goes the way of the drawing itself after every update, with the original's view, whether anything is drawn or not. It does so only where there is an animation below, and it draws nothing. A wider window, another renderer or none at all makes no difference to the game. The picture of the level shows what has come of it: Anub01's door opens by itself, and so does dead03's shaft. The units' models still show the first picture of each of their animations, but for the wings ([roadmap](roadmap.md#goal-the-picture-is-the-originals)).
 
-**The check.** `tools/emulate_anim.py` puts together 160 levels and models at random, of all the kinds of nodes that have children. It has the original go through them for 24 pictures each, with commands and with something that breaks, and `tests/phase4/test_anim.c` gets the same pictures, times, marks and numbers. In [whole missions](#whole-missions) the pictures themselves are compared as well: how many numbers each takes for its moving parts, before the clouds and fragments take theirs (`p=` in [traces.md](traces.md)). After the 61,105 updates of the small recordings these are 12,115 numbers, in 11,235 of the pictures, and in the port each picture takes as many. Without the squads' own figures, for example, it would not.
+**The check.** `tools/emulate_anim.py` puts together 160 levels and models at random, of all the kinds of nodes that have children. It has the original go through them for 24 pictures each, with commands and with something that breaks, and `tests/phase4/test_anim.c` gets the same pictures, times, marks and numbers. In [whole missions](#whole-missions) the pictures themselves are compared as well: how many numbers each takes for its moving parts, before the clouds and fragments take theirs (`p=` in [traces.md](traces.md)). After the 70,858 updates of the small recordings these are 13,789 numbers, in 12,836 of the pictures, and in the port each picture takes as many. Without the squads' own figures, for example, it would not.
 
 ### The empty cells
 
@@ -266,6 +266,129 @@ An action of kind 0 plays one of nineteen effects (`action_run`, `0x484F30`; [al
 | 12, no more jets | Mik01 | His fuel and the size of his tank become 0 at once (`0x485184`) |
 | 17, 14, 18 | Dead02, DEAD03, Anub01 | A sound: `0x68`, and the humming door stays shut; `0x9E` and `0x8C`, each at its place |
 | 2, 3, 4, 9, 13, 15, 16 | seven missions | Other music (`0x4AEC04`). The port has none of that yet |
+
+## What is heard
+
+The game asks for its sounds in the middle of whatever makes them, in the update or in the frame that is drawn after it. The port asks for the same ones in the same order (`src/standalone/ow_sounds.c`), and `ow_audio_bridge.c` does with them what the original's mixer does. [Under emulation](#whole-missions) all of it is compared: which sound, whose it is, how loud, and where. What is still missing is the music, with the three sounds that go with a change of it (`0x5D`, `0x71`, `0x72`), and the levels' ambience, which are files of their own ([roadmap](roadmap.md#goal-the-original-under-emulation-plays-the-same)).
+
+### Sounds
+
+**A request** (`0xFA265C`) names a sound, whose it is (`+0x04`, -1 for nobody), how loud (`+0x0C`, 0 to 99, or -1 for as loud as it is) and a place (`+0x28`; without one it is heard everywhere). One can ask for three things:
+
+- `sound_play` (`0x4AE6B4`) with 0 in AL begins it. If that sound of the same one is still heard, it goes on from the new place instead. So the jets, which ask again in every update, make one sound and not sixty.
+- With AL set it only moves what is heard. A shot's sound flies along with the shot, and a cry falls with whoever cries.
+- `sound_stop_request` (`0x4CD044`) ends it, and when it is nobody's (-1), everybody's.
+
+There is one request in the whole program. Whoever wants something fills it in, and `sound_play` clears it. The marines' two crafts (types 5012 and 5028) fill it in as well while they get faster, and then do not ask (`0x428405`, `0x49DC2D`). Their number and their place stay in it for whoever asks next, as far as he does not say his own: a sound that should be heard everywhere comes from the craft then. The port keeps that (`ow_sound_left`).
+
+Twenty can be heard at once (`0xFA2690`), and of each sound as many as its row in the table at `0x52BE80` allows (`sound_submit`, `0x4CCDE0`). There are 164 rows of 24 bytes: the bank and the place in it (two u16), how many at once (i32), the distance up to which it is as loud as it can be and the one at which it is silent (i32; -1 for the mixer's own), and how fast it fades in between (f32). `sound_play` has other numbers for a few. Somebody else's jets carry less far. `0x77` ends within 1,100 units, or 600 in anub05, and how fast it fades is left over from the request before it, even from one that only moves a sound that has not begun. Once one of the sounds of a last fight has been heard in jug01 (`0x93`, `0x94`, `0xA0` to `0xA3`), the shots `0x22`, `0x28` and `0x2B` carry farther there. And `0x49` is not heard in the depths of oasis02. In 5,794 requests of six recordings the port told the mixer the same as the original (at `0x4CCDE0` and `0x4CCCD8`).
+
+**Where they are.** The first 131 sounds are in `gry/oc.gry`, which is always loaded. A level can have one more bank, by its name (`sound_load_named`, `0x4B63B4`):
+
+| Bank | Sounds | Levels |
+| --- | --- | --- |
+| `o2` | `0x83` to `0x86` | oasis02, oasis05, anub03 |
+| `o5` | `0x87` | oasis01, oasis1m |
+| `o7` | `0x88` to `0x8A` | oasis04, oasis06, oasis07, dead02, dead2m |
+| `a2` | `0x8B`, `0x8C` | anub01, anub02 |
+| `r1` | `0x8D` | rag01 |
+| `r2` | `0x8E` to `0x90` | rag02 |
+| `r6` | `0x91`, `0x92` | rag04, rag4m, rag06 |
+| `d4` | `0x93` to `0x9E` | dead03, dead04 |
+| `j1` | `0x9F` | jug01 |
+| `q` | `0xA0` to `0xA3` | anub04, anub05, jug02, jug03 |
+
+Before that the mission's loading (`0x48B93E`) has given oasis05 the name of oasis04, and oasis04 that of oasis07.
+
+### Voices
+
+Voices are files below `voices/`. All share one channel of the mixer, on which they wait for each other (`sound_play_named`, `0x4B631C`; `0x4D32E0`). `voice_play` (`0x487A10`) has a list of 45 for the player, one for a man (`0x529B68`) and one for a woman (`0x529AB4`), and from number 50 on one of 81 for everybody else (`0x529C1C`). The script plays from these. The [marines' lines](#marines) have files of their own. When the player dies, `0x4D34F0` cuts off whatever is being said before he cries or speaks.
+
+### Shots
+
+Each shot takes the next number from 0 to 249 as it is launched (`0x4B6814`), also one that makes no sound, and its sounds are that number's. They begin where it is launched, are moved after its flight in every update, and end like this:
+
+| Weapons | |
+| --- | --- |
+| 0 `0x41`, 1 `0x35`, 4 `0x39`, 13 `0x44`, 17 `0x3C`, 19 `0x36`, 20 `0x24`, 21 `0x23`, 30 `0x2B`, 32 `0x45`, 38 `0x28`, 39 `0x2B`, 40 `0x9D` | are heard to their end |
+| 2 `0x3A`, 3 `0x3D`, 5 `0x43`, 10 `0x34`, 11 `0x37`, 12 `0x3B`, 18 `0x3F`, 22 `0x2D`, 23 `0x26`, 24, 36 and 37 `0x22`, 25 `0x27`, 26 `0x2A`, 27 and 29 `0x29`, 28 and 33 `0x2C`, 31 `0x28`, 35 `0x97` and `0x9B` | end as the shot goes off |
+| 6 `0x46`, 7 and 8 `0x40`, 9 `0x42` | the mines' are nobody's and stay where they are; as one gets to the ground it is heard once more (`0x3E`) |
+| 34 `0x4A` | is heard everywhere |
+| 16 `0x38` | only the flame that is nearest to the listener, once in a frame |
+| 14, 15, and a cluster grenade's bomblets | make none |
+
+Then the burst is heard, for most of them `0x4F`. A cluster grenade whose time is over whistles first (`0x74`), and what bounces (2, 10, 11, 19, 31) is heard when it is faster than 650, the louder the faster (`0x62`, `0x4A94C4`). The two napalm fires that are nearest to the listener crackle (`0x59`, `0x433874`).
+
+### The player
+
+- His jets are `0x52`, from where he was before the update. They end when he lets go, and when he lies dead on the ground. Those of the others, and his own while somebody holds him, are number 10 and their place in the game. They are told to end in every update without them (`0x42A225`, `0x42B12A`), while his own end once (`0x42AAE7`). So jets that were on when he came free are heard until somebody seizes him again.
+- His wings `0x53` as they open and `0x6C` as they fold, at the end of the update (`0x4B5F28`). As long as they hardly hold him, `0x80` warns, once they are all the way open.
+- As he comes down `0x49` is the louder the harder he does, and it comes before the cry if that hurts him. Another player's is a third softer.
+- Without anything left to fire each update with the trigger pulled asks for a click (`0x7A`), of which there can be one at a time. That makes a steady clicking.
+- What he takes and his cries go along with him (`0x470DB8`), and a fall's cry ends as he lies there. Where there is nothing to lie on it goes on for as long as the mission does (`0x470CF8`). Every now and then there is a sound as he stands (`0x64`, `0x47130A`).
+
+### Doors, the lift, the force fields
+
+Doors and what they do are [above](#doors-the-key-and-the-lift). The lift of oasis04 hums (`0x88`) where the listener is, as long as it moves, and the frame after its last step has `0x89`. The force fields of dead04 crackle (`0x99`) at the listener's x and y and at the height of the one that has bolts just now, as long as there are any. That swells and falls again in 255 ticks. Once he is past the last of them, the bolts that are left crackle at a height that a register happens to hold: as many meters as there have been frames, up to 301 (`0x484B27`, `0x47A9D5`).
+
+### Around him
+
+What goes on and on is asked for again after each update, as the frame is drawn (`sound_frame`, `0x4AE960`, ported as `ow_sounds_frame`). First the listener takes the camera's place, and there he stays for the update that follows. Then these are heard, in this order:
+
+1. **The flamethrower's** nearest flame (above).
+2. **The level's structures** (`0x4AF288`), up to 50 that have a sound of their own, in the order in which the level has them. What goes on ends as the structure is destroyed (`0x4B6B40`).
+
+   | Structures | |
+   | --- | --- |
+   | `0x83` (oasis02, oasis05) | begins again whenever its animation shows picture 1, 49 or 97, and goes on otherwise |
+   | `0x84` (oasis02) | has `0x85` begin in every other frame in which picture 5 shows |
+   | `0x85` (oasis02) | runs like an engine (`0x56`, below), and begins when picture 1 comes after picture 0 |
+   | `0x91` (rag04, rag06) | is heard at both dishes |
+   | `0x8E`, `0x90` (rag02) | the first as long as it stands, and only when it is gone the other |
+   | `0x8B` (anub02), `0x98` (dead03) | only the nearest one that stands, and that only if it is one of the first five |
+   | `0x54` (anub01, anub04, oasis06) | nothing before it bursts, and that is heard everywhere |
+
+3. **What the level itself has**, by its name:
+
+   | Level | |
+   | --- | --- |
+   | oasis01 | `0x87` at the nearer of its two falls, a third as loud (33 for 99) while he is under water |
+   | mik01 | `0x59` at the nearest of seven fires |
+   | rag02 | `0x8E` at the nearest of nine pipes and `0x8F` at the generator, until that is destroyed. Low down at the western end `0x8F` is not heard |
+   | dead04 | `0x98` at a pylon, and `0x95` in the nearest of the four walls of its shaft, at the listener's height but not below the shaft's floor |
+   | dead03 | once the script has set them off (effect 14), a comet far away (`0x9A`) at one of eight places, every two to nine frames |
+   | jug01 | `0x9F`, once the script has set it off (effect 4) |
+   | rag04, rag06, dead01 | `0x81` at one place |
+   | dead02 | `0x77` in the deep, and around him while he is under water |
+   | anub04, anub05 | `0x77` at the nearest of six pools, 60 loud, and around him while he is under water |
+
+4. **The script's.** The nearest point of its lightning thunders (`0x9C`). After effect 3, as in oasis06, a call (`0x82`) follows the listener, twelve times and more than 400 ticks apart, and `0x8A` stands at one place.
+5. **Whoever comes by.** Of each of these sorts only the nearest is heard, and it has told so in its own update (`0x4AECC4` to `0x4AEF70`): the vehicles `0x56`, the marines' dropship `0x51`, the Hydran one `0x75`, the marines' strikecraft `0x55`, the Hydran one `0x57`, and the two nearest shredders that run `0x6F`.
+
+The network maps oasis1m, dead1m and rag4m have the same as oasis01, dead01 and rag04, rag4m at a place of its own.
+
+### How loud, and from where
+
+The program only tells its sound library, QSound's `QMIXER.DLL`, how loud a sound is, how near it is at its loudest, how fast it fades and where it is, in 2,400ths (`0x4D0BAC`), and how the listener is turned (`0x4D07E0`). The rows of the view go to the right, down and ahead, and the library gets the one ahead and, turned round, the one down. `python3 tools/emulate_mixer.py <game folder>` runs the library by itself and measures a tone that comes out of it:
+
+- Straight ahead and as near as it says, a sound has 0.7 of its file on each side. For most sounds that is 159 300ths, which are 1,272 units in the game. Farther away it has `near / (near + fades * (distance - near))` of that.
+- A voice is heard like that as well, straight ahead, wherever he looks (`0x4D32E0`). A file with two sides comes out as it is.
+- Of a tone of 441 Hz that comes from the side or from behind:
+
+  | Degrees to the right | 0 | 15 | 30 | 60 | 90 | 120 | 150 | 180 |
+  | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+  | on the left | 0.70 | 0.55 | 0.40 | 0.24 | 0.86 | 0.58 | 0.28 | 0.19 |
+  | on the right | 0.70 | 0.85 | 0.90 | 1.00 | 1.00 | 0.75 | 0.47 | 0.21 |
+
+  From 30 degrees on the farther ear gets it through a filter, and what is behind him goes through one on both sides.
+
+### The port's own
+
+- From which side something comes, the port tells by the angle alone. In front of him that is nearly the same. The library's filters are missing, so what is behind him is louder than it should be.
+- The browser has no samples yet. It gets the requests as JSON and makes a tone of its own for each sort of sound.
+- Music goes by the number of the disc's track in the mission's file, or by the mission's name when it has none, without the changes that the original makes in the middle of a mission.
+
+**The check.** `tools/emulate_game.py` writes down what each update and each frame asks for (`s=` and `f=` in [traces.md](traces.md#5-recordings-made-under-emulation)), and the test `phase4_recordings` compares it in 138 small recordings: 656,875 requests, with 146 of the 164 sounds. Most of the others belong to the menus. Four sounds are left out there. Three go with a change of music. The fourth is dead03's comets, because the port's picture does not draw all the random numbers that come before them. Theirs are the last two of a frame, and in the original's recording of 65 comets the place and the time until the next follow from them as here. `tests/phase4/test_sounds.c` has each weapon's shot, the player's sounds and the voices in small levels, compares the tables with the program's own, the places in the levels too, and plays into the mixer without a device: how many of a sound there are at once, what goes on and what ends, and who waits for whom.
 
 ## Unit actors
 
@@ -534,13 +657,15 @@ The shot goes off where its last step took it, which can be under the ground or 
 
 **The blast** (`0x4AB374`) does its full damage, whatever the distance, to everybody whose distance along each axis is within the radius plus his own size, if the level is not in the way. So the ground hides him from a shell that went off under it: none of the 45 mortar shells in the recordings hurts anybody. A Hydran's blast spares its own type. A human's spares nobody, himself included. A mine's rises by 32 units with everybody near enough, before the next one is tested. Weapons 11 and 29 also burst into eight bomblets (`0x4AD57C`), each with a small blast of its own.
 
+**The bolt that pulls** is weapon 34, which only the queen of `jug03` has. It never goes off. When it meets something, or when its time is up, it comes back (`0x4A9AAC`, `0x4A9B96`), does no more harm on the way and lasts another 15 ticks at a time. Whomever it touches comes along, a squad's member or a player (`bolt_drag_victim`, `0x43883C`): in every update the bolt goes 12,800 units a second towards the place where it left, and then its own way as well, and takes him to where the first of the two has ended. Shots meet the player where his last update has left his figure, so this one does not always meet him again. Once the bolt is there he takes 20 damage, whatever his armour, and is free. It is heard everywhere when it gets hold of somebody (`0x4B`) and when it arrives with him (`0x0F`), with a cry each time if that is a player. In the port that is `shot_comes_back` (`src/standalone/ow_combat.c`).
+
 **The player's shots** leave from the hands (slots 0 and 1), the shoulders (2 and 3) and the hips (4 and 5), by the offsets that `player_set_field` keeps for them. The hands and shoulders turn with the chase camera of the frame before, but for the guided missiles; those and the mines turn with the body. For other players in multiplayer the aim replaces the camera (`0x471992`). Swarm missiles leave one an update until five have gone (`0x4755EC`). A remote mine is laid by one press and set off by the next (`0x4AD4C0`).
 
 **The check.** `tools/emulate_projectiles.py` launches every weapon in 16 scenes with random places, turns, speeds and frame times and flies it for 50 frames; fires up to nine random weapons before each frame until the pools are full; lets 4,000 shots choose among six others near them, alone and on the network; lands each weapon 48 times; and sets each off 24 times among eight bystanders. It does the same for the chase camera over 720 frames. For every one of the 38 missions it loads the level (without the ramps of its `.gpc` file), takes 400 steps near the squads, and asks the original for the ground below, what stands between the two ends, and whether somebody nearby would see a blast there. `tests/phase4/test_projectiles.c` repeats all of it and gets the same numbers, the generator's state after every frame included. How near is near enough for a model is not in these runs (`0x477AA0`; `tools/emulate_rifle_hits.py` has cases for it).
 
 Two things came up there. The game computes in double precision (its runtime loads the control word `0x127F` at `0x5072B2`), while the emulator starts in single. And an angle of exactly −4096, or another negative full turn, makes `sin_cos` (`0x4C5440`) read the words on either side of its table. The one after it, which it takes for the cosine, holds the address of a font, so a seeker whose yaw came to that number would jump. The port takes the sine and cosine of a full turn there, and the tool puts the same cosine behind the table.
 
-**Not ported:** the bolt of weapon 34 drags its victim back (`0x43883C`), which only type 1270 can do; and the clouds, lights and trails of the explosions, which the renderer approximates. One contact is an approximation: a player in another suit than the mission's, as there can be in a network game, is hit by his size and not by his model.
+**Not ported:** the clouds, lights and trails of the explosions, which the renderer approximates. One contact is an approximation: a player in another suit than the mission's, as there can be in a network game, is hit by his size and not by his model.
 
 ### The player's camera
 
@@ -581,7 +706,7 @@ The names and the keys are those of the reference card. F3 goes on to the next v
 
 ### The player's wings
 
-The key for the wings (action `0x30`, G on the reference card; `0x43448B` to `0x434722`) does something only in a mission that begins on them, with "Glider Wing" as its start (`0xA026D4`). Those are ANUB03, DEAD03, JUG02, jug03, rag05 and the multiplayer mission anub3m, and there every suit has wings. In a network game the host decides in his dialog (`0x71BE7C`, from `0x46619E`), where the port goes by the mission. They open at any time. They do not fold while he is upside down, rolls, flips or looks more than 70° (`0x320`) up or down. While they are open the camera's near place is 32 higher and its far one 64. `tools/emulate_camera.py` presses this key as well.
+The key for the wings (action `0x30`, G on the reference card; `0x43448B` to `0x434722`) does something only in a mission that begins on them, with "Glider Wing" as its start (`0xA026D4`). Those are ANUB03, DEAD03, JUG02, jug03, rag05 and the multiplayer mission anub3m, and there every suit has wings. In a network game the host decides in his dialog (`0x71BE7C`, from `0x46619E`), where the port goes by the mission. They open at any time. They do not fold while he is upside down, rolls, flips or looks more than 70° (`0x320`) up or down. How far they are open (`+0x5E`) goes up to 8, by one at the end of each update, and down again when he has folded them (`0x4713F1`); a mission begins with 6 (`0x472D14`). While they are open the camera's near place is 32 higher and its far one 64. `tools/emulate_camera.py` presses this key as well.
 
 ### The player's target
 
@@ -716,7 +841,7 @@ For one who flies where there is no terrain below, the port takes an address. In
 
 **The dead** stay with their squad. `units_update_tick` goes on ticking every attached member, whether he lives or not. A dead marine does nothing but take motion 19, sink by 10 units a tick and draw once for his idle motion, but he keeps his turn on Patrol & Defend. `0x4A0A2C` and the squad's mean position (`+0x54`) look at as many members as live, from the first on, so they can count a dead one and leave out one who lives. If he died on his feet his body stays to be seen where he fell; in the air he is gone. Nothing meets it any more: `actor_die` takes away the byte that makes a visual solid (`+0x10`, at `0x45451D`), and both shots (`0x477B0B`) and the player's body (`0x4EB21A`) ask for it.
 
-**Being shot at** (`marine_notice_hit`, `0x4A1B54`; called only for a shot without a blast that touches him, `0x4A915D`, so rockets hurt without offending). A mine makes anybody complain. The rest is for the player's squad and his own shots. Each hit is an insult, or two if it comes more than 120 ticks after a warning while the grudge lasts (1,200 ticks). At one insult, five and seven he warns the player, each time more sharply, and with the seventh every squad with `+0xA5` turns on him (`player_squad_turns`, `0x414804`): it leaves his side for side 2, gets the order to attack his unit and looks for a target at once. Shots pass through a dead comrade, so nobody can offend by that.
+**Being shot at** (`marine_notice_hit`, `0x4A1B54`; called for a shot that touches him, `0x4A915D`, and for one with a blast before it goes off, `0x4A9229` and `0x4A9312`; whoever is only near the burst is hurt without taking offence). A mine makes anybody complain. The rest is for the player's squad and his own shots. Each hit is an insult, or two if it comes more than 120 ticks after a warning while the grudge lasts (1,200 ticks). At one insult, five and seven he warns the player, each time more sharply, and with the seventh every squad with `+0xA5` turns on him (`player_squad_turns`, `0x414804`): it leaves his side for side 2, gets the order to attack his unit and looks for a target at once. Shots pass through a dead comrade, so nobody can offend by that.
 
 **What they say.** `0x4A2B8C` begins a line unless the one being spoken goes before it; one line at a time is spoken in the whole mission, and `mission_voice_timer_tick` (`0x4A2AEC`) counts its time at the end of the frame. `0x4A2518` plays and shows it:
 
@@ -801,6 +926,8 @@ The direct launcher (`src/hook/mission.c` near line 10335) sets the player model
 `motion_apply` (`0x4159AC`, `src/hook/motion.c`) writes shared joint matrices. The player can overwrite a marine's pose at draw time (`src/hook/mission.c` around 4592–4659). The next walking collision therefore sees the last written root. The headless simulation stores that root and the pre-turn visual angles for the next update. This covers the observed on-foot contacts. One who glides writes no pose (`0x49E1CB`), and is solid with the one that the model has.
 
 Several who wear the same suit share one pose: whoever is drawn last leaves his. Drawing goes from the visual that was made last to the first, and the player's comes at the end (`render_collect`, `0x4DF338`). The port keeps that order without a renderer too (`ai_marine_poses` in `src/standalone/ow_ai.c`).
+
+Where a motion puts joint 1 is in [data-files.md](data-files.md) (`.MC` motions). The port has it for every motion at every time, but for a unit that the original's rounding loses now and then on the way back from the last frame.
 
 It does not matter where the camera looks. `render_collect` has a test for who is in view (`0x4CC630`, `+0x16A`), but `mission_run` turns it off for the whole mission (`0x4DF88C` sets `0x12D6A54`), so everybody writes his pose.
 
@@ -1421,9 +1548,9 @@ The checks above each run one part of the program in a world made of arithmetic.
 
 **Is that the game?** `again` plays the eight recordings of the real one, with their keys and their clocks. All 6,882 updates come out the same in every field. In two updates of Anub01 another number of draws went before, for something that the real game's picture drew.
 
-**What it has played.** All 27 missions of the campaign, several times over and for up to a minute each, with a player who stands, walks, fights, flies and presses everything at once, at an even pace and at one that varies from 11 to 60 frames a second; every weapon, and every suit; and, with missions that begin somewhere else or whose script does something at once, doors in each level that has any, both locks with and without their key, the lift, all of the script's effects, the squad that joins him in Rag01, and his own turning on him. On 23 December these were 516 recordings with 493,300 updates, and the port does the same in all of them, from the first update to the last.
+**What it has played.** All 27 missions of the campaign, dozens of times for up to a minute each and once for up to four, with a player who stands, walks, fights, flies and presses everything at once, at an even pace and at one that varies from 11 to 60 frames a second; every weapon, and every suit; and, with missions that begin somewhere else or whose script does something at once, doors in each level that has any, both locks with and without their key, the lift, all of the script's effects, the squad that joins him in Rag01, his own turning on him, targets that he keeps with the key for it, and structures that he or the script destroys. On 23 December these were 923 recordings with 666,445 updates, and the port does the same in all of them, from the first update to the last. (In the long ones he is whole again before every update; the tool learns that together with the music.)
 
-**What it does not show.** The comparison has the player, the script, the squads and the generator's state, after the update and after what moves by itself in the picture. What is heard and how things look is not in it, and there the port still has [ways of its own](roadmap.md#goal-the-original-under-emulation-plays-the-same).
+**What it does not show.** The comparison has the player, the script, the squads, the generator's state after the update and after what moves by itself in the picture, and since 23 December [what is heard](#what-is-heard). How things look is not in it, nor the music, and there the port still has [ways of its own](roadmap.md#goal-the-original-under-emulation-plays-the-same).
 
 **What it found.** Until 23 December the port was wrong in this, and nothing had shown it:
 
@@ -1444,6 +1571,15 @@ The checks above each run one part of the program in a world made of arithmetic.
 - When somebody seizes the player, the camera still follows the way that he aimed before ([The player's camera](#the-players-camera)). His next shots start from there.
 - A marine who hovers beside his goal can make a small step more, by what the one before him has left on the stack: a motion that has just begun, or a Hydran that has looked for its target ([Marines](#marines), "Steps without a divisor").
 - A cluster grenade's bomblets begin their way where they are, and not where it has burst, so that some of them come out of the wall that it has hit (`0x41E5A2`).
+- Much of [what is heard](#what-is-heard) went by rules of our own. The shots' sounds stayed where they had been fired, as many of a sound played at once as were asked for, and all of them faded alike. Sounds from a level's own bank were taken from the common one, and the script's voices were played as growls. Some were missing, or came at another time or place: the lift, the force fields, what bounces, a mine on the ground, the click of an empty weapon, and all that a level has of its own.
+- A shot with a blast that touches a squadmate is an insult to him like any other, and that comes before it goes off ([Marines](#marines)).
+- In the air the camera leans half as far as the player, and as far as he does while a key rolls his wings. When something holds him his keys do not count (`0x47117C`), but the camera still went by them, and his shots began a unit too high.
+- The bolt of jug03's queen went off like any other shot. It has to come back, with whomever it has met ([Projectiles](#projectiles), "The bolt that pulls").
+- A shot that has not moved in an update can still lie in the ground (`0x4A8C9E`). So a decoy grenade at rest creeps along, a unit now and then.
+- A player who falls to his death still has his keys. While he holds one that turns him, the walls that he brushes do not turn him along (`0x430AE1`).
+- The wings opened an update too early and never folded, which the sound of a slow flight has told. And whoever folded them while he rolled had a camera that leaned too far from then on.
+- Joint 1 of a suit, by which it is solid, was a unit or an angle beside its place at some times of a motion, and more than that for a player who walks sideways ([Marine suit contact](#marine-suit-contact)).
+- A ray of more than 46,340 units, which is 1,448 meters, meets nothing: the square of its length has 32 bits and is negative then, and the root of that is an error and 0 (`0x4C9154` to `0x4C9175`). So a marine takes the straight way to a goal that is far enough away, whatever stands in it.
 
 **What cannot be the same.** A few things in the original depend on where something lies in memory. The tool and the port agree on an answer for them:
 
@@ -1451,7 +1587,7 @@ The checks above each run one part of the program in a world made of arithmetic.
 - An assassin that is after somebody else when it lets go frees nobody ([Whole squads](#whole-squads)), and the player stays held for good. The port lets him go.
 - A register or a word on the stack that nobody has written: a marine's step without a divisor ([Marines](#marines)) and the player's front probe are kept, because what lies there is always one of a few things.
 
-**For a change to the simulation** the test `phase4_recordings` plays all 105 small recordings of `traces/emulated/` in ten seconds, if the game's files are there. When one fails, `emulate_game.py again --out` writes it out whole and `compare` says what is not the same ([traces.md](traces.md#5-recordings-made-under-emulation)).
+**For a change to the simulation** the test `phase4_recordings` plays all 138 small recordings of `traces/emulated/` in thirteen seconds, if the game's files are there. When one fails, `emulate_game.py again --out` writes it out whole and `compare` says what is not the same ([traces.md](traces.md#5-recordings-made-under-emulation)).
 
 ## Names from the developers' logs
 

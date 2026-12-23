@@ -84,6 +84,11 @@ typedef struct ow_trace_frame {
      * by itself (ow_picture.h). tools/emulate_game.py writes both as well. */
     int32_t       has_rng_picture;
     uint32_t      rng_picture;
+    /* s=, f=: what is asked of the sounds in the tick and in the frame after
+     * it, as ow_sound_text writes it. The frames that a replay hands on have
+     * the text, those from a file a hash of it, and 0 for none. */
+    const char   *sounds[2];
+    uint32_t      sounds_sum[2];
 } ow_trace_frame;
 
 typedef struct ow_trace_file {
@@ -185,6 +190,11 @@ typedef struct ow_trace_diff_report {
     /* The same for the state after the tick's picture (p=) */
     int32_t  picture_first_div;
     uint32_t pictures_alike;
+    /* The same for what is asked of the sounds in the tick (s=). In the frame
+     * after it (f=) a few of the original's go by the music, which the standalone
+     * does not change yet: tools/emulate_game.py compares all but those. */
+    int32_t  sounds_first_div;
+    uint32_t sounds_alike;
 } ow_trace_diff_report;
 
 void ow_trace_diff_opts_defaults(ow_trace_diff_opts *opts);

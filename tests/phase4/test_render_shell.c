@@ -711,7 +711,7 @@ static void test_audio_bridge_and_web_json(void)
 {
     ow_sim sim;
     ow_audio_bridge *bridge = NULL;
-    ow_sim_audio_event ev;
+    const int32_t shot[3] = {500, 0, 0}, burst[3] = {-400, 400, 0};
     char json[4096];
     int n;
 
@@ -729,20 +729,11 @@ static void test_audio_bridge_and_web_json(void)
      * its left. */
     sim.camera.rate = 40;
     sim.camera.pos[0] = 1000;
-    /* Push positional weapon fire & explosion & pickup & flag */
-    memset(&ev, 0, sizeof(ev));
-    ev.kind = OW_SFX_EVT_WEAPON; ev.sfx_id = -1; ev.param = OW_WEAP_PULSE_RIFLE;
-    ev.positional = 1; ev.pos[0] = 500; ev.pos[1] = 0; ev.pos[2] = 0; ev.vol_pct = 90;
-    ow_sim_push_audio_event(&sim, &ev);
-
-    ev.kind = OW_SFX_EVT_EXPLOSION; ev.param = 320; ev.pos[0] = -400; ev.pos[1] = 400;
-    ow_sim_push_audio_event(&sim, &ev);
-
-    ev.kind = OW_SFX_EVT_PICKUP; ev.param = OW_ITEM_HEALTH; ev.positional = 0;
-    ow_sim_push_audio_event(&sim, &ev);
-
-    ev.kind = OW_SFX_EVT_FLAG; ev.param = 2; ev.positional = 0;
-    ow_sim_push_audio_event(&sim, &ev);
+    /* a shot, a burst, something taken and a door */
+    ow_sound(&sim, 0x41, 7, 90, shot);
+    ow_sound(&sim, 0x4F, OW_SOUND_NOBODY, OW_SOUND_AS_IT_IS, burst);
+    ow_sound(&sim, 0x63, 0, OW_SOUND_AS_IT_IS, NULL);
+    ow_sound(&sim, 0x58, OW_SOUND_NOBODY, OW_SOUND_AS_IT_IS, burst);
 
     OW_ASSERT_EQ_INT(ow_audio_bridge_sync(bridge, &sim, NULL, 33u), 1);
     OW_ASSERT_EQ_U32(sim.audio_event_count, 0u);
@@ -753,7 +744,7 @@ static void test_audio_bridge_and_web_json(void)
     OW_ASSERT(strstr(json, "\"kind\":\"weapon\"") != NULL);
     OW_ASSERT(strstr(json, "\"kind\":\"explosion\"") != NULL);
     OW_ASSERT(strstr(json, "\"kind\":\"pickup\"") != NULL);
-    OW_ASSERT(strstr(json, "\"kind\":\"flag\"") != NULL);
+    OW_ASSERT(strstr(json, "\"kind\":\"mission\",\"sfx_id\":88") != NULL);
     OW_ASSERT(strstr(json, "\"pan\":-1.00") != NULL && strstr(json, "\"pan\":1.00") == NULL);
 
     /* Second drain returns empty JSON array */
@@ -761,17 +752,17 @@ static void test_audio_bridge_and_web_json(void)
     OW_ASSERT_EQ_INT(n, 2);
     OW_ASSERT_STREQ(json, "[]");
 
-    /* The jets hum while their key is down. */
-    sim.player.hp = 50;
-    sim.player.grounded = 0;
-    sim.player.jets_enabled = 1;
-    sim.player.jet_fuel = 100;
-    sim.input.has_dik = 1;
-    sim.input.dik_keys[OW_DIK_SPACE] = 0x80u;
-    OW_ASSERT_EQ_INT(ow_audio_bridge_sync(bridge, &sim, NULL, 33u), 1);
-    (void)ow_audio_bridge_drain_web_events_json(bridge, &sim, json, sizeof(json));
-    OW_ASSERT(strstr(json, "\"kind\":\"jetpack\"") != NULL);
-    sim.input.dik_keys[OW_DIK_SPACE] = 0u;
+    /* The jets are asked for in every update. The browser hears of them again
+     * when its tone is over, and nothing of what goes along or ends. */
+    for (n = 0; n < 9; n++) {
+        ow_sound(&sim, 0x52, 1, OW_SOUND_AS_IT_IS, shot);
+        ow_sound_along(&sim, 0x41, 7, burst);
+        OW_ASSERT_EQ_INT(ow_audio_bridge_sync(bridge, &sim, NULL, 33u), 1);
+        (void)ow_audio_bridge_drain_web_events_json(bridge, &sim, json, sizeof(json));
+        OW_ASSERT_EQ_INT(strstr(json, "\"kind\":\"jetpack\"") != NULL, n % 7 == 0);
+        OW_ASSERT(strstr(json, "\"kind\":\"weapon\"") == NULL);
+    }
+    ow_sound_end(&sim, 0x52, 1);
     OW_ASSERT_EQ_INT(ow_audio_bridge_sync(bridge, &sim, NULL, 33u), 1);
     (void)ow_audio_bridge_drain_web_events_json(bridge, &sim, json, sizeof(json));
     OW_ASSERT_STREQ(json, "[]");
@@ -799,10 +790,7 @@ static void test_audio_bridge_and_web_json(void)
             OW_ASSERT_EQ_INT(ow_audio_create(&audio, &acfg), 0);
             OW_ASSERT_EQ_INT(ow_audio_bridge_on_mission_load(bridge, &sim, audio), 0);
 
-            memset(&ev, 0, sizeof(ev));
-            ev.kind = OW_SFX_EVT_WEAPON; ev.sfx_id = -1; ev.param = OW_WEAP_PULSE_RIFLE;
-            ev.positional = 0; ev.vol_pct = 99;
-            ow_sim_push_audio_event(&sim, &ev);
+            ow_sound(&sim, 0x41, 7, OW_SOUND_AS_IT_IS, NULL);
             OW_ASSERT_EQ_INT(ow_audio_bridge_sync(bridge, &sim, audio, 33u), 1);
 
             ow_audio_mix_frames(audio, mix_buf, 256u);
@@ -1060,14 +1048,8 @@ static void test_verifier_regressions(void)
         /* Partial drain into 128-byte buffer must NOT silently drop remaining events */
         sim.player.yaw_deg = 0.0f;
         for (i = 0; i < 8; i++) {
-            ow_sim_audio_event ev;
-            memset(&ev, 0, sizeof(ev));
-            ev.kind = OW_SFX_EVT_WEAPON;
-            ev.sfx_id = i + 1;
-            ev.positional = 1;
-            ev.pos[0] = 100 * (i + 1);
-            ev.vol_pct = 90;
-            ow_sim_push_audio_event(&sim, &ev);
+            const int32_t at[3] = {100 * (i + 1), 0, 0};
+            ow_sound(&sim, 0x34 + i, OW_SOUND_NOBODY, 90, at);
         }
         (void)ow_audio_bridge_sync(ab, &sim, NULL, 16u);
         for (i = 0; i < 12; i++) {
@@ -1085,13 +1067,8 @@ static void test_verifier_regressions(void)
         /* NaN listener yaw must never emit invalid -nan/nan JSON */
         sim.player.yaw_deg = rs_make_qnan_f();
         {
-            ow_sim_audio_event ev;
-            memset(&ev, 0, sizeof(ev));
-            ev.kind = OW_SFX_EVT_EXPLOSION;
-            ev.positional = 1;
-            ev.pos[0] = 500;
-            ev.vol_pct = 100;
-            ow_sim_push_audio_event(&sim, &ev);
+            const int32_t at[3] = {500, 0, 0};
+            ow_sound(&sim, 0x4F, OW_SOUND_NOBODY, OW_SOUND_AS_IT_IS, at);
         }
         (void)ow_audio_bridge_sync(ab, &sim, NULL, 16u);
         OW_ASSERT(ow_audio_bridge_drain_web_events_json(ab, NULL, jbuf, sizeof(jbuf)) > 2);
