@@ -754,7 +754,7 @@ The direct launcher (`src/hook/mission.c` near line 10335) sets the player model
 
 Several who wear the same suit share one pose: whoever is drawn last leaves his. Drawing goes from the visual that was made last to the first, and the player's comes at the end (`render_collect`, `0x4DF338`). The port keeps that order without a renderer too (`ai_marine_poses` in `src/standalone/ow_ai.c`).
 
-`render_collect` passes over whoever is not in view (`0x4CC630`: five planes against the sphere around his model, the answer at `+0x16A`). As a marine's motion goes on in the drawing (`dispatch_actor`, `0x49E128`), it stands still as long as nobody sees him, and he writes no pose. The port moves everybody on, which is still open. The player is drawn after the others, so it can only show with marines in a suit that he does not wear. No recording has shown it so far.
+It does not matter where the camera looks. `render_collect` has a test for who is in view (`0x4CC630`, `+0x16A`), but `mission_run` turns it off for the whole mission (`0x4DF88C` sets `0x12D6A54`), so everybody writes his pose.
 
 * At rag02 tick 1 the escort's identity root gives a foot push of `(-12, -20, 0)` at depth 23. The alternative shared player root from `fwait7.mc` also matches the first root of `fstand1.mc`. Its depth-2 contact has normal Z 1452 and is rejected at `0x43072A`.
 * The switch to clip 9 (`0x49E7F4`) starts playback without advancing it (`0x49E9DD`). During negative time the translation moves halfway to the first frame per update and angles move 35 percent. The joint before ticks 3, 4 and 5 progresses through `(2,100,216)`, `(3,150,324)` and `(5,200,432)`. The last is `frun2.mc` frame zero.
