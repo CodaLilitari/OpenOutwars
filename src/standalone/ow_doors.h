@@ -34,6 +34,7 @@ struct ow_sim;
 
 #define OW_DOORS       20
 #define OW_DOOR_PLACES 30
+#define OW_DOOR_HUM    333 /* 0x14D: the number under which one of them hums */
 
 typedef enum ow_door_state {
     OW_DOOR_IS_SHUT = 0,

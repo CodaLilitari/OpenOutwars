@@ -33,6 +33,8 @@ class SceneTests(unittest.TestCase):
         sizes = {name: int(v) for name, v in re.findall(r"^#define (\w+) (\d+)$", GOLDEN, re.M)}
         self.assertEqual(sizes, {name: getattr(pb, name) for name in ("SCENES", "OTHERS", "POINTS", "LEVEL_STEPS")})
         self.assertRegex(GOLDEN, r"\bothers_golden = 0x[0-9A-F]{8}u;")
+        self.assertRegex(GOLDEN, r"\bmotions_golden = 0x[0-9A-F]{8}u;")
+        self.assertIn(f"rates[4] = {{{', '.join(map(str, pb.RATES))}}};", TEST)
         self.assertEqual(len(re.findall(r'\{"\w+", 0x[0-9A-F]{8}u\}', GOLDEN)), 38)
 
     def test_the_port_has_the_same_models_and_bound(self):
@@ -64,6 +66,12 @@ def ids(records: list[list[int]]) -> set[int]:
 @unittest.skipUnless(eul.Uc is not None and EXE.is_file() and (EXE.parent / "units.ff").is_file(),
                      "needs unicorn and OW_TEST_GAME_DIR with the game's files")
 class EmulationTests(unittest.TestCase):
+    def test_the_motions(self):
+        records = pb.motion_records(EXE)
+        want = re.search(r"\bmotions_golden = 0x([0-9A-F]{8})u;", GOLDEN)[1]
+        self.assertEqual(f"{pb.fnv(pb.flat(records)):08X}", want)
+        self.assertGreater(len({tuple(rec[:3]) for rec in records}), 10000)     # they do move
+
     def test_the_others(self):
         """All of them, from the exe and the models again."""
         crowd = pb.Crowd(EXE)

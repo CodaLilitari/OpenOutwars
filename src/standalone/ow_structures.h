@@ -49,6 +49,7 @@ typedef struct ow_struct_slot {
     int32_t  sound_id; /* +0x19 holds 0x4B6A28's emitter slot for a looping
                         * sound; this keeps the sound id asked for, -1 for none */
     int32_t  pos[3];   /* +0x1C */
+    int32_t  heard_at[3]; /* where that sound comes from (0xF8BB5C) */
     uint8_t  active;   /* +0x28 */
 } ow_struct_slot;
 

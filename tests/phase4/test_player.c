@@ -112,11 +112,11 @@ static void test_the_trigger(void)
     stage_open(s, 0, 0, 100);
     stage_run(s, 20, 0u);
     rp = arm(s, ids, rounds);
-    take(s, 4); /* an empty one clicks, once for each pull */
+    take(s, 4); /* an empty one clicks as long as he pulls: 0x47011A asks for it each time */
     for (i = 0; i < 3; i++) {
         stage_run(s, 4, OW_SIM_ACT_FIRE_PRIMARY);
         stage_step(s, 0u);
-        OW_ASSERT_EQ_INT(s->sounds[0x7A], i + 1);
+        OW_ASSERT_EQ_INT(s->sounds[0x7A], 4 * (i + 1));
     }
     stage_free(s);
 }
@@ -127,6 +127,7 @@ static void test_wings_on_the_ground(void)
     stage *s = stage_new();
     const ow_body_state *b = &s->sim->players[0].combat.body;
     int32_t y;
+    int i;
     stage_open(s, 0, -3000, 100);
     s->sim->mission.mission_start = 2; /* he has some */
     stage_run(s, 20, 0u);
@@ -135,11 +136,22 @@ static void test_wings_on_the_ground(void)
     stage_step(s, OW_SIM_ACT_FORWARD | OW_SIM_ACT_GLIDER);
     OW_ASSERT_EQ_INT((int)b->glider_active, 1);
     y = s->sim->player.pos[1];
-    stage_run(s, 30, OW_SIM_ACT_FORWARD);
+    for (i = 1; i < 12; i++) { /* they open in eight updates, */
+        OW_ASSERT_EQ_INT((int)b->glider_anim_cnt, i < 8 ? i : 8);
+        stage_step(s, OW_SIM_ACT_FORWARD);
+    }
+    stage_run(s, 19, OW_SIM_ACT_FORWARD);
     OW_ASSERT_EQ_INT((int)b->glider_active, 1);
     OW_ASSERT(s->sim->player.pos[1] > y);
-    stage_step(s, OW_SIM_ACT_GLIDER);
+    stage_step(s, OW_SIM_ACT_STRAFE_LEFT);
+    OW_ASSERT_EQ_INT((int)b->roll_keys, 1);
+    stage_step(s, OW_SIM_ACT_GLIDER | OW_SIM_ACT_STRAFE_LEFT);
     OW_ASSERT_EQ_INT((int)b->glider_active, 0);
+    OW_ASSERT_EQ_INT((int)b->roll_keys, 0); /* on foot the same key is none to roll with */
+    for (i = 7; i > -4; i--) { /* and fold in as many */
+        OW_ASSERT_EQ_INT((int)b->glider_anim_cnt, i > 0 ? i : 0);
+        stage_step(s, OW_SIM_ACT_STRAFE_LEFT);
+    }
     stage_free(s);
     s = stage_new();
     b = &s->sim->players[0].combat.body;
@@ -178,6 +190,21 @@ static void test_hits(void)
         OW_ASSERT_EQ_INT((int)rp->combat.body.death_posture, 16); /* a heavy hit */
         (void)ow_combat_apply_player_hit(s->sim, 0, 70, 1, -1, 0.0f, 0.0f, 0.0f);
         OW_ASSERT_EQ_INT(rp->hp, 50 - hits[i].costs - 70);
+        stage_free(s);
+    }
+    for (i = 0u; i < 2u; i++) { /* a heavy one makes him cry out if he lives */
+        stage *s = stage_new();
+        ow_sim_remote_player *rp = &s->sim->players[0];
+        stage_open(s, 0, 0, 100);
+        stage_run(s, 3, 0u);
+        rp->hp    = 25 + (int)i;
+        rp->armor = 0;
+        s->sim->audio_event_count = 0u;
+        (void)ow_combat_apply_player_hit(s->sim, 0, 25, 1, -1, 0.0f, 0.0f, 0.0f);
+        OW_ASSERT_EQ_INT(rp->hp, (int)i);
+        OW_ASSERT_EQ_INT(rp->combat.body.vel[2], 0x230);
+        OW_ASSERT_EQ_U32(s->sim->audio_event_count, 1u);
+        OW_ASSERT_EQ_INT(s->sim->audio_events[0].sfx_id == 0x4E, i == 0u); /* or the bang with which he dies */
         stage_free(s);
     }
 }
@@ -351,6 +378,80 @@ static void test_he_dies_on_his_wings(void)
     OW_ASSERT(stops > 5 && stops < 20); /* 10,000 of 32,768 */
 }
 
+/* 0x43883C: what a boss's bolt has got hold of comes back with it, by 12,800
+ * units a second and by its own way as well, to where the bolt has left. There
+ * he is hurt. */
+static void test_a_bolt_pulls_him(void)
+{
+    static const int32_t left[3] = {0, 3000, 130};
+    int female;
+    for (female = 0; female < 2; female++) {
+        stage *s = stage_new();
+        ow_sim *sim = s->sim;
+        ow_sim_remote_player *rp = &sim->players[0];
+        const ow_sim_projectile *pr;
+        int updates, i, k;
+        stage_open(s, 0, 0, 100);
+        rp->combat.gender = sim->player.combat.gender = female;
+        stage_run(s, 20, 0u);
+        rp->hp = 50;
+        rp->armor = 0;
+        pr = shoot(s, 34, left[0], left[1], left[2], 0, 2048);
+        for (updates = 0; updates < 200 && s->sounds[0x4B] == 0; updates++) stage_step(s, 0u);
+        OW_ASSERT(updates > 20 && updates < 200);
+        OW_ASSERT_EQ_INT(s->sounds[0x32 + !female], 1);
+        OW_ASSERT_EQ_INT(s->sounds[0x32 + female], 0);
+        OW_ASSERT_EQ_INT(s->sounds[0x4F], 0); /* it does not go off */
+        OW_ASSERT(pr->active && pr->back && pr->has && pr->ttl == 15);
+        OW_ASSERT_EQ_INT(rp->hp, 48);
+        OW_ASSERT(rp->pos[1] < 60);
+        for (i = 0; i < 40 && pr->active; i++) {
+            const int32_t was = rp->pos[1], step = (int32_t)(sim->clock.seconds * 12800.0f);
+            stage_step(s, 0u);
+            if (s->sounds[0xF] != 0) break;
+            OW_ASSERT(rp->pos[1] > was + step / 2 && rp->pos[1] <= was + step + 200);
+            OW_ASSERT_EQ_INT((int)rp->combat.body.pulled, 0); /* his figure has come after him */
+            OW_ASSERT_EQ_INT(memcmp(rp->combat.body.figure, rp->pos, sizeof rp->pos), 0);
+            OW_ASSERT_EQ_INT(rp->hp, 48); /* it does no more harm on the way */
+        }
+        OW_ASSERT(i > 4 && i < 12);
+        OW_ASSERT_EQ_INT(s->sounds[0xF], 1);
+        OW_ASSERT_EQ_INT(s->sounds[0x30 + !female], 1);
+        OW_ASSERT_EQ_INT(rp->hp, 28);
+        for (k = 0; k < 2; k++) OW_ASSERT(abs((int)(rp->pos[k] - left[k])) < 100);
+        OW_ASSERT_EQ_INT(s->sounds[0x4B], 1);
+        OW_ASSERT_EQ_INT(pr->ttl, 1);
+        stage_free(s);
+    }
+}
+
+/* It comes back from a wall, and when its time is up, with nobody. */
+static void test_a_bolt_comes_back_alone(void)
+{
+    int up;
+    for (up = 0; up < 2; up++) {
+        stage *s = stage_new();
+        const ow_sim_projectile *pr;
+        int i, turns = 0;
+        stage_open(s, 0, 0, 100);
+        stage_run(s, 20, 0u);
+        pr = shoot(s, 34, 1500, 0, 1500, up ? -1024 : 1024, 0);
+        OW_ASSERT_EQ_INT(pr->back, 0);
+        for (i = 0; i < 1200 && pr->active; i++) {
+            if (up && pr->ttl > 6 && !pr->back) s->sim->projectiles[pr - s->sim->projectiles].ttl = 6;
+            stage_step(s, 0u);
+            turns += pr->back;
+            if (turns == 1) OW_ASSERT_EQ_INT(pr->ttl, 15);
+            if (turns == 1) OW_ASSERT_EQ_INT(pr->damage, up ? 2 : 0);
+        }
+        OW_ASSERT(turns > 0 && turns < 12 && i < 1200);
+        OW_ASSERT_EQ_INT(pr->has, 0);
+        OW_ASSERT(abs((int)pr->pos[0] - 1500) < 200 && abs((int)pr->pos[2] - 1500) < 300);
+        OW_ASSERT_EQ_INT(s->sounds[0x4F] + s->sounds[0x4B] + s->sounds[0xF], 0);
+        stage_free(s);
+    }
+}
+
 int main(void)
 {
     OW_RUN_TEST(test_the_next_weapon_and_the_one_before);
@@ -361,5 +462,7 @@ int main(void)
     OW_RUN_TEST(test_a_fall_without_end);
     OW_RUN_TEST(test_how_he_dies);
     OW_RUN_TEST(test_he_dies_on_his_wings);
+    OW_RUN_TEST(test_a_bolt_pulls_him);
+    OW_RUN_TEST(test_a_bolt_comes_back_alone);
     OW_TEST_FINISH("player");
 }

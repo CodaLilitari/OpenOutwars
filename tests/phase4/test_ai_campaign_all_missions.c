@@ -914,7 +914,7 @@ static void test_assassin_grab_in_a_level(void)
     ow_sim_sync_local_player_to_slot(g.sim);
     OW_ASSERT_EQ_INT(g.sim->players[g.sim->local_player_slot].combat.body.held, 1);
     {
-        const ow_ai_hit hit = {1000, 1000, 1, 0, 1, 0};
+        const ow_ai_hit hit = {1000, 1000, 0, 1, 0};
         ow_ai_hurt(g.sim, g.unit, 0, &hit);
     }
     OW_ASSERT_EQ_INT(g.sim->units[g.unit].alive, 0);

@@ -95,7 +95,8 @@ static int32_t clamp_d_to_i32(double d)
     return (int32_t)d;
 }
 
-/* x87 default nearest-even rounding (0x4CDF84), safe against float-cast-overflow */
+/* What fistp stores: the nearest one, and the even one of two that are as near.
+ * Safe against float-cast-overflow. (After 0x4CDF84 it is cut off instead.) */
 static int32_t col_iround(double d)
 {
     double fl, frac;
@@ -2016,7 +2017,7 @@ static int col_ray(const ow_dpc_scene *scene, const ow_col_joint *joint, const o
     int32_t dir[3];
     int32_t len, best_len;
     int32_t base_shift;
-    double sq = 0.0;
+    uint32_t sq = 0u;
     int i;
 
     if (!out) return 0;
@@ -2027,11 +2028,13 @@ static int col_ray(const ow_dpc_scene *scene, const ow_col_joint *joint, const o
         return col_raycast_fallback_hf(scene, start, end, out);
     }
 
+    /* The square of its length has 32 bits. From 46,341 units on it is negative,
+     * its root an error and 0, and the ray meets nothing (0x4C9154 to 0x4C917A). */
     for (i = 0; i < 3; i++) {
-        double d = (double)end[i] - (double)start[i];
+        const uint32_t d = (uint32_t)wsub(end[i], start[i]);
         sq += d * d;
     }
-    len = clamp_d_to_i32(sqrt(sq));
+    len = (int32_t)sq > 0 ? clamp_d_to_i32(sqrt((double)sq)) : 0;
     if (len <= 0) return 0;
     for (i = 0; i < 3; i++) {
         double d = (double)end[i] - (double)start[i];

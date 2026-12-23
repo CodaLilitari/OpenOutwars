@@ -111,10 +111,14 @@ static void test_the_force_fields(void)
     stage *s = stage_new();
     int i, k, field;
     static const int32_t HEIGHTS[6] = {5605, 4583, 3560, 2537, 1515, 492};
+    const ow_sim_audio_event *const heard = &s->sim->audio_events[0];
     stage_open(s, 0, 0, 100);
     ow_script_effect(s->sim, FIELDS);
+    s->sim->ear[0] = 11;
+    s->sim->ear[1] = -22;
+    s->sim->ear[2] = 33;
     for (field = 0; field <= 6; field++) {
-        int seen = 0;
+        int seen = 0, crackles = 0;
         for (i = 0; i < 6; i++) s->sim->counters[i] = i < field ? 2 : 1;
         for (k = 0; k < OW_SCRIPT_BOLTS; k++) s->sim->script_fx.bolts[k].active = 0;
         s->sim->script_fx.wait = 0;
@@ -122,7 +126,21 @@ static void test_the_force_fields(void)
             /* he is held 80 meters under the one that is meant */
             s->sim->players[0].pos[2] = s->sim->player.pos[2] = ((field < 6 ? HEIGHTS[field] : 0) - 80) * 32;
             s->sim->players[0].hp = s->sim->player.hp = 50;
+            s->sim->audio_event_count = 0u;
             ow_script_fx_step(s->sim);
+            /* it crackles as long as there was an arc before this one */
+            OW_ASSERT_EQ_U32(s->sim->audio_event_count, seen > 0 || (i == 0 && field > 0) ? 1u : 0u);
+            if (s->sim->audio_event_count > 0u) {
+                OW_ASSERT_EQ_INT(heard->sfx_id, 0x99);
+                OW_ASSERT_EQ_INT((int)heard->op, seen > 0 ? (int)OW_SOUND_BEGINS : (int)OW_SOUND_ENDS);
+            }
+            if (seen > 0) {
+                crackles++;
+                OW_ASSERT_EQ_INT(heard->who, 1);
+                OW_ASSERT_EQ_INT(heard->pos[0], 11);
+                OW_ASSERT_EQ_INT(heard->pos[1], -22);
+                OW_ASSERT_EQ_INT(heard->pos[2], HEIGHTS[field] * 32);
+            }
             for (k = 0; k < OW_SCRIPT_BOLTS; k++) {
                 const ow_script_bolt *b = &s->sim->script_fx.bolts[k];
                 if (!b->active) continue;
@@ -133,6 +151,19 @@ static void test_the_force_fields(void)
             }
         }
         OW_ASSERT(field < 6 ? seen > 20 : seen == 0);
+        OW_ASSERT(field < 6 ? crackles > 20 : crackles == 0);
+    }
+    /* An arc that is left when the last of them is gone crackles as many meters up
+     * as there have been frames, and after 301 it begins again. */
+    for (i = 0; i < 4; i++) {
+        static const struct { uint32_t tick; int32_t meters; } gone[4] = {{2u, 1}, {177u, 176}, {302u, 301}, {303u, 1}};
+        s->sim->tick = gone[i].tick;
+        s->sim->script_fx.bolts[0].active = 1;
+        s->sim->script_fx.bolts[0].ticks  = 50;
+        s->sim->audio_event_count = 0u;
+        ow_script_fx_step(s->sim);
+        OW_ASSERT_EQ_INT((int)heard->op, (int)OW_SOUND_BEGINS);
+        OW_ASSERT_EQ_INT(heard->pos[2], 32 * gone[i].meters);
     }
     stage_free(s);
 }

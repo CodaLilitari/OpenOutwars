@@ -58,6 +58,9 @@ void    ow_audio_update_packet(ow_audio_ctx *ctx, const ow_p3_sound_packet *pkt)
 void    ow_audio_stop_packet(ow_audio_ctx *ctx, const ow_p3_sound_packet *pkt);
 void    ow_audio_flush_channels(ow_audio_ctx *ctx, int32_t channel);
 int32_t ow_audio_available_channels(const ow_audio_ctx *ctx);
+/* Whether anything of the packet that began with that logical_ch is still
+ * heard (0x4D1BD0), as of the last refresh. */
+int     ow_audio_channel_is_active(const ow_audio_ctx *ctx, int32_t logical_ch);
 
 /* 2D voice / ambient slots (50 slots). */
 int32_t ow_audio_voice_load(ow_audio_ctx *ctx, const char *rel_or_os_path, int32_t slot_id);

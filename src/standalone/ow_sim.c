@@ -180,21 +180,6 @@ static void sim_text_tick(ow_sim *sim)
     }
 }
 
-static void sim_push_audio(ow_sim *sim, int32_t clip_id)
-{
-    ow_sim_audio_event ev;
-    if (sim->audio_queue_count < OW_SIM_AUDIO_QUEUE_CAP) {
-        sim->audio_queue[sim->audio_queue_count++] = clip_id;
-    }
-    memset(&ev, 0, sizeof(ev));
-    ev.kind        = OW_SFX_EVT_MISSION;
-    ev.sfx_id      = clip_id;
-    ev.positional  = 0;
-    ev.vol_pct     = 100;
-    ev.source_slot = -1;
-    ow_sim_push_audio_event(sim, &ev);
-}
-
 /* ---------------------------------------------------------------------------
  * Trigger & Action Engine (exact semantics from src/hook/mission.c:1714-2139)
  * --------------------------------------------------------------------------- */
@@ -268,7 +253,7 @@ static void sim_run_action(ow_sim *sim, uint32_t act_idx, int depth)
         if (p1 == 2) {
             ow_script_effect(sim, p0);
         } else if (p1 == 1) {
-            sim_push_audio(sim, p0);
+            ow_sound_voice(sim, p0);
         } else if (p0 >= 0 && p0 < (int32_t)OW_MIS_TEXT_LINE_COUNT) {
             sim_push_text(sim, sim->mission.text_lines[p0]);
         } else if (p0 >= (int32_t)OW_MIS_TEXT_LINE_COUNT) {
@@ -622,8 +607,8 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
     sim->text_log_count         = 0u;
     sim->text_gone              = 0u;
     sim->text_ticks             = 0;
-    sim->audio_queue_count      = 0u;
     sim->audio_event_count      = 0u;
+    ow_sounds_reset(sim);
     sim->fx_event_count         = 0u;
     ow_mission_timer_reset(&sim->mission_timer);
     sim->has_clock_target       = 0;
@@ -1412,12 +1397,15 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
     /* Phase E-tail: Non-player squad nav-point & volume triggers (0x411808) */
     sim_eval_spatial_triggers(sim, 0);
 
+    ow_sounds_update(sim);
     ow_body_camera_step(&sim->camera, sim->player.pos, &sim->player.combat.body, sim->has_dpc ? &sim->dpc : NULL,
                         &sim->clock);
     /* The rest of the frame in mission_run (0x47916C): the picture, and what is heard */
     sim->rng_updated = sim->rng_state;
+    sim->sounds.updated = sim->audio_event_count;
     ow_picture_step(sim);
-    memcpy(sim->ear, sim->camera.pos, sizeof sim->ear); /* sound_frame, 0x4AE960 */
+    sim->rng_pictured = sim->rng_state;
+    ow_sounds_frame(sim);
 }
 
 void ow_sim_step(ow_sim *sim, uint32_t dt_ms)
@@ -1461,22 +1449,6 @@ void ow_sim_step_exact(ow_sim *sim, int32_t dt_ticks, uint32_t dt_us)
     if (dt_ms > 500u) dt_ms = 500u;
     sim_step_internal(sim, dt_ms, adv_us);
     sim_text_tick(sim);
-}
-
-uint32_t ow_sim_drain_audio_cues(ow_sim *sim, int32_t *out_ids, uint32_t max_ids)
-{
-    uint32_t n;
-    if (sim == NULL || out_ids == NULL || max_ids == 0u) return 0u;
-    n = (sim->audio_queue_count < max_ids) ? sim->audio_queue_count : max_ids;
-    if (n > 0u) {
-        memcpy(out_ids, sim->audio_queue, (size_t)n * sizeof(int32_t));
-        if (n < sim->audio_queue_count) {
-            memmove(sim->audio_queue, sim->audio_queue + n,
-                    (size_t)(sim->audio_queue_count - n) * sizeof(int32_t));
-        }
-        sim->audio_queue_count -= n;
-    }
-    return n;
 }
 
 void ow_sim_set_physics_mode(ow_sim *sim, int32_t mode)
@@ -1581,11 +1553,6 @@ void ow_sim_broadcast_trigger_event(ow_sim *sim, uint8_t kind,
     sim_broadcast_event(sim, kind, ea, eb, ec, ed, sim->trigger_depth);
 }
 
-void ow_sim_push_voice(ow_sim *sim, int32_t voice)
-{
-    if (sim != NULL) sim_push_audio(sim, voice);
-}
-
 void ow_sim_push_text_resource(ow_sim *sim, uint32_t id)
 {
     const char *resolved;
@@ -1604,18 +1571,6 @@ void ow_sim_push_text_message(ow_sim *sim, const char *msg)
 {
     if (sim == NULL || msg == NULL) return;
     sim_push_text(sim, msg);
-}
-
-void ow_sim_push_audio_event(ow_sim *sim, const ow_sim_audio_event *ev)
-{
-    if (sim == NULL || ev == NULL) return;
-    if (sim->audio_event_count < OW_SIM_MAX_AUDIO_EVENTS) {
-        sim->audio_events[sim->audio_event_count++] = *ev;
-    } else {
-        memmove(&sim->audio_events[0], &sim->audio_events[1],
-                (OW_SIM_MAX_AUDIO_EVENTS - 1u) * sizeof(ow_sim_audio_event));
-        sim->audio_events[OW_SIM_MAX_AUDIO_EVENTS - 1u] = *ev;
-    }
 }
 
 uint32_t ow_sim_drain_audio_events(ow_sim *sim, ow_sim_audio_event *out_evs, uint32_t max_evs)

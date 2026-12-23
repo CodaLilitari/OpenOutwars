@@ -47,8 +47,8 @@ static void bo_puff(ow_hy_rule_ctx *c, const int32_t at[3], int32_t size, uint32
 /* A sound there, one time in four */
 static void bo_maybe_heard(ow_hy_rule_ctx *c, int32_t id, const int32_t at[3])
 {
-    if ((hyr_rand(c) & 3u) == 1u && c->w->sound != NULL)
-        c->w->sound(c->w->sound_user, id, at);
+    if ((hyr_rand(c) & 3u) == 1u)
+        hyr_voice(c, OW_HY_THERE, id, at);
 }
 
 /* ---- the master ------------------------------------------------------------- */
@@ -495,12 +495,13 @@ void ow_hy_queen_cried(ow_hy_queens *all, uint32_t r)
     all->cry = all->cry > 0 ? all->cry - 1 : 2;
 }
 
+static const uint8_t QN_CRIES[3] = {0xA0, 0xA2, 0xA3}; /* 0x5299A4, 0x527E48 */
+
 static void qn_cry(qn_ctx *x)
 {
-    static const uint8_t cries[3] = {0xA0, 0xA2, 0xA3}; /* 0x5299A4, 0x527E48 */
     if (x->all->cry > 2)
         x->all->cry = 2;
-    hyr_sound(&x->r, cries[x->all->cry]);
+    hyr_sound(&x->r, QN_CRIES[x->all->cry]);
     ow_hy_queen_cried(x->all, hyr_rand(&x->r));
 }
 
@@ -566,6 +567,7 @@ static void qn_cries(qn_ctx *x)
         if (x->all->wait <= 0)
             qn_cry(x);
         x->all->wait--;
+        if (x->r.a->has_model) hyr_sounds_go(&x->r, QN_CRIES, 3);
     }
 }
 
@@ -645,7 +647,7 @@ static void qn_burn(qn_ctx *x)
             bo_maybe_heard(c, 0x4E, p);
             bo_maybe_heard(c, 0x54, p);
             if ((hyr_rand(c) & 1u) != 0u)
-                hyr_sound(c, 0x69);
+                hyr_voice(c, OW_HY_THERE, 0x69, p);
             if (c->w->shatter != NULL)
                 c->w->shatter(c->w->die_user, 60);
             x->q->stage = 3;

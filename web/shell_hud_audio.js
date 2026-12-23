@@ -182,15 +182,15 @@
 
     switch (ev.kind) {
       case 'weapon': {
-        const wid = ev.param | 0;
-        if (wid === 0 || wid === 17) {
+        const id = ev.sfx_id | 0; /* the number of the game's own sound */
+        if (id === 0x41 || id === 0x3c) {
           /* Pulse Rifle / Plasma Cannon crisp laser pulse */
-          playTone(ctx, ev, 'sawtooth', wid === 17 ? 880 : 1240, 180, 0.11, 0.22);
-        } else if (wid === 2 || wid === 3 || wid === 5 || wid === 13 || wid === 18) {
+          playTone(ctx, ev, 'sawtooth', id === 0x3c ? 880 : 1240, 180, 0.11, 0.22);
+        } else if (id === 0x3a || id === 0x3d || id === 0x43 || id === 0x44 || id === 0x3f) {
           /* Grenade / Rocket / Missile launch thump */
           playTone(ctx, ev, 'triangle', 220, 58, 0.18, 0.28);
           playNoise(ctx, ev, 'bandpass', 640, 0.14, 0.20);
-        } else if (wid === 16) {
+        } else if (id === 0x38) {
           /* Flamethrower hiss */
           playNoise(ctx, ev, 'bandpass', 920, 0.12, 0.16);
         } else {
@@ -215,18 +215,11 @@
         playNoise(ctx, ev, 'bandpass', 460, 0.18, 0.14);
         break;
       case 'glider':
-        if (ev.param) {
-          /* Stall warning beep (0x80) */
-          playTone(ctx, ev, 'square', 980, 740, 0.12, 0.18);
-        } else {
-          playNoise(ctx, ev, 'highpass', 1400, 0.22, 0.08);
-        }
+        /* Stall warning beep (0x80) */
+        playTone(ctx, ev, 'square', 980, 740, 0.12, 0.18);
         break;
       case 'pickup':
         playTone(ctx, ev, 'sine', 520, 880, 0.14, 0.20);
-        break;
-      case 'flag':
-        playTone(ctx, ev, 'triangle', 440, 660, 0.20, 0.24);
         break;
       case 'ui':
         playTone(ctx, ev, 'triangle', 760, 520, 0.05, 0.14);

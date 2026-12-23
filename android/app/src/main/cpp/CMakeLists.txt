@@ -181,6 +181,7 @@ add_library(ow_android_core STATIC
     "${OW_REPO_ROOT}/src/standalone/ow_anim.c"
     "${OW_REPO_ROOT}/src/standalone/ow_picture.c"
     "${OW_REPO_ROOT}/src/standalone/ow_script_fx.c"
+    "${OW_REPO_ROOT}/src/standalone/ow_sounds.c"
     "${OW_REPO_ROOT}/src/standalone/ow_structures.c"
     "${OW_REPO_ROOT}/src/standalone/ow_hydran.c"
     "${OW_REPO_ROOT}/src/standalone/ow_unit_setup.c"

@@ -108,17 +108,7 @@ static void struct_post(ow_sim *sim, uint16_t id, int32_t what)
 /* at: where it is heard, or NULL for everywhere */
 static void struct_sound(ow_sim *sim, int32_t sfx, const int32_t *at)
 {
-    ow_sim_audio_event ev;
-    memset(&ev, 0, sizeof(ev));
-    ev.kind        = OW_SFX_EVT_EXPLOSION;
-    ev.sfx_id      = sfx;
-    if (at != NULL) {
-        ev.positional = 1;
-        memcpy(ev.pos, at, sizeof ev.pos);
-    }
-    ev.vol_pct     = 100;
-    ev.source_slot = -1;
-    ow_sim_push_audio_event(sim, &ev);
+    ow_sound(sim, sfx, OW_SOUND_NOBODY, OW_SOUND_AS_IT_IS, at);
 }
 
 static void struct_fx(ow_sim *sim, uint32_t kind, const int32_t pos[3], int32_t radius,
@@ -227,7 +217,6 @@ int ow_struct_register(ow_sim *sim, uint32_t node_off, const int32_t pos[3],
     s->radius   = (int32_t)(int16_t)radius; /* movsx ebx, bx */
     s->armor    = (int16_t)armor;
     s->sound_id = (sound_id < 0) ? -1 : sound_id;
-    /* 0x4B6AC4 books the record with the sound system (presentation) */
 
     if (node != NULL) id = rd16(node + 2);
     if ((id == 0x0FA0u || id == 0x0FA1u) && node != NULL &&
@@ -245,7 +234,7 @@ int ow_struct_register(ow_sim *sim, uint32_t node_off, const int32_t pos[3],
     s->pos[0] = pos[0];
     s->pos[1] = pos[1];
     s->pos[2] = pos[2];
-    /* 0x4B6A94 places the looping sound's emitter (presentation) */
+    memcpy(s->heard_at, pos, sizeof s->heard_at); /* 0x4B6A94 */
     if (id == 0x0FA2u) s->pos[2] = wadd(s->pos[2], 0x640);
     if (id == 0x0FA6u) s->pos[2] = wadd(s->pos[2], 0x12C0);
     if (id == 0x1004u) s->pos[2] = wadd(s->pos[2], 0x640);
@@ -432,8 +421,8 @@ void ow_struct_destroy(ow_sim *sim, int32_t slot)
         return;
     }
     ow_dpc_set_node_switch_state(&sim->dpc, s->node_off, (uint8_t)(node[6] - 1u));
+    if (s->active) ow_sound_of_structure_ends(sim, s->sound_id);
     s->active = 0u;
-    /* 0x4B6B40 stops the looping sound when there is one (presentation) */
     id = rd16(node + 2);
 
     if (id == 0x0FA2u || id == 0x0FA6u || id == 0x1B89u) {
@@ -469,7 +458,7 @@ void ow_struct_destroy(ow_sim *sim, int32_t slot)
             if (id == 0x0FA3u)
                 struct_sound(sim, 0x8D, s->pos);
             else if (id == 0x0FAFu)
-                struct_sound(sim, 0x69, s->pos);
+                struct_sound(sim, 0x69, NULL);
         } else if (id == 0x1023u) {
             struct_sound(sim, 0x4E, s->pos);
         } else {
@@ -671,7 +660,7 @@ static void struct_tower_step(ow_sim *sim)
         struct_jolt(sim, -100);
         struct_sound(sim, 0x54, st->tower_pos);
         struct_sound(sim, 0x4E, st->tower_pos);
-        struct_sound(sim, 0x69, st->tower_pos);
+        struct_sound(sim, 0x69, NULL);
     }
     st->tower_w296++;
     st->tower_w298 = st->tower_w298 < 2 ? 2 : (uint16_t)(st->tower_w298 - 1);
@@ -687,13 +676,16 @@ static void struct_tower_step(ow_sim *sim)
         if (st->tower_node != 0u) ow_ai_break(sim, st->tower_node, st->tower_pos, 20, 75);
         if (base != NULL) ow_dpc_set_node_switch_state(&sim->dpc, st->tower_base_node, (uint8_t)(base[6] - 1u));
         struct_jolt(sim, -100);
-        struct_sound(sim, 0x54, st->tower_pos);
-        struct_sound(sim, 0x4E, st->tower_pos);
         st->tower_falling   = 0;
         st->tower_w296      = 0;
         st->tower_w298      = 0x14;
         st->tower_w29a      = 0x3C;
         st->tower_base_node = 0u;
+        memset(st->tower_pos, 0, sizeof st->tower_pos);
+        /* So the original has forgotten where it was when it comes to the last
+         * two sounds. They are heard in the middle of the world (0x426FDE). */
+        struct_sound(sim, 0x54, st->tower_pos);
+        struct_sound(sim, 0x4E, st->tower_pos);
     }
 }
 
@@ -806,6 +798,7 @@ void ow_struct_mover_step(ow_sim *sim)
         pos[k] = (int32_t)((double)WAY[st->mover_from][k] * (1.0 - part) + (double)WAY[st->mover_to][k] * part);
     ow_dpc_move_node(&sim->dpc, st->mover_node, mat, pos);
     memcpy(s->pos, pos, sizeof s->pos);
+    memcpy(s->heard_at, pos, sizeof s->heard_at);
     if (sim->local_player_slot >= 0 && sim->local_player_slot < (int32_t)OW_SIM_MAX_PLAYERS) {
         int32_t *p = sim->players[sim->local_player_slot].pos;
         if (ow_proj_dist_approx(p, pos) < 0x1C0) { /* it shoves him aside */

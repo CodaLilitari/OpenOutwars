@@ -583,15 +583,7 @@ static void sh_launch_mission(ow_shell *sh, ow_game *game, const char *stem, int
 static void sh_push_ui_click_sfx(ow_game *game)
 {
     ow_sim *sim = (game != NULL) ? ow_game_sim(game) : NULL;
-    if (sim != NULL && sim->loaded) {
-        ow_sim_audio_event ev;
-        memset(&ev, 0, sizeof(ev));
-        ev.kind       = OW_SFX_EVT_UI;
-        ev.sfx_id     = -1;
-        ev.positional = 0;
-        ev.vol_pct    = 80;
-        ow_sim_push_audio_event(sim, &ev);
-    }
+    if (sim != NULL && sim->loaded) ow_sound(sim, 0x7A, OW_SOUND_NOBODY, OW_SOUND_AS_IT_IS, NULL); /* 0x4B6EBD */
 }
 
 /* ---------------------------------------------------------------------------

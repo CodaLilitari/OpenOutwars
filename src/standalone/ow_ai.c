@@ -48,10 +48,10 @@ typedef struct ow_ai_unit_rt {
 
 
 typedef struct ai_root_pose {
-    int16_t pos[3], angles[3];
-    int32_t time;
-    int clip;
-    int valid;
+    ow_col_joint joint;
+    int32_t      time;
+    int          clip;
+    int          valid;
 } ai_root_pose;
 
 /* The marines who wear the same suit share one model, whose joint 1 stays
@@ -69,7 +69,7 @@ typedef struct ow_ai_ctx {
      * position on supported orders */
     ow_unit_actors        actors;
     ai_root_pose          marine_pose[OW_UNIT_LOAD_MAX_SQUADS][OW_UA_MAX_MEMBERS];
-    ai_root_pose          player_pose;
+    ow_col_joint          player_pose;
     ai_suit               suits[OW_AI_SUIT_MODELS];
     uint32_t              rng_at_load;
     uint32_t              rng_after_load;
@@ -83,6 +83,7 @@ typedef struct ow_ai_ctx {
      * does after it has turned on him */
     struct { int given; ow_hy_order_view order; } own_order[OW_UNIT_LOAD_MAX_SQUADS];
     uint32_t              noises_told;   /* the actors' noises that have been passed on */
+    int                   telling;       /* they are being passed on right now */
 } ow_ai_ctx;
 
 /* ---------------------------------------------------------------------------
@@ -292,6 +293,7 @@ static void ai_build_actors(ow_sim *sim, ow_ai_ctx *ctx, uint32_t seed)
     ai_order_escort(sim, &ctx->players_order);
     ctx->cease_fire = 0;
     ctx->noises_told = 0u;
+    ctx->telling = 0;
     if (sim->player.unit_index >= 0 && (uint32_t)sim->player.unit_index < sim->unit_count)
         memcpy(ctx->mates_from, sim->mission.units[sim->player.unit_index].world_pos, sizeof ctx->mates_from);
     sim->crowd.count = 0;
@@ -614,16 +616,7 @@ static int32_t ai_hurt_member(ow_sim *sim, uint32_t ui, int member, const ow_ai_
     const int invulnerable = sim->units[ui].invulnerable;
     ai_member_ref who = {sim, ui, member};
     const ow_ua_witness told = {ai_member_hit, ai_member_died, &who};
-    int32_t lost;
-    if (hit->touched && ow_marine_type(ctx->actors.squads[s].type)) {
-        uint8_t mates[OW_UNIT_LOAD_MAX_SQUADS];
-        uint32_t k;
-        for (k = 0; k < ctx->actors.squad_count; k++) mates[k] = ctx->actors.squads[k].escort != 0;
-        if (ow_marine_notice(&ctx->actors, s, member, hit->weapon, hit->by_player, hit->side, &sim->rng_state))
-            for (k = 0; k < ctx->actors.squad_count; k++)
-                if (mates[k]) ai_squad_turns(sim, ctx, (uint32_t)ctx->actors.squads[k].mis_index);
-    }
-    lost = ow_ua_member_damage(&ctx->actors, s, member, hit->damage, hit->least, sim->units[ui].armor,
+    const int32_t lost = ow_ua_member_damage(&ctx->actors, s, member, hit->damage, hit->least, sim->units[ui].armor,
                                invulnerable, &sim->rng_state, &told);
     if (!invulnerable) ow_ai_reset_target_scan(sim, ui); /* 0x4548AD */
     return lost;
@@ -676,11 +669,32 @@ void ow_ai_join_player(ow_sim *sim, uint32_t ui)
         ctx->actors.squads[ctx->actors.by_mis[ui]].escort = 1;
 }
 
+void ow_ai_touched(ow_sim *sim, uint32_t ui, int member, const ow_ai_hit *hit)
+{
+    ow_ai_ctx *ctx = sim ? sim->ai_ctx : NULL;
+    const ow_ua_squad *sq = ctx != NULL ? ai_shot_targets(ctx, ui) : NULL;
+    uint8_t mates[OW_UNIT_LOAD_MAX_SQUADS];
+    uint32_t k;
+    if (sq == NULL || member < 0 || member >= sq->members || member >= OW_UA_MAX_MEMBERS || !ow_marine_type(sq->type)) return;
+    for (k = 0; k < ctx->actors.squad_count; k++) mates[k] = ctx->actors.squads[k].escort != 0;
+    if (ow_marine_notice(&ctx->actors, (uint32_t)ctx->actors.by_mis[ui], member, hit->weapon, hit->by_player, hit->side,
+                         &sim->rng_state))
+        for (k = 0; k < ctx->actors.squad_count; k++)
+            if (mates[k]) ai_squad_turns(sim, ctx, (uint32_t)ctx->actors.squads[k].mis_index);
+}
+
 void ow_ai_hurt(ow_sim *sim, uint32_t ui, int member, const ow_ai_hit *hit)
 {
     const ow_ua_squad *sq = sim ? ai_shot_targets(sim->ai_ctx, ui) : NULL;
     if (sq != NULL && member >= 0 && member < sq->members && member < OW_UA_MAX_MEMBERS)
         ai_hurt_member(sim, ui, member, hit);
+}
+
+void ow_ai_carry(ow_sim *sim, uint32_t ui, int member, const int32_t pos[3])
+{
+    ow_ua_squad *sq = sim ? ai_shot_targets(sim->ai_ctx, ui) : NULL;
+    if (sq != NULL && member >= 0 && member < sq->members && member < OW_UA_MAX_MEMBERS)
+        memcpy(sq->m[member].hy.pos, pos, sizeof sq->m[member].hy.pos);
 }
 
 int ow_ai_blast(ow_sim *sim, uint32_t ui, int32_t blast[3], int32_t radius,
@@ -906,15 +920,7 @@ static void ai_apply_damage_to_player(ow_sim *sim, int player_slot,
             if (*hp_ptr <= 0) sim->players[player_slot].alive = 0;
         }
 
-        if (eff > 0) {
-            memset(&aev, 0, sizeof(aev));
-            aev.kind        = OW_SFX_EVT_HURT;
-            aev.sfx_id      = -1;
-            aev.param       = eff;
-            aev.vol_pct     = 100;
-            aev.source_slot = player_slot;
-            ow_sim_push_audio_event(sim, &aev);
-        }
+        if (eff > 0) ow_sound(sim, 0x31, OW_SOUND_NOBODY, OW_SOUND_AS_IT_IS, sim->players[player_slot].pos);
     }
 #endif
 }
@@ -1367,22 +1373,9 @@ static void ai_shot_effects(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, int32_t we
                             const int32_t from_eye[3], const int32_t to_eye[3])
 {
     ow_sim_unit *u = &sim->units[ui];
-    ow_sim_audio_event aev;
     ow_sim_fx_event fx;
     u->fire_sig_ticks = 90; /* +300 firing signature boost (0x46E974) */
     ctx->units[ui].shots_fired++;
-
-    memset(&aev, 0, sizeof(aev));
-    aev.kind        = OW_SFX_EVT_WEAPON;
-    aev.sfx_id      = -1;
-    aev.param       = weap_id;
-    aev.positional  = 1;
-    aev.pos[0]      = from_eye[0];
-    aev.pos[1]      = from_eye[1];
-    aev.pos[2]      = from_eye[2];
-    aev.vol_pct     = 85;
-    aev.source_slot = -1;
-    ow_sim_push_audio_event(sim, &aev);
 
     memset(&fx, 0, sizeof(fx));
     fx.kind       = OW_FX_EVT_MUZZLE_FLASH;
@@ -1787,19 +1780,12 @@ static int ai_captive_hurt(void *user, int32_t damage, int32_t least)
     return sim->player.hp <= 0;
 }
 
+/* 0x41B9E8: a cry is his own and goes along with him */
 static void ai_captive_sound(void *user, int32_t id)
 {
     ow_sim *sim = (ow_sim *)user;
     const ow_ai_ctx *ctx = (const ow_ai_ctx *)sim->ai_ctx;
-    ow_sim_audio_event ev;
-    memset(&ev, 0, sizeof ev);
-    ev.kind        = OW_SFX_EVT_HURT;
-    ev.sfx_id      = id;
-    ev.positional  = 1;
-    ev.vol_pct     = 100;
-    ev.source_slot = sim->local_player_slot;
-    memcpy(ev.pos, ctx->captive.pos, sizeof ev.pos);
-    ow_sim_push_audio_event(sim, &ev);
+    ow_sound(sim, id, id >= 0x2E && id < 0x34 ? sim->local_player_slot : OW_SOUND_NOBODY, OW_SOUND_AS_IT_IS, ctx->captive.pos);
 }
 
 /* Whoever has the player moves his body (+0x298), while everything else in
@@ -2618,59 +2604,17 @@ static void ai_step_unit(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
  * 6. Main Per-Tick Entrypoint: ow_ai_step
  * --------------------------------------------------------------------------- */
 
-/* 0x41580C samples before incrementing. Only the root translation and
- * first angle channel are on the collision path of the suit models. */
-static int ai_wrap_angle(int angle)
-{
-    if (angle > 2047) angle -= 4096;
-    if (angle < -2048) angle += 4096;
-    return angle;
-}
-
-static void ai_sample_root(ai_root_pose *pose, const ow_mc_motion *motion,
-                           int clip, int32_t time, int32_t rate)
-{
-    const ow_mc_frame *a, *b;
-    const int loop = ow_body_motion_loops(clip), frames = (int)motion->frame_count;
-    const int period = (frames * 2 - 1) * 8 / rate, ticks = 16 / rate;
-    if (time >= period) time = loop ? time % period : period;
-    pose->time = time;
-    int index = time > 0 ? time / ticks : 0;
-    if (index >= frames) index = frames - 1;
-    a = &motion->frames[index];
-    b = index + 1 < frames ? a + 1 : loop ? motion->frames : a;
-    const float part = time > 0 ? (float)(time % ticks) / (float)ticks : 0.0f;
-    /* the root's way back to the first frame takes what the period leaves */
-    const int back = period - ticks;
-    const float root = index + 1 < frames || back < 1 ? part : (float)(time % ticks) / (float)back;
-    for (int k = 0; k < 3; ++k) {
-        int angle = a->bone_angles[0][k];
-        if (time < 0) {
-            /* A negative playback time blends the *previous* pose. */
-            int d = ai_wrap_angle(angle - pose->angles[k]);
-            pose->angles[k] += (int16_t)((float)d * 0.35f);
-            pose->pos[k] = (int16_t)((pose->pos[k] + a->root_pos[k]) / 2);
-        } else {
-            const int d = ai_wrap_angle(b->bone_angles[0][k] - angle);
-            const int from = a->root_pos[k], to = index + 1 < frames ? b->root_pos[k] : motion->frames[0].root_pos[k];
-            pose->angles[k] = (int16_t)ai_wrap_angle(angle + (int)((float)d * part));
-            pose->pos[k] = (int16_t)(from == to ? from : (int)((float)to * root + (float)from * (1.0f - root)));
-        }
-    }
-}
-
 /* motion_apply (0x4159AC) for one who is drawn: his pose stays in the model.
  * tilt: how far he leans forward besides (+0x130), which his motion does not
  * know of */
-static void ai_wear_suit(ow_ai_ctx *ctx, const ow_dpc_scene *model, const ai_root_pose *pose, int32_t tilt)
+static void ai_wear_suit(ow_ai_ctx *ctx, const ow_dpc_scene *model, const ow_col_joint *pose, int32_t tilt)
 {
     int i;
     for (i = 0; i < OW_AI_SUIT_MODELS; i++) {
         ai_suit *suit = &ctx->suits[i];
         if (suit->model != NULL && suit->model != model) continue;
         suit->model = model;
-        memcpy(suit->joint.pos, pose->pos, sizeof suit->joint.pos);
-        memcpy(suit->joint.angles, pose->angles, sizeof suit->joint.angles);
+        suit->joint = *pose;
         suit->joint.angles[0] = (int16_t)(suit->joint.angles[0] + tilt);
         return;
     }
@@ -2733,18 +2677,17 @@ static void ai_marine_poses(ow_sim *sim, ow_ai_ctx *ctx)
             pose->clip = clip;
             pose->time = -ow_body_motion_delay(clip);
         } else {
-            ai_sample_root(pose, &motions[clip], clip, pose->time, 8);
-            pose->time += dt;
+            pose->time = ow_body_motion_joint(&pose->joint, &motions[clip], clip, pose->time, 8) + dt;
         }
         if (mb->marine.mode != OW_MARINE_GLIDE)
-            ai_wear_suit(ctx, model, pose, 0);
+            ai_wear_suit(ctx, model, &pose->joint, 0);
     }
     motions = sim->suit_motion[female];
     if (motions && sim->suit_model[female] &&
         sim->player.combat.suit_class == sim->mission.suit && body->posture < 30 &&
         motions[body->posture].frame_count && body->posture_rate > 0) {
-        ai_sample_root(&ctx->player_pose, &motions[body->posture], body->posture,
-                       body->posture_time - dt, body->posture_rate);
+        (void)ow_body_motion_joint(&ctx->player_pose, &motions[body->posture], body->posture,
+                                   body->posture_time - dt, body->posture_rate);
         ai_wear_suit(ctx, sim->suit_model[female], &ctx->player_pose, body->pitch_tilt);
     }
 }
@@ -2816,7 +2759,12 @@ void ow_ai_picture(ow_sim *sim, const ow_anim_view *view, ow_anim_clock *clock)
         const ow_ua_member *mb;
         ow_anim_model *model;
         ow_anim_view his;
+        int32_t *beats;
         if (owner[k] == NULL) continue;
+        beats = &ctx->actors.squads[owner[k] - ctx->actors.squads].m[who[k]].lab.beats;
+        if (*beats) /* 0x41CD40, 0x432840 */
+            ow_sound(sim, 0x6B, OW_SOUND_NOBODY, OW_SOUND_AS_IT_IS, owner[k]->m[who[k]].hy.pos);
+        *beats = 0;
         (void)ai_member_model(sim, owner[k], who[k], &scene);
         model = ow_picture_model(sim, scene);
         if (model == NULL) continue;
@@ -2843,13 +2791,16 @@ void ow_ai_wings(ow_sim *sim)
 /* What there is to hear and to see of the actors since the last time: the
  * wounded, the dying and their bursts, and the squadmates' lines, which can be
  * read as well (hud_broadcast_text, 0x471C2C). */
-static void ai_actor_noises(ow_sim *sim, ow_ai_ctx *ctx)
+void ow_ai_noises(ow_sim *sim)
 {
-    const ow_marine_common *c = &ctx->actors.marines;
+    ow_ai_ctx *ctx = (ow_ai_ctx *)sim->ai_ctx;
+    const ow_marine_common *c;
+    if (ctx == NULL || ctx->telling) return;
+    ctx->telling = 1;
+    c = &ctx->actors.marines;
     if (c->noises - ctx->noises_told > OW_ACTOR_NOISES) ctx->noises_told = c->noises - OW_ACTOR_NOISES;
     for (; ctx->noises_told != c->noises; ctx->noises_told++) {
         const ow_actor_noise *n = &c->noise[ctx->noises_told % OW_ACTOR_NOISES];
-        ow_sim_audio_event ev;
         if (n->burst > 0) {
             ow_sim_fx_event fx;
             memset(&fx, 0, sizeof fx);
@@ -2866,15 +2817,21 @@ static void ai_actor_noises(ow_sim *sim, ow_ai_ctx *ctx)
             ow_sim_push_fx_event(sim, &fx);
         }
         if (n->id < 0) continue;
-        memset(&ev, 0, sizeof ev);
-        ev.sfx_id = n->id;
-        ev.vol_pct = 100;
-        ev.source_slot = -1;
-        if (n->id >= OW_MARINE_LINES) {
+        if (n->id < OW_MARINE_LINES) {
+            if (n->voice == OW_HY_GOES)
+                ow_sound_along(sim, n->id, n->who, n->pos);
+            else if (n->voice == OW_HY_ENDS)
+                ow_sound_end(sim, n->id, n->who);
+            else if (n->voice == OW_HY_NEAR)
+                ow_sound_near(sim, n->id, n->pos);
+            else if (n->voice == OW_HY_LEAVES)
+                ow_sound_left(sim, n->who, n->pos);
+            else
+                ow_sound(sim, n->id, n->who, OW_SOUND_AS_IT_IS, n->pos);
+        } else {
             char file[OW_MARINE_LINE_FILE], text[OW_MIS_STR_CAP];
             int32_t id[3];
             const char *who, *colon, *line;
-            ev.kind = OW_SFX_EVT_VOICE;
             if (ow_marine_line_show(n->id, file, id) && sim->res_strings != NULL &&
                 (who = ow_pe_string_table_get(sim->res_strings, (uint32_t)id[0])) != NULL &&
                 (colon = ow_pe_string_table_get(sim->res_strings, (uint32_t)id[1])) != NULL &&
@@ -2882,13 +2839,10 @@ static void ai_actor_noises(ow_sim *sim, ow_ai_ctx *ctx)
                 snprintf(text, sizeof text, "%s%s%s", who, colon, line);
                 ow_sim_push_text_message(sim, text);
             }
-        } else {
-            ev.kind = OW_SFX_EVT_HURT;
-            ev.positional = 1;
-            memcpy(ev.pos, n->pos, sizeof ev.pos);
+            ow_sound_voice(sim, n->id);
         }
-        ow_sim_push_audio_event(sim, &ev);
     }
+    ctx->telling = 0;
 }
 
 int ow_ai_step(ow_sim *sim, uint32_t dt_ms)
@@ -2950,6 +2904,6 @@ int ow_ai_step(ow_sim *sim, uint32_t dt_ms)
     ow_marine_voice_tick(&ctx->actors.marines.voice, sim->clock.dt_ticks > 0 ? sim->clock.dt_ticks : dt_ticks);
     /* what flies about ages with the picture (0x4E409C, 0x433BE8), after everything that could need its place */
     ow_ua_impact_step(&ctx->actors, sim->clock_exact ? sim->clock.dt_ticks : dt_ticks);
-    ai_actor_noises(sim, ctx);
+    ow_ai_noises(sim);
     return 1;
 }

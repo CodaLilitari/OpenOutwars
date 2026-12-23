@@ -130,7 +130,7 @@ typedef struct ow_body_state {
     /* Counters (i16) */
     int16_t  strafe_l_cnt;    /* +0x5A */
     int16_t  strafe_r_cnt;    /* +0x5C */
-    int16_t  glider_anim_cnt; /* +0x5E (reaches 8 after deploy) */
+    int16_t  glider_anim_cnt; /* +0x5E how far the wings are open: 8 is all the way */
     int16_t  air_frames;      /* +0x60 */
     int16_t  water_frames;    /* +0x62 */
     uint16_t idle_time;       /* +0x64, elapsed idle ticks */
@@ -151,6 +151,7 @@ typedef struct ow_body_state {
                                  where he is seen (+0x24 of the player) */
     int32_t  carried_to[3];   /* but here (+0x254), turned like this */
     int16_t  carried_ang[3];
+    uint8_t  pulled;          /* a bolt has taken him along since then, and only his figure is still there (0x43883C) */
     int32_t  figure[3];       /* where his last update has put his figure (+0xEC), which shots meet all the while */
     uint8_t  glider_active;   /* +0x05 */
     uint8_t  in_water;        /* +0x07 */
@@ -196,6 +197,7 @@ typedef struct ow_body_state {
 
     /* Death & OOB timers on player record (p+0x4610, p+0x4612, p+0x4614) */
     uint8_t  speaks;          /* 0x723658: he will say something when he has fallen */
+    uint8_t  falls_crying;    /* 0x723659: his cry falls with him */
     int16_t  death_timer_4610;
     int16_t  fall_death_timer_4612;
     int16_t  oob_timer_4614;
@@ -205,11 +207,7 @@ typedef struct ow_body_state {
 typedef struct ow_body_tick_events {
     int     fall_dmg_hi;       /* >0 if fall damage occurred this tick */
     int     fall_dmg_lo;
-    int     landing_thud_vol;  /* >0 if landing thud SFX 0x49 triggered */
-    int32_t landing_pre_vz;
     int     glider_crashed;    /* 1 if body[0x0E] && glider_active triggered 20/1 dmg */
-    int     stall_warn_sfx;    /* 1 if glider speed <= 0x170 && glider_anim_cnt == 8 */
-    int     jet_thrust_sfx;    /* 1 if jetpack/glider thruster burned this tick */
     int     in_water;
     int     idle_voice;       /* 0x416434 voice selection, zero if silent */
     int     bubble;           /* underwater particle emitted this tick */
@@ -274,6 +272,11 @@ int     ow_body_toggle_glider(ow_body_state *b, int key_down, int has_wings);
 int32_t ow_body_motion_delay(int clip);
 /* Whether it begins again when it is over (+0x17C of its record). */
 int     ow_body_motion_loops(int clip);
+/* motion_advance (0x41580C) but for the time's own step: where a suit's joint 1
+ * is at that time of its motion. Returns the time that this goes by, for one
+ * that is over begins again or stays at its end. The faster it goes (rate, 8 as
+ * it was recorded), the less ticks each of its frames has. */
+int32_t ow_body_motion_joint(ow_col_joint *joint, const ow_mc_motion *motion, int clip, int32_t time, int32_t rate);
 
 /* Exact player_body_control_tick (0x428980) + angles/pos integrate + 0x42F8E0 collide.
  * actions uses OW_SIM_ACT_* bitmask; mouse_dx/dy are standalone float pixel deltas.
@@ -307,12 +310,16 @@ typedef enum ow_body_place {
 typedef struct ow_body_control_context {
     void (*hurt)(void *user, int slot, int source, int raw, int minimum);
     void (*place)(void *user, int slot, int what, int32_t number);
+    /* what he is heard with, from where he is at that moment: the sound id of
+     * that number begins, as loud as volume says (-1: as it is), or ends */
+    void (*sound)(void *user, int slot, int begins, int32_t id, int32_t number, int32_t volume);
     void *user;
     int slot;
     int scripted;
     const ow_col_crowd *crowd; /* who can be in the way, or NULL */
     int32_t left;              /* what is in the place of the front probe's normal, z, when it has met
                                   nothing: what the last shot has left (ow_col_left), or 0 */
+    uint32_t keys;             /* what he presses, even if he can do nothing with it any more */
 } ow_body_control_context;
 
 void    ow_body_control_tick(ow_body_state *b,
@@ -344,6 +351,7 @@ uint32_t ow_body_world_bounds_check(ow_body_state *b,
  * voice, 0x487A10), 0 for none. */
 typedef struct ow_body_last_words {
     int cry, voice;
+    int goes, ends; /* a cry that falls with him, and one that ends as he lands */
 } ow_body_last_words;
 
 /* Exact death timers tick from player_local_actions_tick (0x46E974 #10, mission.c:26028-26185).

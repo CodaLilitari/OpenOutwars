@@ -96,14 +96,33 @@ static void test_a_door_that_stays_shut(void)
     stage_free(s);
 }
 
-/* 0x4233EB: the door that is heard at one certain place hums, and once the
- * script has shut it for good (effect 17) nobody opens it any more. */
+/* 0x4233EB: the door that is heard at one certain place hums until it shuts, */
+static const small_box HUMS = {-300, 300, 600 - 960, 1640, -26180, -25980}; /* its middle is (0, 640, -26080) */
+
 static void test_the_door_that_hums(void)
 {
-    const small_box before = {-300, 300, 600 - 960, 1640, -26180, -25980}; /* its middle is (0, 640, -26080) */
     stage *s = stage_new();
     const uint32_t door = put_door(&s->level, OW_DOOR_PLAIN, 5u);
-    (void)small_zone(&s->level, OW_DOOR_ZONE, 5u, before, 3u, 0u);
+    (void)small_zone(&s->level, OW_DOOR_ZONE, 5u, HUMS, 3u, 0u);
+    stage_open(s, 0, 0, 100);
+    OW_ASSERT_EQ_INT(ow_door_open(s->sim, 5), 1);
+    stage_run(s, 40, 0u);
+    OW_ASSERT_EQ_INT(s->sounds[0x5C], 1);
+    OW_ASSERT_EQ_INT(s->ended[0x5C], 0);
+    stage_run(s, 40, 0u);
+    OW_ASSERT_EQ_INT(picture(s, door), 0);
+    OW_ASSERT_EQ_INT(s->ended[0x5C], 1);
+    OW_ASSERT_EQ_INT(s->sounds[0x5C], 1);
+    OW_ASSERT_EQ_INT(s->sounds[0x6E], 0);
+    stage_free(s);
+}
+
+/* and once the script has shut it for good (effect 17) nobody opens it any more. */
+static void test_the_door_that_hummed(void)
+{
+    stage *s = stage_new();
+    const uint32_t door = put_door(&s->level, OW_DOOR_PLAIN, 5u);
+    (void)small_zone(&s->level, OW_DOOR_ZONE, 5u, HUMS, 3u, 0u);
     stage_open(s, 0, 0, 100);
     OW_ASSERT_EQ_INT(ow_door_open(s->sim, 5), 1);
     stage_run(s, 4, 0u);
@@ -112,6 +131,9 @@ static void test_the_door_that_hums(void)
     OW_ASSERT_EQ_INT(s->sounds[0x58], 0);
     ow_script_effect(s->sim, 17);
     OW_ASSERT_EQ_INT(ow_door_open(s->sim, 5), 0); /* nor does its wait begin again */
+    stage_step(s, 0u);
+    OW_ASSERT_EQ_INT(picture(s, door), 2);
+    OW_ASSERT_EQ_INT(s->ended[0x5C], 1); /* it is silent at once */
     stage_run(s, 70, 0u);
     OW_ASSERT_EQ_INT(picture(s, door), 0);
     OW_ASSERT_EQ_INT(s->sounds[0x6E], 0);
@@ -217,6 +239,29 @@ static void test_the_lift_waits(void)
     OW_ASSERT(s->sim->player.pos[1] < 1500);
     for (i = 0; i < 200 && s->sim->player.pos[1] > 150; i++) stage_step(s, OW_SIM_ACT_BACK);
     OW_ASSERT(s->sim->doors.lift_way > way);
+    stage_free(s);
+}
+
+/* ---- how far one can see --------------------------------------------------- */
+
+/* A ray's length is the root of a square that has 32 bits (0x4C9154). So one of
+ * more than 46,340 units goes through everything, until they begin at 0 again. */
+static void test_a_ray_that_is_too_long(void)
+{
+    static const struct { int32_t length; int meets; } rays[] = {
+        {599, 0}, {700, 1}, {46340, 1}, {46341, 0}, {54252, 0}, {65535, 0}, {66000, 1}, {80263, 1}, {80265, 0}
+    };
+    const small_box wall = {-300, 300, 600, 900, -50, 300};
+    stage *s = stage_new();
+    size_t i;
+    small_hang(&s->level, SMALL_THINGS, small_solid(&s->level, 0u, wall));
+    stage_open(s, 0, 0, 100);
+    for (i = 0u; i < sizeof rays / sizeof rays[0]; i++) {
+        const int32_t from[3] = {10, 0, 200}, to[3] = {10, rays[i].length, 200};
+        ow_col_ray_result ray;
+        OW_ASSERT_EQ_INT(ow_col_hierarchy_raycast(&s->sim->dpc, from, to, 1, &ray), rays[i].meets);
+        if (rays[i].meets) OW_ASSERT(ray.hit_pos[1] >= 590 && ray.hit_pos[1] <= 610);
+    }
     stage_free(s);
 }
 
@@ -1233,9 +1278,11 @@ int main(void)
     OW_RUN_TEST(test_a_door);
     OW_RUN_TEST(test_a_door_that_stays_shut);
     OW_RUN_TEST(test_the_door_that_hums);
+    OW_RUN_TEST(test_the_door_that_hummed);
     OW_RUN_TEST(test_a_lock_and_its_key);
     OW_RUN_TEST(test_the_lift);
     OW_RUN_TEST(test_the_lift_waits);
+    OW_RUN_TEST(test_a_ray_that_is_too_long);
     OW_RUN_TEST(test_a_zone_shows_a_bridge);
     OW_RUN_TEST(test_commands);
     OW_RUN_TEST(test_a_door_to_look_at);

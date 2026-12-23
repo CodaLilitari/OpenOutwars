@@ -121,11 +121,13 @@ typedef struct ow_actor_noise {
     int32_t id;           /* -1: only the burst */
     int32_t pos[3];
     int32_t burst;        /* the size that 0x431E54 gives the burst; 0: none */
+    ow_hy_voice voice;    /* whether the sound begins, goes along or ends */
+    int32_t who;          /* whose it is (+0x15C of his visual), or -1 */
 } ow_actor_noise;
 
 #define OW_MARINE_PLAYER 10 /* the player as a speaker, and 11 when it is a woman */
 
-#define OW_ACTOR_NOISES 64
+#define OW_ACTOR_NOISES 256
 enum {
     OW_MARINE_SOUND_HURT = 0x30,  /* a woman's cry, and one more a man's */
     OW_MARINE_SOUND_DEATH = 0x32, /* and theirs when they die */
@@ -148,6 +150,7 @@ typedef struct ow_marine_common {
 } ow_marine_common;
 
 void ow_actor_noise_add(ow_marine_common *c, int32_t id, const int32_t pos[3], int32_t burst);
+void ow_actor_voice(ow_marine_common *c, ow_hy_voice voice, int32_t id, int32_t who, const int32_t pos[3]);
 
 #define OW_MARINE_LEFT_ADDRESS 0x400000 /* an address or the like: longer than any step */
 

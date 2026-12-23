@@ -79,8 +79,17 @@ void ow_actor_noise_add(ow_marine_common *c, int32_t id, const int32_t pos[3], i
     memset(n, 0, sizeof *n);
     n->id = id;
     n->burst = burst;
+    n->who = -1;
     if (pos != NULL)
         mr_copy(n->pos, pos);
+}
+
+void ow_actor_voice(ow_marine_common *c, ow_hy_voice voice, int32_t id, int32_t who, const int32_t pos[3])
+{
+    ow_actor_noise *n = &c->noise[c->noises % OW_ACTOR_NOISES];
+    ow_actor_noise_add(c, id, pos, 0);
+    n->voice = voice;
+    n->who = voice == OW_HY_THERE ? -1 : who;
 }
 
 int ow_marine_line_show(int32_t id, char file[OW_MARINE_LINE_FILE], int32_t strings[3])

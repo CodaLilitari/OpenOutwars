@@ -280,12 +280,8 @@ static void test_the_squad_turns_on_the_player(void)
     steps(&l, 20);
     l.sim->units[PLAYERS].invulnerable = 1;
 
-    /* rockets that go off beside them are no insult, however many, and
-     * neither is one that meets a man */
-    for (i = 0; i < 12; i++) {
-        explode(&l, look(&l, PLAYERS, 0).pos);
-        OW_ASSERT_EQ_INT(shoot(&l, -1, -1, OW_WEAP_ROCKET_POD, look(&l, PLAYERS, 0).pos), 1);
-    }
+    /* rockets that go off beside them are no insult, however many */
+    for (i = 0; i < 12; i++) explode(&l, look(&l, PLAYERS, 0).pos);
     steps(&l, 1);
     OW_ASSERT_EQ_INT(ow_ai_is_mates(l.sim, PLAYERS), 1);
 
@@ -294,9 +290,10 @@ static void test_the_squad_turns_on_the_player(void)
         OW_ASSERT_EQ_INT(shoot(&l, -1, -1, RIFLE, look(&l, PLAYERS, 1).pos), 1);
     OW_ASSERT_EQ_INT(ow_ai_is_mates(l.sim, PLAYERS), 1);
 
-    /* The seventh hit in a row is one too many. */
+    /* The seventh hit in a row is one too many. A rocket that meets a man is one
+     * like any shot (0x4A9312). */
     for (hits = 0; hits < 20 && ow_ai_is_mates(l.sim, PLAYERS); hits++)
-        OW_ASSERT_EQ_INT(shoot(&l, -1, -1, RIFLE, look(&l, PLAYERS, 0).pos), 1);
+        OW_ASSERT_EQ_INT(shoot(&l, -1, -1, hits % 2 ? OW_WEAP_ROCKET_POD : RIFLE, look(&l, PLAYERS, 0).pos), 1);
     OW_ASSERT_EQ_INT(hits, 7);
     OW_ASSERT_EQ_INT(l.sim->units[PLAYERS].side, 2);
     /* They look for a target at once, and he is one. */
@@ -308,6 +305,58 @@ static void test_the_squad_turns_on_the_player(void)
     OW_ASSERT(l.sim->units[PLAYERS].hp > 0);
     OW_ASSERT_EQ_INT(l.sim->units[PLAYERS].ai_state, OW_ORD_ATTACK);
     level_free(&l);
+}
+
+/* 0x43883C: the bolt of weapon 34 brings a man along to where it has left, and
+ * hurts him there. The one beside him stays. */
+static void a_bolt_pulls(int whom)
+{
+    level l;
+    ow_combat_shot shot;
+    const ow_sim_projectile *pr;
+    ow_ai_member_view he, other;
+    int32_t hp;
+    int i, bolt;
+    level_new(&l, 0, 1);
+    level_start(&l);
+    steps(&l, 20);
+    he    = look(&l, PLAYERS, whom);
+    other = look(&l, PLAYERS, !whom);
+    memset(&shot, 0, sizeof shot);
+    shot.weapon     = 34;
+    shot.owner_unit = shot.owner_member = shot.owner_player_slot = -1;
+    memcpy(shot.from, he.pos, sizeof shot.from);
+    shot.from[1] -= 1500;
+    bolt = ow_combat_launch(l.sim, &shot);
+    OW_ASSERT(bolt >= 0);
+    pr = &l.sim->projectiles[bolt];
+    for (i = 0; i < 120 && !pr->has; i++) (void)ow_combat_step_world_pre(l.sim, 33u);
+    OW_ASSERT(pr->active && pr->back);
+    OW_ASSERT_EQ_INT(pr->has, 1);
+    OW_ASSERT_EQ_INT(pr->has_player, -1);
+    OW_ASSERT_EQ_INT(pr->has_squad, PLAYERS);
+    OW_ASSERT_EQ_INT(pr->has_member, whom);
+    OW_ASSERT_EQ_INT(place(&l, PLAYERS, whom, 1), he.pos[1]);
+    hp = look(&l, PLAYERS, whom).hp;
+    (void)ow_combat_step_world_pre(l.sim, 33u);
+    OW_ASSERT(place(&l, PLAYERS, whom, 1) < he.pos[1] - 300 && place(&l, PLAYERS, whom, 1) > shot.from[1]);
+    OW_ASSERT_EQ_INT(look(&l, PLAYERS, whom).hp, hp);
+    OW_ASSERT_EQ_INT(pr->ttl, 15);
+    for (i = 0; i < 20 && pr->active && pr->ttl != 1; i++) (void)ow_combat_step_world_pre(l.sim, 33u);
+    OW_ASSERT(i > 0 && i < 8);
+    OW_ASSERT_EQ_INT(place(&l, PLAYERS, whom, 0), shot.from[0]);
+    OW_ASSERT_EQ_INT(place(&l, PLAYERS, whom, 1), shot.from[1]);
+    OW_ASSERT_EQ_INT(place(&l, PLAYERS, whom, 2), shot.from[2]);
+    OW_ASSERT_EQ_INT(look(&l, PLAYERS, whom).hp, hp - 20);
+    OW_ASSERT_EQ_INT(place(&l, PLAYERS, !whom, 1), other.pos[1]);
+    OW_ASSERT_EQ_INT(look(&l, PLAYERS, !whom).hp, other.hp);
+    level_free(&l);
+}
+
+static void test_a_bolt_pulls_a_man(void)
+{
+    a_bolt_pulls(0);
+    a_bolt_pulls(1);
 }
 
 /* With time between the shots each counts double, for he bears a grudge. */
@@ -332,7 +381,7 @@ static int heard(const ow_sim *sim, int32_t id)
     uint32_t i;
     int n = 0;
     for (i = 0u; i < sim->audio_event_count; i++)
-        n += sim->audio_events[i].sfx_id == id;
+        n += sim->audio_events[i].op == OW_SOUND_BEGINS && sim->audio_events[i].sfx_id == id;
     return n;
 }
 
@@ -963,7 +1012,7 @@ static float walks_by(level *l, int slot, int n, int32_t until, int32_t x, int32
  * he does when nobody knows how it is made, or when its squad is out of sight. */
 static void test_somebody_in_the_way(void)
 {
-    const ow_ai_hit deadly = {1000, 1000, 1, RIFLE, -1, 0};
+    const ow_ai_hit deadly = {1000, 1000, RIFLE, -1, 0};
     enum { HALF = 200, ALIVE = 0, HIS_GUEST, DEAD, NO_MODEL, OUT_OF_SIGHT, CASES };
     static uint8_t raw[BOX_BYTES];
     static ow_dpc_scene box;
@@ -1073,7 +1122,7 @@ static int touched_about(const ow_sim *sim, const int32_t at[3], int32_t up, int
 static void test_comrades_and_turrets_in_the_way(void)
 {
     static const char *const missions[2] = {"Anub02", "ANUB03"};
-    const ow_ai_hit deadly = {1000, 1000, 1, RIFLE, 0, 1};
+    const ow_ai_hit deadly = {1000, 1000, RIFLE, 0, 1};
     const char *dir = getenv("OW_TEST_GAME_DIR");
     ow_game_config cfg;
     ow_game *game = NULL;
@@ -1143,7 +1192,7 @@ static int bursts(const ow_sim *sim)
 
 static void test_the_fallen(void)
 {
-    const ow_ai_hit deadly = {1000, 1000, 1, RIFLE, 0, 1};
+    const ow_ai_hit deadly = {1000, 1000, RIFLE, 0, 1};
     level l;
     uint32_t others;
     ow_ai_member_view a;
@@ -1176,7 +1225,7 @@ static void test_the_fallen(void)
 
     /* A woman of another squad cries out, and screams when she dies. */
     {
-        const ow_ai_hit wound = {30, 30, 1, RIFLE, 1, 0}, scratch = {24, 24, 1, RIFLE, 1, 0};
+        const ow_ai_hit wound = {30, 30, RIFLE, 1, 0}, scratch = {24, 24, RIFLE, 1, 0};
         l.sim->audio_event_count = l.sim->fx_event_count = 0u;
         ow_ai_hurt(l.sim, others, 0, &wound);
         steps(&l, 1);
@@ -1279,7 +1328,7 @@ static void test_the_script_kills(void)
 
 static void test_a_squad_comes_back(void)
 {
-    const ow_ai_hit deadly = {1000, 1000, 1, RIFLE, 1, 0};
+    const ow_ai_hit deadly = {1000, 1000, RIFLE, 1, 0};
     level l;
     uint32_t again, late, striker;
     int m, round;
@@ -1490,7 +1539,7 @@ static void test_out_of_sight(void)
  * (squad_abstract_combat, 0x4119C4). most: in one step */
 static void far_fight(int dead, int16_t type, int32_t *loss, int32_t *most)
 {
-    const ow_ai_hit deadly = {1000, 1000, 0, RIFLE, 0, 1};
+    const ow_ai_hit deadly = {1000, 1000, RIFLE, 0, 1};
     level l;
     uint32_t us, them, i;
     level_new(&l, -1, -1);
@@ -1701,7 +1750,7 @@ static int hangs(const level *l, uint32_t ui, const int32_t at[3])
  * more, or when his jets come on, or when somebody shoots it. */
 static void test_a_flying_berzerker(void)
 {
-    const ow_ai_hit deadly = {1000, 1000, 1, RIFLE, -1, 0};
+    const ow_ai_hit deadly = {1000, 1000, RIFLE, -1, 0};
     int trial;
     for (trial = 0; trial < 3; trial++) {
         ow_sim_input in;
@@ -1786,7 +1835,7 @@ static void test_an_assassins_grab(void)
  * before, it is the player who comes free when it dies with him. */
 static void test_whom_it_takes(void)
 {
-    const ow_ai_hit deadly = {1000, 1000, 1, RIFLE, -1, 0};
+    const ow_ai_hit deadly = {1000, 1000, RIFLE, -1, 0};
     static const int16_t types[2] = {200, 1020};
     level l;
     uint32_t foe, others;
@@ -1844,7 +1893,7 @@ static void test_whom_it_takes(void)
  * little. A shot meets one of them, not the squad. */
 static void test_the_crafts(void)
 {
-    const ow_ai_hit light = {5, 5, 0, RIFLE, 0, 0};
+    const ow_ai_hit light = {5, 5, RIFLE, 0, 0};
     static const int16_t types[3] = {1200, 1300, 5028};
     int trial, i, k;
     for (trial = 0; trial < 3; trial++) {
@@ -1888,7 +1937,7 @@ static void test_the_crafts(void)
  * when they go down one after the other, and not when they do it at once. */
 static void test_dropships_go_down(void)
 {
-    const ow_ai_hit deadly = {1000, 1000, 1, RIFLE, 1, 0};
+    const ow_ai_hit deadly = {1000, 1000, RIFLE, 1, 0};
     int at_once;
     for (at_once = 0; at_once < 2; at_once++) {
         level l;
@@ -1932,7 +1981,7 @@ static int32_t turned(const level *l, uint32_t ui)
  * the first step on, straight ahead. A hit does not throw it up. */
 static void test_a_turret(void)
 {
-    const ow_ai_hit light = {5, 5, 0, RIFLE, 0, 0};
+    const ow_ai_hit light = {5, 5, RIFLE, 0, 0};
     level l;
     uint32_t turret;
     int32_t was, at[3];
@@ -2153,7 +2202,7 @@ static void test_a_truck_on_escort(void)
 
 static void hurt(level *l, uint32_t ui, int32_t damage)
 {
-    const ow_ai_hit hit = {damage, 1, 1, RIFLE, 1, 0};
+    const ow_ai_hit hit = {damage, 1, RIFLE, 1, 0};
     ow_ai_hurt(l->sim, ui, 0, &hit);
 }
 
@@ -2389,7 +2438,7 @@ static int draw_and_see(ow_render_scene *scene, const ow_sim *sim, const int32_t
 
 static void test_everybody_is_drawn(void)
 {
-    const ow_ai_hit deadly = {1000, 1000, 1, RIFLE, 1, 0};
+    const ow_ai_hit deadly = {1000, 1000, RIFLE, 1, 0};
     level l;
     ow_render_scene *scene = NULL;
     uint32_t others, whole, far_off, i;
@@ -3106,7 +3155,7 @@ static void test_the_menu_and_the_reticle(void)
 
 static void test_the_console(void)
 {
-    const ow_ai_hit wound = {25, 25, 1, RIFLE, 0, 1};
+    const ow_ai_hit wound = {25, 25, RIFLE, 0, 1};
     level l;
     ow_hud *hud = NULL;
     uint32_t foe;
@@ -3263,7 +3312,7 @@ static void test_the_lines_files(void)
     }
     /* A squadmate who is hit says so on the screen, by his name. */
     {
-        const ow_ai_hit wound = {30, 30, 1, RIFLE, 0, 1};
+        const ow_ai_hit wound = {30, 30, RIFLE, 0, 1};
         ow_game_config cfg;
         ow_game *game = NULL;
         ow_sim *sim;
@@ -3318,6 +3367,7 @@ int main(void)
     OW_RUN_TEST(test_a_squadmate_before_the_player);
     OW_RUN_TEST(test_a_blast_reaches_them_all);
     OW_RUN_TEST(test_the_squad_turns_on_the_player);
+    OW_RUN_TEST(test_a_bolt_pulls_a_man);
     OW_RUN_TEST(test_a_grudge);
     OW_RUN_TEST(test_the_menu_of_commands);
     OW_RUN_TEST(test_the_menus_letters);

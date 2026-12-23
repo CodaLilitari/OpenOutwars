@@ -1971,11 +1971,22 @@ static const int32_t *r_listener(const ow_hy_world *w)
     return w->listener_pos ? w->listener_pos : w->player_pos;
 }
 
+void hyr_voice(const ow_hy_rule_ctx *c, ow_hy_voice voice, int32_t id, const int32_t pos[3])
+{
+    if (c->w->sound != NULL)
+        c->w->sound(c->w->sound_user, voice, id, pos);
+}
+
 void hyr_sound(const ow_hy_rule_ctx *c, int32_t id)
 {
     r_leaves(c, LEAVES_SOUND);
-    if (c->w->sound != NULL)
-        c->w->sound(c->w->sound_user, id, c->a->pos);
+    hyr_voice(c, OW_HY_HIS, id, c->a->pos);
+}
+
+void hyr_sounds_go(const ow_hy_rule_ctx *c, const uint8_t *ids, int count)
+{
+    int i;
+    for (i = 0; i < count; i++) hyr_voice(c, OW_HY_GOES, ids[i], c->a->pos);
 }
 
 /* What the classes' ticks do after hydran_actor_tick: the music's cues, which
@@ -1992,16 +2003,18 @@ int32_t hyr_listener_dist(const ow_hy_rule_ctx *c)
 /* 0x445093 */
 static void r_laborer_growl(ow_hy_rule_ctx *c)
 {
+    static const uint8_t sounds[2] = {31, 30};
     ow_hy_laborer *l = c->l;
     if (!l->sight || hyr_listener_dist(c) >= l->close_range || l->hp < 1)
         return;
     if (l->growl_timer) {
         --l->growl_timer;
-        return;
+    } else {
+        l->growl_sound = 30 + (int32_t)(hyr_rand(c) & 1u);
+        hyr_sound(c, l->growl_sound);
+        l->growl_timer = 7 + (int32_t)(hyr_rand(c) & 15u);
     }
-    l->growl_sound = 30 + (int32_t)(hyr_rand(c) & 1u);
-    hyr_sound(c, l->growl_sound);
-    l->growl_timer = 7 + (int32_t)(hyr_rand(c) & 15u);
+    hyr_sounds_go(c, sounds, 2);
 }
 
 /* 0x423F6E. Each update draws the wait anew, for the dead and without a
@@ -2009,6 +2022,7 @@ static void r_laborer_growl(ow_hy_rule_ctx *c)
  * last. The idle motion (5) has a sound of its own on its second frame. */
 static void r_defender_growl(ow_hy_rule_ctx *c)
 {
+    static const uint8_t sounds[3] = {26, 24, 32};
     ow_hy_laborer *l = c->l;
     const int small = l->type == 1110;
     l->growl_timer = (int32_t)(hyr_rand(c) & 63u);
@@ -2021,9 +2035,13 @@ static void r_defender_growl(ow_hy_rule_ctx *c)
             l->growl_timer = 70 + (int32_t)(hyr_rand(c) & 63u);
             l->growl_timer += (int32_t)(hyr_rand(c) & 63u);
         }
+        hyr_sounds_go(c, small ? sounds + 2 : sounds, small ? 1 : 2);
     }
-    if (c->a->motion.now == 5 && l->sight && c->a->motion.frame == 1)
+    if (c->a->motion.now != 5 || !l->sight) return;
+    if (c->a->motion.frame == 1)
         hyr_sound(c, small ? 0x76 : 0x19);
+    else
+        hyr_voice(c, OW_HY_GOES, small ? 0x76 : 0x19, c->a->pos);
 }
 
 /* 0x41A2B6. On the idle motion (5) with the target in sight the assassins
@@ -2036,19 +2054,19 @@ static void r_assassin_growl(ow_hy_rule_ctx *c)
     static const uint8_t walking[3] = {12, 20, 106}, baby[3] = {14, 21, 106}, micro[3] = {21, 106, 13};
     ow_hy_laborer *l = c->l;
     const uint8_t *sounds = l->type == 1080 ? baby : l->type == 1210 ? micro : walking; /* 0x5279D0 */
-    const int idle = c->a->motion.now == 5 && l->sight != 0;
-    if (!idle) {
-        if (hyr_listener_dist(c) >= l->close_range / 2 || l->hp < 1 || !c->a->has_model)
-            return;
-        if (l->growl_timer != 0) {
-            l->growl_timer--;
-            return;
-        }
+    const int idle = c->a->motion.now == 5 && l->sight != 0, lives = l->hp >= 1 && c->a->has_model;
+    const int near = !idle && lives && hyr_listener_dist(c) < l->close_range / 2;
+    if (near && l->growl_timer != 0) {
+        l->growl_timer--;
+    } else if (idle || near) {
+        l->growl_sound = (l->growl_sound < 2) ? l->growl_sound + 1 : 0;
+        if (near || c->a->motion.frame == 1)
+            hyr_sound(c, sounds[l->growl_sound]);
+        else
+            hyr_sounds_go(c, &sounds[l->growl_sound], 1);
+        l->growl_timer = (int32_t)(hyr_rand(c) & 0x3Fu) + 0x50;
     }
-    l->growl_sound = (l->growl_sound < 2) ? l->growl_sound + 1 : 0;
-    if (!idle || c->a->motion.frame == 1)
-        hyr_sound(c, sounds[l->growl_sound]);
-    l->growl_timer = (int32_t)(hyr_rand(c) & 0x3Fu) + 0x50;
+    if (lives) hyr_sounds_go(c, sounds, 3);
 }
 
 static void r_growl(ow_hy_rule_ctx *c)

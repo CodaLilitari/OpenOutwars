@@ -1098,16 +1098,24 @@ static void flap(int32_t dt)
 
 static void put_squad(void)
 {
-    const ow_ua_squad *sq = &g_w.ua.squads[0];
+    ow_ua_squad *sq = &g_w.ua.squads[0];
     const ow_marine_common *common = &g_w.ua.marines;
-    int32_t heard[4 * OW_ACTOR_NOISES];
+    int32_t heard[4 * (OW_ACTOR_NOISES + OW_UA_MAX_MEMBERS)];
     int i, noises = 0;
     for (; g_w.heard != common->noises && noises < OW_ACTOR_NOISES; g_w.heard++) {
         const ow_actor_noise *n = &common->noise[g_w.heard % OW_ACTOR_NOISES];
-        if (n->id < 0) continue; /* a burst without a sound */
+        if (n->id < 0 || (n->voice != OW_HY_THERE && n->voice != OW_HY_HIS)) continue; /* it does not begin */
         heard[4 * noises] = n->id;
         memcpy(&heard[4 * noises + 1], n->pos, sizeof n->pos);
         noises++;
+    }
+    for (i = 0; i < sq->members; i++) { /* and as they are drawn, the beats of their wings */
+        if (sq->m[i].lab.beats) {
+            heard[4 * noises] = 0x6B;
+            memcpy(&heard[4 * noises + 1], sq->m[i].hy.pos, sizeof sq->m[i].hy.pos);
+            noises++;
+        }
+        sq->m[i].lab.beats = 0;
     }
     put((int32_t)g_w.seed);
     put((int32_t)mix(g_w.calls, g_w.called));

@@ -736,8 +736,8 @@ int ow_proj_world_ray_test(const ow_dpc_scene *scene,
 {
     if (out != NULL) memset(out, 0, sizeof(*out));
     if (p0 == NULL || p1 == NULL) return 0;
-    if (p0[0] == p1[0] && p0[1] == p1[1] && p0[2] == p1[2]) return 0;
 
+    /* 0x4A8C9E: also for a shot that has not moved. It can lie in the ground. */
     if (scene && scene->raw_data)
         return projectile_segment(scene, p0, p1, out);
 

@@ -26,12 +26,15 @@ typedef struct ow_qmix_listener_state {
     int32_t synced;        /* Cleared on refresh, set by sync_listener (0x4D07E0) */
     int32_t master_vol;    /* [0x13FAFDC] */
     float   pos[3];        /* (-offset.x, -offset.y, -offset.z) / 2400.0 */
-    float   fwd[3];        /* -rot_fwd / 4096.0, fallback (0, -1, 0) */
-    float   up[3];         /* +rot_up  / 4096.0, fallback (0,  0, 1) */
-    float   fwd_unit[3];   /* Normalized listener forward */
-    float   up_unit[3];    /* Normalized listener up */
-    float   right_unit[3]; /* Normalized cross(fwd_unit, up_unit) */
-    int32_t used_fallback; /* 1 if rotated fwd was (0,0,0) */
+    /* The rows of the view's basis go to the right, down and ahead, so the first
+     * vector of QSWaveMixSetListenerOrientation is its third row and the second
+     * one is its second, turned round. */
+    float   front[3];      /* basis row 2 / 4096.0, fallback (0, 0, 1) */
+    float   up[3];         /* -basis row 1 / 4096.0, fallback (0, -1, 0) */
+    float   front_unit[3]; /* Normalized */
+    float   up_unit[3];    /* Normalized */
+    float   right_unit[3]; /* Normalized cross(front_unit, up_unit): the library's space is right-handed */
+    int32_t used_fallback; /* 1 if the row that goes down was (0,0,0) */
 } ow_qmix_listener_state;
 
 typedef struct ow_qmix_polar {

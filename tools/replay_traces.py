@@ -128,7 +128,8 @@ def validate_owtr_text(text: str, label: str = "<memory>") -> dict[str, Any]:
         if len(parts) not in (3, 4):
             raise ValueError(f"{where}: expected 3 or 4 pipe-separated sections")
         if len(parts) == 4:
-            # Only a standalone dump records the generator's state at the end (e=) and after the picture (p=).
+            # Only a standalone dump records the generator's state at the end (e=) and after the picture (p=),
+            # and what is heard (s=, f=).
             toks = parts[3].split()
             if not toks:
                 raise ValueError(f"{where}: empty fourth section")
@@ -144,10 +145,13 @@ def validate_owtr_text(text: str, label: str = "<memory>") -> dict[str, Any]:
                 toks = toks[1:]
             if toks and not header["original_sim"] and RNG_PICTURE_RE.match(toks[0]):
                 toks = toks[1:]
+            for sounds in ("s=", "f="):  # what is heard, in the tick and in the frame after it
+                if toks and not header["original_sim"] and toks[0].startswith(sounds) and len(toks[0]) > 2:
+                    toks = toks[1:]
             if toks:
                 raise ValueError(
-                    f"{where}: expected optional r=0x..., c=..., e=0x..., p=0x... (e and p in dumps only) in order, got "
-                    f"{parts[3].strip()!r}"
+                    f"{where}: expected optional r=0x..., c=..., e=0x..., p=0x..., s=..., f=... "
+                    f"(the last four in dumps only) in order, got {parts[3].strip()!r}"
                 )
 
         cols = parts[0].strip().split()

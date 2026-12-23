@@ -3,12 +3,12 @@
 
 Extra dependency: unicorn, the Python binding of the Unicorn CPU emulator
 (2.x), through tools/emulate_unit_load.py. Otherwise Python 3 standard
-library. Reads the exe, and units.ff, the levels and the missions beside it,
-read-only.
+library. Reads the exe, and units.ff, motion.ff, the levels and the missions
+beside it, read-only.
 
 Usage:
     python3 tools/emulate_player_body.py EXE > tests/phase4/player_body_golden.h
-    python3 tools/emulate_player_body.py EXE --rows others|levels
+    python3 tools/emulate_player_body.py EXE --rows others|levels|motions
 
 A player's body has six points that nothing solid may enter. part_collide_world
 (0x4EAFF0) looks for them in the level and then in the visuals of all actors,
@@ -21,12 +21,19 @@ others   Up to four of the suits and the units, in the models that the game's
          burning or gone, and some hidden.
 levels   LEVEL_STEPS places near the squads of every mission, in its level and
          without anybody else.
+motions  Joint 1 of a suit, by which it is solid: every motion of the men and
+         the women, as the game's own loader (motion_load, 0x414F30) has them,
+         at every time and at four rates (motion_advance, 0x41580C).
 
 A record has which of the six points are stopped and, for each of these, the
 surface's normal, how deep the point is in it, the special id, the instance and
 the material. The levels' have 0 for the instance: the game numbers the parts of
-a level when it sets it up, which is left out here. The header holds the hash of
-the others' records and one for each mission. --rows prints them.
+a level when it sets it up, which is left out here. A record of a motion has the
+joint's angles and its place, and the time that they are for. Its place on the
+way back from the last frame is left out where that way divides evenly: the
+original adds two parts of a whole number there, each of them rounded to 64 bits,
+and now and then ends just below it. The header holds the hash of the others'
+records, one for each mission, and that of the motions. --rows prints them.
 """
 from __future__ import annotations
 
@@ -44,7 +51,7 @@ import emulate_unit_load as eul  # noqa: E402
 import ff_tool  # noqa: E402
 import mis_tool  # noqa: E402
 from emulate_laborer_rules import ScenePicks, fnv  # noqa: E402
-from emulate_projectiles import flat, level_emu, missions  # noqa: E402
+from emulate_projectiles import flat, level_emu, missions, stub  # noqa: E402
 
 SCENES, OTHERS, POINTS, LEVEL_STEPS = 20000, 4, 6, 600
 HIT, INSTANCE = 7, 6             # how many numbers a stopped point has, and the place of its first instance
@@ -63,12 +70,16 @@ MODELS = (
     ("launcher", 5050), ("bigtank", 5060), ("queen", 1170), ("queen_jug", 1270))
 QUEENS = {1170: (6, 4), 1270: (0x22, 5)}        # their rows in the selectors, and how many looks they have
 SUIT_BOUND = 373                                # of the root of every suit's model, and so of the player's own
+RATES = (8, 11, 5, 4)                           # of a motion: as it was recorded, sideways, and these two in water
 
 MODEL_SETUP, SELECTORS_RESET, SELECTOR_SET, PARTS_RESET = 0x422170, 0x4CCB20, 0x4CCBC4, 0x4CC9E0
 PLAYER_POINTS, COLLIDE, TO_MATRIX = 0x431A60, 0x4EAFF0, 0x4C5DB0
 LOADED_AT, SELECTORS = 0x12B3970, 0xFA1CFC
 STACKS = ((0x12D6C74, 0x18 * 4000), (0x12D6C7C, 0x30 * 4000), (0x135304C, 0x8000))
 FIRST_VISUAL, WORLD, MATRIX, PLACE, NEXT = 0xF90014, 0xF90018, 0xB4, 0xEC, 0x164
+MOTION_LOAD, MOTIONS, MOTION_ADVANCE = 0x414F30, 0x533B0C, 0x41580C
+FF_INIT, FF_OPEN, FF_OPEN_ENTRY, FF_READ = 0x4CD2DC, 0x4CD344, 0x4CD5E8, 0x4CD760
+FF_CLOSE_ENTRY, FF_CLOSE, FF_CLOSE_WRAP = 0x4CD6CC, 0x4CD534, 0x4CD338
 
 
 # ---- the scenes ------------------------------------------------------------
@@ -235,10 +246,61 @@ def level_records(exe: Path, mission: Path) -> list[list[int]]:
     return out
 
 
+def load_motions(exe: Path) -> eul.Emu:
+    """The motions of the men and the women, by the game's own loader, which only
+    gets the files' bytes from here"""
+    emu, reg = eul.Emu(exe), {r: getattr(eul, f"UC_X86_REG_{r}") for r in ("EDX", "EBX", "ECX")}
+    data = (exe.parent / "motion.ff").read_bytes()
+    files = {name.lower(): data[at:at + size] for name, at, size in ff_tool.read_table(data)}
+    left = [b""]
+
+    def opens() -> int:
+        name = bytes(emu.mu.mem_read(emu.mu.reg_read(reg["EDX"]), 16)).split(b"\0")[0]
+        left[0] = files[name.decode("ascii").lower()]
+        return 1
+
+    def reads() -> int:
+        size = emu.mu.reg_read(reg["ECX"])
+        emu.mu.mem_write(emu.mu.reg_read(reg["EBX"]), left[0][:size])
+        left[0] = left[0][size:]
+        return size
+
+    for va, ret in ((FF_INIT, 1), (FF_OPEN, 1), (FF_OPEN_ENTRY, opens), (FF_READ, reads), (FF_CLOSE_ENTRY, 1),
+                    (FF_CLOSE, 1), (FF_CLOSE_WRAP, 1)):
+        stub(emu, va, ret)
+    emu.call(MOTION_LOAD)
+    return emu
+
+
+def motion_records(exe: Path) -> list[list[int]]:
+    emu, g, records = load_motions(exe), ScenePicks(), []
+    his = emu.alloc(0x200)
+
+    def get(va: int, fmt: str) -> tuple:
+        return struct.unpack(fmt, emu.mu.mem_read(va, struct.calcsize(fmt)))
+
+    for motion in [MOTIONS + sex * 0x184 + i * 0x308 for sex in range(2) for i in range(30)]:
+        frames, vectors = get(motion, "<I")[0], get(motion + 0x174, "<I")[0]
+        ways = [a - b for a, b in zip(get(vectors, "<3h"), get(vectors + (frames - 1) * 19 * 8, "<3h"))]
+        for rate in RATES:
+            period = (frames * 2 - 1) * 8 // rate
+            for time in range(-9, period + 4):
+                before = [g.span(700) for _ in range(6)]
+                emu.mu.mem_write(his + 4, struct.pack("<3h", *before[:3]))
+                emu.mu.mem_write(his + 0x120, struct.pack("<3h", *before[3:]))
+                emu.mu.mem_write(his + 0x134, struct.pack("<Iii", motion, time, rate))
+                emu.call(MOTION_ADVANCE, eax=his, edx=0)
+                angles, place, now = get(his + 4, "<3h"), get(his + 0x120, "<3h"), get(his + 0x138, "<i")[0]
+                if now > 0 and now % 2 and now // (16 // rate) >= frames - 1 and period > 4:
+                    place = tuple(0 if way % (period - 2) == 0 else at for way, at in zip(ways, place))
+                records.append([*angles, *place, now])
+    return records
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("exe", type=Path, help="GOG 1.00 outwars.exe (read only), with the game's files beside it")
-    ap.add_argument("--rows", choices=("others", "levels"), metavar="KIND",
+    ap.add_argument("--rows", choices=("others", "levels", "motions"), metavar="KIND",
                     help="print every record of one kind: %(choices)s")
     args = ap.parse_args(argv)
     if eul.Uc is None:
@@ -248,6 +310,10 @@ def main(argv: list[str] | None = None) -> int:
         for i, rec in enumerate(other_records(Crowd(args.exe))):
             print("others", i, *rec)
         return 0
+    if args.rows == "motions":
+        for i, rec in enumerate(motion_records(args.exe)):
+            print("motions", i, *rec)
+        return 0
     if args.rows:
         for m in missions(args.exe):
             for i, rec in enumerate(level_records(args.exe, m)):
@@ -255,7 +321,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     print("/* Generated by tools/emulate_player_body.py from GOG 1.00 outwars.exe and its files: the")
     print(" * hashes of the records of what stops a player's body, among the others and, by mission,")
-    print(" * in the levels. */")
+    print(" * in the levels, and of where the suits' motions put their joint 1. */")
     for name in ("SCENES", "OTHERS", "POINTS", "LEVEL_STEPS"):
         print(f"#define {name} {globals()[name]}")
     print(f"static const uint32_t others_golden = 0x{fnv(flat(other_records(Crowd(args.exe)))):08X}u;")
@@ -263,6 +329,7 @@ def main(argv: list[str] | None = None) -> int:
     for m in missions(args.exe):
         print(f'    {{"{m.stem}", 0x{fnv(flat(level_records(args.exe, m))):08X}u}},')
     print("};")
+    print(f"static const uint32_t motions_golden = 0x{fnv(flat(motion_records(args.exe))):08X}u;")
     return 0
 
 

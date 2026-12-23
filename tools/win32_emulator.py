@@ -139,6 +139,7 @@ class Windows:
     COMMAND_LINE = b'"C:\\OUTWARS\\OUTWARS.EXE" /g'
     HOME, NAME = b"C:\\OUTWARS", b"C:\\OUTWARS\\OUTWARS.EXE"
     MODES = ((320, 200), (320, 240), (400, 300), (512, 384), (640, 400), (640, 480))
+    HEAP = HEAP                             # a library that has its own place there moves it
     # how far below the caller a call reaches, where it is less than DEPTH
     DEPTH, DEPTHS = 0x2000, {"TlsGetValue": 0x10, "TlsSetValue": 0x10, "GetLastError": 0, "lstrcmpA": 0x40,
                              "lstrcmpiA": 0x40, "lstrlenA": 0x20, "lstrcpyA": 0x20}
@@ -157,12 +158,12 @@ class Windows:
         for s in pe.sections:
             if s.raw_offset and s.raw_size:
                 mu.mem_write(s.va, raw[s.raw_offset:s.raw_offset + s.raw_size])
-        for at, size in ((STACK_TOP - STACK_SIZE, STACK_SIZE), (HEAP, HEAP_SIZE), (STUBS, STUBS_SIZE),
+        for at, size in ((STACK_TOP - STACK_SIZE, STACK_SIZE), (self.HEAP, HEAP_SIZE), (STUBS, STUBS_SIZE),
                          (RETURN, 0x1000), (THREAD, 0x2000), (SEGMENTS, 0x1000)):
             mu.mem_map(at, size, uc.UC_PROT_ALL)
         mu.mem_write(RETURN, b"\xf4" * 16)
         self._segments()
-        self.heap, self.free, self.size = HEAP + 0x1000, {}, {}
+        self.heap, self.free, self.size = self.HEAP + 0x1000, {}, {}
         self.files: dict[int, list] = {}
         self.next_handle, self.tls, self.us, self.last_error = 0x100, [], 1_000_000, 0
         self.surfaces: dict[int, list] = {}
@@ -239,7 +240,7 @@ class Windows:
             return at
         at = self.heap + 15 & ~15
         self.heap = at + size
-        if self.heap > HEAP + HEAP_SIZE:
+        if self.heap > self.HEAP + HEAP_SIZE:
             raise MemoryError
         self.size[at] = size
         return at

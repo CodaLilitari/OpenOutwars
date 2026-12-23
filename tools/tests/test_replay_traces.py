@@ -105,17 +105,21 @@ class ReplayTracesTests(unittest.TestCase):
             self.assertEqual(meta["clock_ticks"], int("c=" in prefix))
             dump[2] += " p=0x12345678"
             self.assertEqual(rt.validate_owtr_text("\n".join(dump)), meta)
+            for sounds in ("s=41.0*67@1,-2,3;/52;\"judd/hooah\";\"\"", "f=38.1@4,5,6"):  # what is heard
+                dump[2] += " " + sounds
+                self.assertEqual(rt.validate_owtr_text("\n".join(dump)), meta)
         for bad in ("e=", "e=10", "e=0x100000000", "e=0x1 e=0x2", "p=", "p=0x1 e=0x2", "e=0x1 p=2", "p=0x1 p=0x1",
-                    "e=0x1 r=0x2", "r=0x1 e=0x2 c=3", "c=2147483648", "c=-2147483649"):
+                    "e=0x1 r=0x2", "r=0x1 e=0x2 c=3", "c=2147483648", "c=-2147483649", "s=", "f=", "f=54 s=54",
+                    "s=54 e=0x1", "s=54 s=54"):
             dump = list(lines)
             dump[2] += f" | {bad}"
             with self.assertRaises(ValueError, msg=bad):
                 rt.validate_owtr_text("\n".join(dump))
         # Original recordings only supply r= and c=.
         original = SAMPLE_OWTR.splitlines()
-        original[2] += " | r=0x1 c=2 e=0x3"
-        with self.assertRaises(ValueError):
-            rt.validate_owtr_text("\n".join(original))
+        for more in ("e=0x3", "s=54"):
+            with self.assertRaises(ValueError):
+                rt.validate_owtr_text("\n".join(original[:2] + [original[2] + f" | r=0x1 c=2 {more}"] + original[3:]))
 
     def test_footer_is_optional_but_must_be_last_and_count_frames(self):
         lines = SAMPLE_OWTR.splitlines()

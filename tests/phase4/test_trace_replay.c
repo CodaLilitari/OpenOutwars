@@ -704,6 +704,133 @@ static void test_recorded_view_key(void)
     ow_sim_destroy(&sim);
 }
 
+/* What the frames of a replay sound like, for its callback */
+static uint32_t g_sums[8][2];
+
+static void hear(void *user, const ow_trace_frame *frame)
+{
+    if (frame->tick < 8u) memcpy(g_sums[frame->tick], frame->sounds_sum, sizeof g_sums[0]);
+    if (frame->sounds[0] == NULL || frame->sounds[1] == NULL) (*(int *)user)++;
+}
+
+/* Writes the file again with one text in the place of another. Returns how many there were. */
+static int written_again(const char *from, const char *to, const char *old, const char *with)
+{
+    static char text[1 << 16];
+    FILE *f = fopen(from, "rb");
+    size_t n = f != NULL ? fread(text, 1u, sizeof text - 1u, f) : 0u;
+    char *at, *p = text;
+    int count = 0;
+    if (f != NULL) fclose(f);
+    text[n] = '\0';
+    f = fopen(to, "wb");
+    if (f == NULL) return -1;
+    while ((at = strstr(p, old)) != NULL) {
+        (void)fwrite(p, 1u, (size_t)(at - p), f);
+        (void)fputs(with, f);
+        p = at + strlen(old);
+        count++;
+    }
+    (void)fputs(p, f);
+    return fclose(f) == 0 ? count : -1;
+}
+
+/* A recording that says what was heard is compared by that as well. */
+static void test_recorded_sounds(void)
+{
+    static const char path[] = "test_trace_replay_sounds.owtr", other[] = "test_trace_replay_other.owtr";
+    ow_mis_mission mis;
+    ow_sim sim;
+    ow_trace_file tf, dumped;
+    ow_trace_diff_opts opts;
+    ow_trace_diff_report rep;
+    ow_trace_frame frames[8];
+    uint32_t sums[8][2];
+    char line[256];
+    uint32_t k;
+    int without = 0;
+
+    build_synthetic_mission(&mis);
+    ow_sim_init(&sim);
+    CHECK(ow_sim_load(&sim, "SYNTH01", &mis, NULL, NULL, 77u) == 0, "load the mission");
+    memset(&tf, 0, sizeof(tf));
+    memset(frames, 0, sizeof(frames));
+    tf.schema_version = 1u;
+    snprintf(tf.mission, sizeof(tf.mission), "SYNTH01");
+    tf.original_sim = 1;
+    tf.tick_rate    = 60u;
+    tf.seed         = 77u;
+    tf.frame_count  = 8u;
+    tf.frames       = frames;
+    for (k = 0u; k < 8u; k++) {
+        frames[k].tick     = k;
+        frames[k].dt_ticks = 2;
+        frames[k].dt_us    = 33000u;
+        frames[k].actions  = k >= 2u && k < 6u ? OW_SIM_ACT_JUMP : 0u; /* his jets */
+    }
+    ow_trace_diff_opts_defaults(&opts);
+    CHECK(ow_trace_replay_diff(&sim, &tf, &opts, &rep) == 0 && rep.sounds_first_div == -2 && rep.sounds_alike == 0u,
+          "nothing is compared when the recording says nothing");
+
+    opts.dump_path  = path;
+    opts.frame      = hear;
+    opts.frame_user = &without;
+    ow_sim_reset(&sim, 77u);
+    CHECK(ow_trace_replay_diff(&sim, &tf, &opts, &rep) == 0, "the replay ran");
+    CHECK(without == 0, "every frame has its two texts");
+    CHECK(g_sums[1][0] == 0u && g_sums[2][0] != 0u && g_sums[5][0] != 0u, "the jets are heard, and nothing before them");
+    CHECK(sim.audio_event_count < 8u, "the requests do not pile up");
+    memcpy(sums, g_sums, sizeof sums);
+    CHECK(ow_trace_load_file(path, &dumped) == 0, "the dump parses");
+    for (k = 0u; k < dumped.frame_count; k++)
+        CHECK(dumped.frames[k].sounds_sum[0] == sums[k][0] && dumped.frames[k].sounds_sum[1] == sums[k][1],
+              "what is read is what was written");
+
+    ow_trace_diff_opts_defaults(&opts);
+    opts.frame      = hear; /* without a dump too */
+    opts.frame_user = &without;
+    memset(g_sums, 0, sizeof g_sums);
+    ow_sim_reset(&sim, 77u);
+    CHECK(ow_trace_replay_diff(&sim, &dumped, &opts, &rep) == 0 && rep.sounds_first_div == -1 && rep.sounds_alike == 8u,
+          "it sounds the same again");
+    CHECK(memcmp(sums, g_sums, sizeof sums) == 0 && without == 0, "and the callback hears it");
+    dumped.frames[4].sounds_sum[0] ^= 1u;
+    dumped.frames[6].sounds_sum[0] ^= 1u;
+    dumped.frames[1].sounds_sum[1] ^= 1u; /* a frame's own are not compared here */
+    ow_sim_reset(&sim, 77u);
+    opts.frame = NULL;
+    CHECK(ow_trace_replay_diff(&sim, &dumped, &opts, &rep) == 0 && rep.sounds_first_div == 4 && rep.sounds_alike == 6u,
+          "the first that is not the same is told, and how many are");
+    CHECK(rep.matched == 1, "which does not make the player's way another one");
+    ow_trace_file_free(&dumped);
+
+    CHECK(written_again(path, other, " s=52.1@", " s=52.2@") == 4, "the jets are in the file four times");
+    CHECK(ow_trace_load_file(other, &dumped) == 0, "it is read");
+    for (k = 0u; k < dumped.frame_count; k++)
+        CHECK((dumped.frames[k].sounds_sum[0] != sums[k][0]) == (k >= 2u && k < 6u), "one letter makes a difference");
+    ow_trace_file_free(&dumped);
+    CHECK(written_again(path, other, " s=52.1@", " s= 52.1@") == 4 && ow_trace_load_file(other, &dumped) != 0,
+          "nothing at all is not a sound");
+    CHECK(written_again(path, other, " s=52.1@", " f=1.0;52.1@") == 4 && ow_trace_load_file(other, &dumped) == 0,
+          "a frame's alone");
+    CHECK(dumped.frames[3].sounds_sum[0] == 0u && dumped.frames[3].sounds_sum[1] != 0u, "are the frame's");
+    ow_trace_file_free(&dumped);
+    CHECK(written_again(path, other, " s=52.1@", " f=1.0 s=52.1@") == 4 && ow_trace_load_file(other, &dumped) != 0,
+          "the update's come first");
+    (void)remove(path);
+    (void)remove(other);
+
+    { /* 0x811C9DC5 and 0x01000193 are FNV-1a's, as in the tools that write such sums. */
+        static const char head[] = "OWTR 1 mission=SYNTH01 original_sim=1 tick_rate=60 seed=1 driver=0\n";
+        snprintf(line, sizeof line, "%sT 0 2 33000 0x0 0 0 0 0 0 0 0 0 0 0 0 50 40 300 0 1 0x1 0 | - | - | c=5 s=a f=foobar\n", head);
+        CHECK(ow_trace_parse(line, &dumped) == 0, "a line by hand");
+        CHECK(dumped.frame_count == 1u && dumped.frames[0].sounds_sum[0] == 0xE40C292Cu &&
+              dumped.frames[0].sounds_sum[1] == 0xBF9CF968u, "has the sums that everybody has for it");
+        ow_trace_file_free(&dumped);
+    }
+    ow_sim_destroy(&sim);
+}
+
 int main(void)
 {
     test_parser_valid_and_invalid();
@@ -713,6 +840,7 @@ int main(void)
     test_self_replay_and_injected_divergence();
     test_recorded_mission_clock();
     test_recorded_view_key();
+    test_recorded_sounds();
     printf("test_trace_replay: %d passed, %d failed\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;
 }

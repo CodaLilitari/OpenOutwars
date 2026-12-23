@@ -540,6 +540,7 @@ void ow_hy_vehicle_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w,
     l->shot_signal = l->fire_request = 0;
     if (drives) { /* 0x4A4F1C, which the dead go through as well */
         ow_hy_drive *v = &l->drive;
+        hyr_voice(c, OW_HY_NEAR, 0x56, a->pos);
         vh_order(c);
         vh_route(&x);
         if (v->hold || !hyr_target_pos(c, t))

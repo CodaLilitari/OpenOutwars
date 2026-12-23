@@ -626,7 +626,7 @@ static void test_jetpack_glider_and_fall_damage(void)
             ow_sim_step(&sim, 33u);
             n = ow_sim_drain_audio_events(&sim, aevs, 64u);
             for (k = 0u; k < n; k++) {
-                if (aevs[k].kind == OW_SFX_EVT_GLIDER && aevs[k].sfx_id == 0x80) {
+                if (aevs[k].op == OW_SOUND_BEGINS && aevs[k].sfx_id == 0x80) {
                     saw_stall_warn = 1;
                 }
             }
@@ -675,7 +675,7 @@ static void test_jetpack_glider_and_fall_damage(void)
             ow_sim_step(&sim, 33u);
             n = ow_sim_drain_audio_events(&sim, aevs, 64u);
             for (k = 0u; k < n; k++) {
-                if (aevs[k].kind == OW_SFX_EVT_FALL && aevs[k].sfx_id == 0x49) {
+                if (aevs[k].op == OW_SOUND_BEGINS && aevs[k].sfx_id == 0x49) {
                     saw_fall_sfx = 1;
                 }
             }
@@ -758,6 +758,52 @@ static void test_player_posture_clock(void)
             OW_ASSERT_EQ_INT(b.idle_time, 2);
         }
     }
+}
+
+/* His own jets fall silent once, when he lets go of the key. Those of whoever is
+ * held, and of the others in a network game, do so in every update without them
+ * (0x429BBA, 0x42AAC7; 0x42A20A, 0x42B10F). */
+static void hears_jets(void *user, int slot, int begins, int32_t id, int32_t number, int32_t volume)
+{
+    char *text = (char *)user;
+    const size_t n = strlen(text);
+    (void)slot; (void)volume;
+    if (id == 0x52) snprintf(text + n, 64u - n, "%s%c%d", n > 0u ? " " : "", begins ? '+' : '-', (int)number);
+}
+
+static void test_whose_jets_fall_silent(void)
+{
+    static const struct {
+        int held, own, slot;
+        uint32_t keys[5];
+        uint8_t  jets[5]; /* what somebody who is held has had on */
+        const char *heard;
+    } cases[] = {
+        {0, 1, 0, {0u, OW_SIM_ACT_JUMP, OW_SIM_ACT_JUMP, 0u, 0u}, {0}, "+1 +1 -1"},
+        {1, 1, 0, {0u, OW_SIM_ACT_JUMP, 0u, 0u, 0u}, {0, 1, 1, 0, 0}, "-10 +10 +10 -10 -10"},
+        {0, 0, 3, {0u, OW_SIM_ACT_JUMP, 0u, 0u, 0u}, {0}, "-13 +13 -13 -13 -13"}
+    };
+    size_t i;
+    int wings, k;
+    for (wings = 0; wings < 2; wings++)
+        for (i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+            char heard[64] = "";
+            const ow_body_control_context ctx = {.sound = hears_jets, .user = heard, .slot = cases[i].slot};
+            ow_body_state b;
+            ow_body_clock clk;
+            uint32_t seed = 1u;
+            int32_t pos[3] = {0, 0, 9000}, fuel = 340;
+            ow_body_frame_clock_reset(&clk);
+            ow_body_init_for_suit(&b, OW_SUIT_SCOUT, pos, NULL, 0);
+            b.glider_active = (uint8_t)wings;
+            b.held          = (uint8_t)cases[i].held;
+            for (k = 0; k < 5; k++) {
+                if (cases[i].held) b.jet_active = cases[i].jets[k];
+                ow_body_control_tick(&b, pos, &fuel, 340, 1, 0, cases[i].keys[k], 0.0f, 0.0f, cases[i].own, &clk, NULL,
+                                     NULL, posture_rand15, &seed, &ctx, NULL);
+            }
+            OW_ASSERT_STREQ(heard, cases[i].heard);
+        }
 }
 
 static void test_player_posture_draws(void)
@@ -1237,9 +1283,13 @@ static void test_all_6_mp_rulesets(void)
     setup_remote_player(&sim, 0, OW_SUIT_SCOUT, 0,  3000, 0, 96, 180.0f); /* Blue at Red flag */
     setup_remote_player(&sim, 1, OW_SUIT_SCOUT, 1,     0, 0, 96, 0.0f);   /* Red defender */
     /* 1. Blue takes Red flag */
+    sim.audio_event_count = 0u;
     ow_combat_mp_rules_step(&sim, 33u);
     OW_ASSERT_EQ_INT(sim.ctf_flags[1].state, OW_FLAG_CARRIED);
     OW_ASSERT_EQ_INT(sim.ctf_flags[1].carrier_slot, 0);
+    OW_ASSERT_EQ_U32(sim.audio_event_count, 1u); /* which is heard where he is (0x455CB0) */
+    OW_ASSERT_EQ_INT(sim.audio_events[0].sfx_id, 0x68);
+    OW_ASSERT_EQ_INT(sim.audio_events[0].pos[0], 3000);
     /* 2. Blue carries midway, dies -> Red flag dropped at (500,0) */
     sim.players[0].pos[0] = 500;
     ow_combat_mp_rules_step(&sim, 33u);
@@ -1618,6 +1668,7 @@ int main(void)
     OW_RUN_TEST(test_armor_absorption_and_respawns);
     OW_RUN_TEST(test_jetpack_glider_and_fall_damage);
     OW_RUN_TEST(test_player_posture_clock);
+    OW_RUN_TEST(test_whose_jets_fall_silent);
     OW_RUN_TEST(test_player_posture_draws);
     OW_RUN_TEST(test_default_listener);
     OW_RUN_TEST(test_body_bubble_draws);

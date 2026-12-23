@@ -194,12 +194,17 @@ int ow_ai_shot_contact(const ow_sim *sim, uint32_t ui, int spared, int32_t extra
 /* What hurts a member: the damage before his armour, and the least that it does */
 typedef struct ow_ai_hit {
     int32_t damage, least;
-    int     touched;    /* the shot itself touched him. A blast is no insult (0x4A915D) */
     int32_t weapon;
     int     by_player;
     int32_t side;       /* of whoever shot it */
 } ow_ai_hit;
+/* A shot has touched him, which comes before it hurts him or goes off (the
+ * vtable's +0x0C, at 0x4A9229 and 0x4A9312). A squadmate minds when it is the
+ * player's. A blast that only reaches him is no insult. */
+void ow_ai_touched(ow_sim *sim, uint32_t ui, int member, const ow_ai_hit *hit);
 void ow_ai_hurt(ow_sim *sim, uint32_t ui, int member, const ow_ai_hit *hit);
+/* Somebody has taken him there. */
+void ow_ai_carry(ow_sim *sim, uint32_t ui, int member, const int32_t pos[3]);
 /* A blast among them: hurts each member it reaches. Returns 0 for a squad
  * that is not tracked member by member. */
 typedef enum ow_ai_blast_kind {
@@ -222,6 +227,9 @@ void ow_ai_join_player(ow_sim *sim, uint32_t ui);
 void ow_ai_picture(ow_sim *sim, const ow_anim_view *view, ow_anim_clock *clock);
 /* Then the wings of those who have any are as their models show them. */
 void ow_ai_wings(ow_sim *sim);
+/* What the actors have been heard with since the last time is written down.
+ * Everything else that is heard waits for it (ow_sounds.c). */
+void ow_ai_noises(ow_sim *sim);
 /* shatter_spawn (0x4E4B08) for something of the level: what hangs from the node
  * and stands there breaks into pieces, if there is room for more. */
 void ow_ai_break(ow_sim *sim, uint32_t node, const int32_t pos[3], int32_t up, int32_t life);
