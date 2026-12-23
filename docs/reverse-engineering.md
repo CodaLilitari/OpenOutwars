@@ -167,7 +167,7 @@ In the shipped levels (`structs/*.dpc`) every one of these ids sits on a switch 
 
 ## What a level does
 
-The walk through a level finds its doors, keys, lifts and towers by the ids of their nodes. What happens at a place goes by volumes (opcode 13). In every update the player's body and every actor with a figure ask in which ones they are (`world_point_query`, `0x4E32A0`). The port has the places in `src/standalone/ow_body_core.c`, doors and the lift in `ow_doors.c`, the towers and the machine in `ow_structures.c` and what a script sets going in `ow_script_fx.c`. `tests/phase4/test_levels.c` and `test_effects.c` try them in small levels of our own, and [whole missions](#whole-missions) compare them with the original.
+The walk through a level finds its doors, keys, lifts and towers by the ids of their nodes. What happens at a place goes by volumes (opcode 13). In every update the player's body and every actor with a figure ask in which ones they are (`world_point_query`, `0x4E32A0`). The port has the places in `src/standalone/ow_body_core.c`, doors and the lift in `ow_doors.c`, the towers and the machine in `ow_structures.c`, what a script sets going in `ow_script_fx.c`, and what moves by itself or by a command in `ow_anim.c`. `tests/phase4/test_levels.c` and `test_effects.c` try them in small levels of our own, and [whole missions](#whole-missions) compare them with the original.
 
 ### Places
 
@@ -209,9 +209,41 @@ Volumes, switches and animations can name another node and a command for it (`no
 | a switch | as it comes to the picture at `+0x09` | `+0x08`, `+0x0C` |
 | an animation | as it comes to the frame at `+0x05` | `+0x13`, `+0x1C` |
 
-Two levels have such volumes. In oasis04 there are four, in the corridor to the lift: the inner two show the lift and its shaft (7018 and 7019), and the outer two take them away again, so that nobody sees them from afar. The water of oasis02 sets a splash going. One switch commands another, in rag02. Everything else is animations. Most only set off the next burst of an explosion, but some decide where one can go. Frame 26 of the first picture of Anub01's door, 4901, shows its last one, which is open. dead03 opens a shaft that way, dead04 takes down its shields, and anub02, rag01 and rag02 have others.
+Two levels have such volumes. In oasis04 there are four, in the corridor to the lift: the inner two show the lift and its shaft (7018 and 7019), and the outer two take them away again, so that nobody sees them from afar. The water of oasis02 sets a splash going. One switch commands another, in rag02. Everything else is animations. Most only set off the next burst of an explosion, but some decide where one can go. Frame 26 of the first picture of Anub01's door, 4901, shows its last one, which is open. dead03 opens a shaft that way, dead04 takes down its shields, and anub02, rag01 and rag02 have others. What is solid there goes with the picture, for whoever walks as well as for a shot.
 
-**In the port** the volumes and the switches do this. The animations of a level do not run yet, and it only ever shows their first frame, so what they should open may stay shut. That comes next ([roadmap](roadmap.md#goal-the-original-under-emulation-plays-the-same)).
+Most of these begin with a script, which can set a switch itself. The port's `test_levels.c` has each of the three kinds, and [small recordings](traces.md#5-recordings-made-under-emulation) have Anub01's door, dead03's shaft, dead04's shields and the bases of anub02, in which the script does so at once and the player then walks there.
+
+### Parts that move by themselves
+
+An animation is a node with several pictures, of which it shows one ([what it holds](data-files.md#other-formats-preliminary)). It goes on to another when its time has come, but only while the game draws, and only when the drawing comes by. So what the player looks at decides what goes on. That is more than looks: some of these parts [command others](#parts-that-command-others), and most draw how long they rest from the generator that everything else draws from.
+
+**After each update** `render_collect` (`0x4DF338`) goes through what there is to see, with the camera as that update has left it. Its numbers are therefore the first that are drawn after the update. The order is this:
+
+1. the level;
+2. the figures and other visuals, the one made last first: the squads' members from place 47 down to 0, then shots and a pickup, which have nothing of the kind, then the player and his shadow. The shadow is his model again, on the ground below him (`0x42B670`), and it is drawn if he was himself to be seen in the picture before;
+3. the animations with the byte at `+0x12`, which go on wherever they are (`0x4DF970`, at most 100 of them). Among the units these are the wings of the [two flyers](#those-who-fly).
+
+Each has two marks, at `+0x10` and `+0x11`, and gets one or the other by turns. So it goes on once in a picture, however many share its model. All who have the same model, such as a squad, share its state too.
+
+**What the drawing comes by** goes by `render_hierarchy` (`0x4DDB1C`), the last child first. A group whose sphere is out of view ends the way there (`0x4DE950`), and so does a level of detail that shows something else, a switch on another picture, or a zone that the camera is not in. The view is 70° across and 47° up and down, 404 of the picture's 480 lines (`0x4E0D04`, `0x4E1750`), and as far as the mission's clip range. The place of the camera counts to the unit, and its turn without any rounding of its own.
+
+**Whoever breaks into pieces** (`0x4E4B08`) gives them the shapes of his model, or of a part of it. That goes the same way (`0x4DF6CC`), in the middle of the update and with everything in view, so what moves in there goes on once more.
+
+**The figures' switches** are set just before. The suits have theirs at the ids after their own:
+
+| Id after the suit's | Shows | The player (`0x474640`) | A marine (`0x49E128`) |
+| ---: | --- | --- | --- |
+| 2 | the folded or the open wings | open, or on their way (`+0x5E`) | in a glider |
+| 3 | the jets' flame, one of eight pictures at random | on his jets | on his jets |
+| 4 | the flash of the first weapon | it has fired (`+0x4609`) | it has fired (`+0x254`) |
+| 5 | how far the wings are open | `+0x5E` | 8 in a glider, else 7 |
+| 8 | the torso, whole or damaged | below half of his hit points | below 25 |
+
+A switch without a picture of that number stays as it is (`0x4CCBC4`).
+
+**In the port** `src/standalone/ow_anim.c` does this, and `ow_picture.c` has the order. The simulation goes the way of the drawing itself after every update, with the original's view, whether anything is drawn or not. It does so only where there is an animation below, and it draws nothing. A wider window, another renderer or none at all makes no difference to the game. The picture of the level shows what has come of it: Anub01's door opens by itself, and so does dead03's shaft. The units' models still show the first picture of each of their animations, but for the wings ([roadmap](roadmap.md#goal-the-picture-is-the-originals)).
+
+**The check.** `tools/emulate_anim.py` puts together 160 levels and models at random, of all the kinds of nodes that have children. It has the original go through them for 24 pictures each, with commands and with something that breaks, and `tests/phase4/test_anim.c` gets the same pictures, times, marks and numbers. In [whole missions](#whole-missions) the pictures themselves are compared as well: how many numbers each takes for its moving parts, before the clouds and fragments take theirs (`p=` in [traces.md](traces.md)). After the 61,105 updates of the small recordings these are 12,115 numbers, in 11,235 of the pictures, and in the port each picture takes as many. Without the squads' own figures, for example, it would not.
 
 ### The empty cells
 
@@ -512,7 +544,7 @@ Two things came up there. The game computes in double precision (its runtime loa
 
 ### The player's camera
 
-`camera_tick` (`0x4A690C`) moves the camera at the end of every update, for whoever sits at the computer. It is a part of his body, with the view at byte `+3`, its place at `+0x364` and its turn at `+0x35C`.
+`camera_tick` (`0x4A690C`) moves the camera at the end of every update, for whoever sits at the computer. It is a part of his body, with the view at byte `+3`, its place at `+0x364` and its turn at `+0x35C`. It goes by the place where his body is at that moment (`+0x254`), but by the way he aims (`+0x268`), which only his own update sets (`0x46F625`). So when somebody [takes him along](#the-walking-assassin) it is an update behind with the turn.
 
 | View | Key | Where the camera wants to be |
 | --- | --- | --- |
@@ -543,7 +575,7 @@ The names and the keys are those of the reference card. F3 goes on to the next v
 
 **In the port** the picture, the display and the ear have this one camera (`ow_body_camera` in `src/standalone/ow_body_core.h`, `ow_sim_camera`, `src/standalone/ow_camera.h`). On a wide screen the enhanced mode shows more to the sides. An action for touch screens and agents goes round the five views that have a key.
 
-**The check.** `tools/emulate_camera.py` runs `camera_tick` for 3,600 updates in the open, on foot and on the wings, with the views changing, quick turns, hits and a death in it, and for 600 more in the level of each of the 38 missions, through walls and all. It also runs what changes the view, for 6,000 updates of a player who presses the keys and goes through places at random. `tests/phase4/test_camera.c` gets the same everywhere.
+**The check.** `tools/emulate_camera.py` runs `camera_tick` for 3,600 updates in the open, on foot and on the wings, with the views changing, quick turns, hits, somebody else who turns him, and a death in it, and for 600 more in the level of each of the 38 missions, through walls and all. It also runs what changes the view, for 6,000 updates of a player who presses the keys and goes through places at random. `tests/phase4/test_camera.c` gets the same everywhere.
 
 **Not ported:** the keys that turn the camera about him (`0x50` to `0x55`), watching others (`0x63` and `0x64`), and the missile's view.
 
@@ -597,8 +629,8 @@ A dead player finds nobody new. The spared side is 0 in single player, even when
 **His death** (`0x472047`) depends on where he is:
 
 - On the ground he takes one of six motions, 15 to 20, by a draw; 16 if the hit was a heavy one, 20 in water. For 18 four more numbers are drawn, for something that flies off him.
-- In the air it is motion 14. With his wings out (`0x42F494`) he bursts in 10,000 cases of 32,768, and else he tumbles on until he hits something.
-- In a [chasm](#places) he is gone. So he is after bursting, but shots still meet him where he was (`0x477B17`), as they meet any dead player.
+- In the air it is motion 14. With his wings out (`0x42F494`) he tumbles on, or in 10,000 cases of 32,768 he stops, is gone from the picture until the next update, and then flies straight on, dead, until he hits something. He was to break into pieces there, but the piece is a node with the id 110 (`+0x108`, set at `0x420C5F`), and none of the game's files has one.
+- In a [chasm](#places) he is gone. Shots still meet him where he was (`0x477B17`), as they meet any dead player.
 
 He is heard (`0x4E`) and bursts only when he is not in water.
 
@@ -661,10 +693,26 @@ A squad of the campaign gets the pulse rifle and the automatic rifle. From type 
 | | Forwards | Any other way |
 | --- | --- | --- |
 | On foot | 0 | with nobody to look for, the timer `+0x4B0` (0 or `0x10` in a tick with a remark); with the target hidden, 0; with it in sight, an address |
-| Jet | the frame's ticks | an address. With nobody to look for, what `[esp+0x100]` holds at `0x4A1124`: an address if the point query at the beginning of his tick (`0x4E32A0`) met a node of kind 5, else what the one before him has left. That is the frame's ticks after a marine whose weapons have only counted (`0x475809`, `0x4C68B9`); an address after a draw for them (`0x4C65DA`), after one whose motion is still on the way to its first frame (`0x41514D`), after a squadmate, whose name goes to the display last (`0x441385`), when a squad has just got its models, and after most Hydrans; and after a vehicle the number of rows of the terrain that it stands on (`0x4CA7C7`). The first actor of a frame finds 0, or -1 if the script has just played the sound of a nuke or a bomb (`0x4843FC`) |
+| Jet | the frame's ticks | an address. With nobody to look for, what `[esp+0x100]` holds at `0x4A1124`: an address if the point query at the beginning of his tick (`0x4E32A0`) met a node of kind 5, else what the one before him has left (below) |
 | Glider | 1 with the target hidden, else an address | his x |
 
 0 leaves the step as it is, and an address is so much longer than any step that nothing is left of it. The original's code on real levels (Mik01, JUG02, Anub01, oasis6 and ia01) agrees with this table.
+
+What an actor's update leaves in that place goes by how deep the routine of its class lies on the stack:
+
+| Before him came | The word |
+| --- | --- |
+| a marine | the frame's ticks when his weapons have only counted (`0x475809`, `0x4C68B9`). An address after a draw for them (`0x4C65DA`), after one whose motion is still on the way to its first frame (`0x41514D`), and after a squadmate, whose name goes to the display last (`0x441385`) |
+| most Hydrans on the ground | the address behind a call of the radar's (`0x4723E1`), but 1 in an update in which he has looked for his target, or 0 if something hid it (`0x4C9239`, `0x4CAD8E`). An address again after a sound |
+| a master or a fire support hopper (1000, 1230) | 0, and an address after such a look (`0x4C922B`) |
+| a walking assassin (1070, 1080, 1210) | his y (`0x472318`), an address after a look (`0x4C9549`), and 1 after a sound |
+| one who flies, over terrain | in which of its rows that is (`0x4CA7A8`), 0 after a shot (`0x4AA086`; an address for 5012), and something far off after a look |
+| a vehicle | the number of rows of the terrain that it stands on (`0x4CA7C7`) |
+| one of type 1100 or 1240, or somebody dead | what was there before him |
+| a squad that has just got its models | an address (`0x412340`) |
+| nobody in this frame | 0, or -1 if the script has just played the sound of a nuke or a bomb (`0x4843FC`) |
+
+For one who flies where there is no terrain below, the port takes an address. In seven recordings of Mik01, JUG02, Oasis3 and Rag03, with 12,169 updates of marines, the port had the same word as the original each time, but for 49 behind the marines' own craft (5028) in Rag03. There the sound library has been at work since, and nobody can know what that leaves.
 
 **The dead** stay with their squad. `units_update_tick` goes on ticking every attached member, whether he lives or not. A dead marine does nothing but take motion 19, sink by 10 units a tick and draw once for his idle motion, but he keeps his turn on Patrol & Defend. `0x4A0A2C` and the squad's mean position (`+0x54`) look at as many members as live, from the first on, so they can count a dead one and leave out one who lives. If he died on his feet his body stays to be seen where he fell; in the air he is gone. Nothing meets it any more: `actor_die` takes away the byte that makes a visual solid (`+0x10`, at `0x45451D`), and both shots (`0x477B0B`) and the player's body (`0x4EB21A`) ask for it.
 
@@ -1184,7 +1232,7 @@ The speeds are 120, 60, 80 (60 while it circles) and 50, times the ticks, and th
 | 2, about the target | `32 * (0 to 299)` from it in x and y, `32 * (0 to 19)` in z | 150 to 249 |
 | 3, away from the target | `0x2580` to `0x2580 + 32 * 49` from the actor, up to 39 degrees to a side, 20 up or down | 150 to 249 divided by the ticks |
 
-**The wings** of the two are animations (opcode 3) in their models, `flyingberzerker.dpc` and `flyingassassin.dpc`, that run with every frame of the game (`0x4DF338`): the beat has ten frames of more than 4 ticks each, one after the other, and the assassin's glide one of four at random for more than 9. All of a class share the model, so they beat their wings together. The draw slots (vtable `+0x1C`, `0x41CC04` and `0x432704`) have each of them glide when it looks down by 10 to 90 degrees, and beat its wings else. The berzerker's tenth frame and the assassin's second are heard (`0x6B`), and so is an assassin that goes over from the glide to the first half of a beat. The glide's frame draws from the generator, after all that the simulation draws in a frame. The port gives it numbers of its own, as nothing else that is only shown takes part in the simulation's draws.
+**The wings** of the two are [animations](#parts-that-move-by-themselves) in their models, `flyingberzerker.dpc` and `flyingassassin.dpc`, that run with every frame of the game, seen or not (`0x4DF338`): the beat has ten frames of more than 4 ticks each, one after the other, and the assassin's glide one of four at random for more than 9. All of a class share the model, so they beat their wings together. The draw slots (vtable `+0x1C`, `0x41CC04` and `0x432704`) have each of them glide when it looks down by 10 to 90 degrees, and beat its wings else. The berzerker's tenth frame and the assassin's second are heard (`0x6B`), and so is an assassin that goes over from the glide to the first half of a beat. The glide's frame draws from the generator, [with the picture](#parts-that-move-by-themselves).
 
 **Their sounds.** The two with wings growl by turns (`0x06` and `0x07`, `0x12` and `0x13`) while they have a target and the listener is close, every 70 to 196 frames. The marines' crafts are heard when they begin to pull, up to a speed of 70 (`0x70` at `0x428405`, `0x86` at `0x49DC2D`).
 
@@ -1373,11 +1421,11 @@ The checks above each run one part of the program in a world made of arithmetic.
 
 **Is that the game?** `again` plays the eight recordings of the real one, with their keys and their clocks. All 6,882 updates come out the same in every field. In two updates of Anub01 another number of draws went before, for something that the real game's picture drew.
 
-**What it has played.** All 27 missions of the campaign, several times over and for up to a minute each, with a player who stands, walks, fights, flies and presses everything at once, at an even pace and at one that varies from 11 to 60 frames a second; every weapon, and every suit; and, with missions that begin somewhere else or whose script does something at once, doors in each level that has any, both locks with and without their key, the lift, all of the script's effects, the squad that joins him in Rag01, and his own turning on him. The port does the same in all of it, but for one thing.
+**What it has played.** All 27 missions of the campaign, several times over and for up to a minute each, with a player who stands, walks, fights, flies and presses everything at once, at an even pace and at one that varies from 11 to 60 frames a second; every weapon, and every suit; and, with missions that begin somewhere else or whose script does something at once, doors in each level that has any, both locks with and without their key, the lift, all of the script's effects, the squad that joins him in Rag01, and his own turning on him. On 23 December these were 516 recordings with 493,300 updates, and the port does the same in all of them, from the first update to the last.
 
-**What is not the same yet.** Animations inside a model run in the original with its picture and draw from the generator, and some of them [command other parts](#parts-that-command-others). In the port only the wings of the flyers do. So far that has shown in two places: in Rag03 after some ten seconds of fighting, and in Dead01 when everything breaks. One draw is missing there, and whatever draws after it in that update gets another number. Mostly nothing comes of that, but in one long recording of Rag03 two assassins waited another time before they growled, and from then on more and more was different. The small recordings of Rag03 stop short of it, and the one of Dead01 is left out.
+**What it does not show.** The comparison has the player, the script, the squads and the generator's state, after the update and after what moves by itself in the picture. What is heard and how things look is not in it, and there the port still has [ways of its own](roadmap.md#goal-the-original-under-emulation-plays-the-same).
 
-**What it found.** Until 22 December the port was wrong in this, and nothing had shown it:
+**What it found.** Until 23 December the port was wrong in this, and nothing had shown it:
 
 - Doors, keys, locks, the lift, what the places do to him, what most of a script's effects do, napalm, pickups, falls, crashes and deaths went by rules of our own, and some of it did nothing at all.
 - The dead stopped shots and lay in the way ([Marines](#marines)). Whoever dies by a shot is out of the player's way in that same update.
@@ -1391,7 +1439,10 @@ The checks above each run one part of the program in a world made of arithmetic.
 - The suits come from files for the mission's climate (`0x48CFB0`), and two who wear the same share its joints ([Marine suit contact](#marine-suit-contact)).
 - A player who is carried is seen, and hit, where his last update has left him, while the camera goes with his body.
 - On the wings, with something under him, his nose follows what the shots have left, and that includes the terrain below them ([The player's update](#the-players-update)).
-- A marine who hovers beside his goal can make a small step more, when the motion of the one before him has just begun ([Marines](#marines), "Steps without a divisor").
+- The [parts that move by themselves](#parts-that-move-by-themselves) did not run, so doors that they open stayed shut, and the numbers that they draw were missing.
+- A player who dies on his wings and does not tumble was gone for good. He is only until the next update, which shows every dead player whom no [place](#places) has taken away (`0x434010`), and then he flies on.
+- When somebody seizes the player, the camera still follows the way that he aimed before ([The player's camera](#the-players-camera)). His next shots start from there.
+- A marine who hovers beside his goal can make a small step more, by what the one before him has left on the stack: a motion that has just begun, or a Hydran that has looked for its target ([Marines](#marines), "Steps without a divisor").
 - A cluster grenade's bomblets begin their way where they are, and not where it has burst, so that some of them come out of the wall that it has hit (`0x41E5A2`).
 
 **What cannot be the same.** A few things in the original depend on where something lies in memory. The tool and the port agree on an answer for them:
@@ -1400,7 +1451,7 @@ The checks above each run one part of the program in a world made of arithmetic.
 - An assassin that is after somebody else when it lets go frees nobody ([Whole squads](#whole-squads)), and the player stays held for good. The port lets him go.
 - A register or a word on the stack that nobody has written: a marine's step without a divisor ([Marines](#marines)) and the player's front probe are kept, because what lies there is always one of a few things.
 
-**For a change to the simulation** the test `phase4_recordings` plays all 99 small recordings of `traces/emulated/` in nine seconds, if the game's files are there. When one fails, `emulate_game.py again --out` writes it out whole and `compare` says what is not the same ([traces.md](traces.md#5-recordings-made-under-emulation)).
+**For a change to the simulation** the test `phase4_recordings` plays all 105 small recordings of `traces/emulated/` in ten seconds, if the game's files are there. When one fails, `emulate_game.py again --out` writes it out whole and `compare` says what is not the same ([traces.md](traces.md#5-recordings-made-under-emulation)).
 
 ## Names from the developers' logs
 
