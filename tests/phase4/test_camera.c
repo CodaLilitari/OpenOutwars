@@ -328,6 +328,37 @@ static void test_he_leans(void)
         }
 }
 
+/* His view begins as the mission turns him, from 0 to 4095, which is not yet the way
+ * the camera counts. So it can be off by one in his first update. */
+static void test_his_first_look(void)
+{
+    static const int32_t high_up[3] = {0, 0, 20000};
+    static const struct { int16_t turned, seen[2]; } looks[] = {
+        {0, {0, 0}}, {1024, {1024, 1024}}, {2560, {-1535, -1535}}, {3072, {-1024, -1023}}, {3584, {-512, -511}}
+    };
+    size_t i;
+    int t;
+    for (i = 0u; i < sizeof looks / sizeof looks[0]; i++) {
+        static ow_body_state b;
+        const int16_t ang[3] = {0, 0, looks[i].turned};
+        ow_body_camera cam;
+        ow_body_clock clk;
+        int32_t pos[3];
+        memset(&b, 0, sizeof b);
+        ow_body_frame_clock_reset(&clk);
+        memcpy(pos, high_up, sizeof pos);
+        ow_body_init_for_suit(&b, 1, pos, ang, 0);
+        ow_body_camera_init(&cam);
+        ow_body_camera_spawn(&cam, pos);
+        for (t = 0; t < 2; t++) {
+            ow_body_frame_clock_update(&clk, 2, 33000u);
+            ow_body_control_tick(&b, pos, NULL, 340, 0, 0, 0u, 0.0f, 0.0f, 1, &clk, NULL, NULL, NULL, NULL, NULL, NULL);
+            ow_body_camera_step(&cam, pos, &b, NULL, &clk);
+            CHECK(b.view[2] == looks[i].seen[t], "turned by %d he looks to %d in update %d", ang[2], b.view[2], t);
+        }
+    }
+}
+
 /* The keys for the views and for the wings, and the places that want another
  * view or have a fog of their own */
 static void test_what_changes_the_view(void)
@@ -404,6 +435,7 @@ int main(void)
     const char *dir = getenv("OW_TEST_GAME_DIR");
     test_the_lens();
     test_he_leans();
+    test_his_first_look();
     test_in_the_open();
     test_what_changes_the_view();
     if (dir != NULL && dir[0] != '\0') test_levels(dir);

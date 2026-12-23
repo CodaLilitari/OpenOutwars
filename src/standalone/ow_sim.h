@@ -19,6 +19,7 @@
 #include "standalone/ow_picture.h"
 #include "standalone/ow_proj_core.h"
 #include "standalone/ow_script_fx.h"
+#include "standalone/ow_music.h"
 #include "standalone/ow_sounds.h"
 #include "standalone/ow_structures.h"
 #include "standalone/ow_target_lock.h"
@@ -200,6 +201,7 @@ typedef struct ow_sim_audio_event {
     int32_t  near_by, far; /* up to where it is as loud as that, and from where on silent (-1: as the mixer has it) */
     float    fades;        /* and how fast it gets less between them */
     int32_t  muffled;      /* it is not heard at all */
+    int32_t  music;        /* it goes with the music and has the volume of that, of 65,534. 0: as the other sounds */
 } ow_sim_audio_event;
 
 typedef enum ow_sim_fx_event_kind {
@@ -469,6 +471,7 @@ typedef struct ow_sim {
     uint32_t             audio_event_count;
     ow_sim_audio_event   audio_events[OW_SIM_MAX_AUDIO_EVENTS];
     ow_sounds            sounds;
+    ow_music             music;
     uint32_t             fx_event_count;
     ow_sim_fx_event      fx_events[OW_SIM_MAX_FX_EVENTS];
 

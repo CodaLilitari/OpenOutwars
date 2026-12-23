@@ -99,6 +99,11 @@ void            ow_shell_shutdown(ow_shell *shell);
 int             ow_shell_is_active(const ow_shell *shell);
 
 ow_shell_screen ow_shell_get_screen(const ow_shell *shell);
+
+/* The music that the screen wants (ow_music_of_menus), or OW_MUSIC_SILENCE. A mission
+ * has its own, OW_MUSIC_NOT_YET, also while it waits behind the menu that one gets to
+ * with Escape. */
+int             ow_shell_music(const ow_shell *shell);
 void            ow_shell_set_screen(ow_shell *shell, ow_shell_screen screen);
 
 /* Returns 1 if the event was consumed by the Shell UI, 0 if it should fall through to sim. */

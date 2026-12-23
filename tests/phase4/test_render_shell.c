@@ -616,6 +616,13 @@ static void test_the_keys_that_a_menu_takes(void)
     ow_game_destroy(game);
 }
 
+/* The screen that there is, and the music that it wants */
+static void shows(const ow_shell *sh, ow_shell_screen screen, int music)
+{
+    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)screen);
+    OW_ASSERT_EQ_INT(ow_shell_music(sh), music);
+}
+
 static void test_shell_all_11_screens(void)
 {
     ow_game_config cfg;
@@ -623,6 +630,7 @@ static void test_shell_all_11_screens(void)
     ow_shell *sh = NULL;
     ow_shell_chat_line chat[4];
     char jbuf[1024];
+    int i;
 
     /* Start with NO game_dir configured -> must land on FIRST_RUN_ASSETS! */
     ow_game_config_defaults(&cfg);
@@ -637,59 +645,69 @@ static void test_shell_all_11_screens(void)
     sh = ow_game_shell(game);
     OW_ASSERT(sh != NULL);
     OW_ASSERT_EQ_INT(ow_shell_is_active(sh), 1);
-    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_FIRST_RUN_ASSETS);
+    shows(sh, OW_SHELL_FIRST_RUN_ASSETS, OW_MUSIC_SILENCE);
 
-    /* 0 FIRST_RUN_ASSETS -> [5] Continue -> 1 MAIN_MENU */
+    /* 0 FIRST_RUN_ASSETS -> [5] Continue -> 1 MAIN_MENU, and it clicks */
     send_shell_key(sh, game, OW_DIK_5);
-    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_MAIN_MENU);
+    OW_ASSERT(ow_game_sim(game)->audio_event_count == 1u && ow_game_sim(game)->audio_events[0].sfx_id == 0x7A);
+    shows(sh, OW_SHELL_MAIN_MENU, OW_MUSIC_MENU);
 
     /* 1 MAIN_MENU -> [1] Solo Campaign -> 2 CAMPAIGN */
     send_shell_key(sh, game, OW_DIK_1);
-    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_CAMPAIGN);
+    shows(sh, OW_SHELL_CAMPAIGN, OW_MUSIC_MENU);
 
     /* 2 CAMPAIGN -> [3] Loadout -> 3 LOADOUT */
     send_shell_key(sh, game, OW_DIK_3);
-    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_LOADOUT);
+    shows(sh, OW_SHELL_LOADOUT, OW_MUSIC_SHIP);
 
     /* 3 LOADOUT -> cycle suit & jump to 4 BRIEFING */
     send_shell_key(sh, game, OW_DIK_RIGHT);
     ow_shell_set_screen(sh, OW_SHELL_BRIEFING);
-    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_BRIEFING);
+    shows(sh, OW_SHELL_BRIEFING, OW_MUSIC_BRIEFING);
 
     /* 4 BRIEFING -> 5 IN_GAME -> ESC opens 6 PAUSE (MUST NOT quit!) */
     ow_shell_set_screen(sh, OW_SHELL_IN_GAME);
-    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_IN_GAME);
+    shows(sh, OW_SHELL_IN_GAME, OW_MUSIC_NOT_YET);
     send_shell_key(sh, game, OW_DIK_ESCAPE);
-    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_PAUSE);
+    shows(sh, OW_SHELL_PAUSE, OW_MUSIC_NOT_YET);
     OW_ASSERT_EQ_INT(ow_game_should_quit(game), 0);
 
     /* 6 PAUSE -> [3] Options -> 10 OPTIONS -> ESC returns to 6 PAUSE */
     send_shell_key(sh, game, OW_DIK_3);
-    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_OPTIONS);
+    shows(sh, OW_SHELL_OPTIONS, OW_MUSIC_NOT_YET);
     send_shell_key(sh, game, OW_DIK_ESCAPE);
-    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_PAUSE);
+    shows(sh, OW_SHELL_PAUSE, OW_MUSIC_NOT_YET);
 
     /* 6 PAUSE -> ESC resumes 5 IN_GAME */
     send_shell_key(sh, game, OW_DIK_ESCAPE);
-    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_IN_GAME);
+    shows(sh, OW_SHELL_IN_GAME, OW_MUSIC_NOT_YET);
 
     /* 7 DEBRIEF -> [3] Main Menu -> 1 MAIN_MENU */
     ow_shell_set_screen(sh, OW_SHELL_DEBRIEF);
-    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_DEBRIEF);
+    shows(sh, OW_SHELL_DEBRIEF, OW_MUSIC_BRIEFING);
     send_shell_key(sh, game, OW_DIK_3);
-    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_MAIN_MENU);
+    shows(sh, OW_SHELL_MAIN_MENU, OW_MUSIC_MENU);
 
     /* 1 MAIN_MENU -> [2] Skirmish -> 8 SKIRMISH -> ESC -> MAIN_MENU */
     send_shell_key(sh, game, OW_DIK_2);
-    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_SKIRMISH);
+    shows(sh, OW_SHELL_SKIRMISH, OW_MUSIC_MENU);
     send_shell_key(sh, game, OW_DIK_ESCAPE);
-    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_MAIN_MENU);
+    shows(sh, OW_SHELL_MAIN_MENU, OW_MUSIC_MENU);
+
+    /* 1 MAIN_MENU -> [5] Options -> 10 OPTIONS -> ESC returns to MAIN_MENU */
+    send_shell_key(sh, game, OW_DIK_5);
+    shows(sh, OW_SHELL_OPTIONS, OW_MUSIC_MENU);
+    for (i = 0; i < 4; i++) send_shell_key(sh, game, OW_DIK_DOWN);
+    for (i = 0; i < 3; i++) send_shell_key(sh, game, i < 2 ? OW_DIK_LEFT : OW_DIK_RIGHT);
+    OW_ASSERT(ow_shell_serialize_state_json(sh, jbuf, sizeof(jbuf)) > 20 && strstr(jbuf, "\"audio_vol_pct\":90,") != NULL);
+    send_shell_key(sh, game, OW_DIK_ESCAPE);
+    shows(sh, OW_SHELL_MAIN_MENU, OW_MUSIC_MENU);
 
     /* 1 MAIN_MENU -> [3] MP Browser -> 9 MP_BROWSER -> ESC -> MAIN_MENU */
     send_shell_key(sh, game, OW_DIK_3);
-    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_MP_BROWSER);
+    shows(sh, OW_SHELL_MP_BROWSER, OW_MUSIC_SHIP);
     send_shell_key(sh, game, OW_DIK_ESCAPE);
-    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_MAIN_MENU);
+    shows(sh, OW_SHELL_MAIN_MENU, OW_MUSIC_MENU);
 
     /* Chat & JSON serialization */
     ow_shell_push_chat(sh, "Vespera", "Dropzone ready!", 0);
@@ -720,8 +738,11 @@ static void test_audio_bridge_and_web_json(void)
     snprintf(sim.mission_name, sizeof(sim.mission_name), "Mik01");
     sim.player.pos[0] = 0; sim.player.pos[1] = 0; sim.player.pos[2] = 0;
     sim.player.yaw_deg = 0.0f;
+    sim.mission.atmo_raw.cd_track = 3;
+    sim.mission.atmo_raw.sound_use_special_id = 1;
+    ow_music_begin(&sim);
 
-    OW_ASSERT_EQ_INT(ow_audio_bridge_init(&bridge, NULL), 0);
+    OW_ASSERT_EQ_INT(ow_audio_bridge_init(&bridge), 0);
     OW_ASSERT(bridge != NULL);
     OW_ASSERT_EQ_INT(ow_audio_bridge_on_mission_load(bridge, &sim, NULL), 0);
 
@@ -740,7 +761,7 @@ static void test_audio_bridge_and_web_json(void)
 
     n = ow_audio_bridge_drain_web_events_json(bridge, &sim, json, sizeof(json));
     OW_ASSERT(n > 40);
-    OW_ASSERT(strstr(json, "\"kind\":\"music\"") != NULL);
+    OW_ASSERT(strstr(json, "\"kind\":\"music\",\"track\":6") != NULL);
     OW_ASSERT(strstr(json, "\"kind\":\"weapon\"") != NULL);
     OW_ASSERT(strstr(json, "\"kind\":\"explosion\"") != NULL);
     OW_ASSERT(strstr(json, "\"kind\":\"pickup\"") != NULL);
@@ -996,54 +1017,37 @@ static void test_verifier_regressions(void)
         rbb_free(&mc);
     }
 
-    /* 4. Planet music tracks (multi-digit zero-padded), partial WebAudio drain, & NaN yaw safety */
+    /* 4. The track of the disc for the browser, partial WebAudio drain, & NaN yaw safety */
     {
         ow_audio_bridge *ab = NULL;
         ow_sim sim;
         char jbuf[256];
-        int tr_mik1, tr_mik2, tr_mik5, tr_an1, tr_an5, tr_rag1, tr_rag6, tr_jug1, tr_jug3, tr_d1, tr_d4;
         const char *p;
         int i, drained_total = 0;
 
-        OW_ASSERT_EQ_INT(ow_audio_bridge_init(&ab, NULL), 0);
+        OW_ASSERT_EQ_INT(ow_audio_bridge_init(&ab), 0);
 
         memset(&sim, 0, sizeof(sim));
         sim.loaded = 1;
-        /* Helper lambda-style check via mission_load + music track JSON */
-        #define CHECK_TRACK(name_, out_var_) do { \
-            snprintf(sim.mission_name, sizeof(sim.mission_name), "%s", (name_)); \
-            OW_ASSERT_EQ_INT(ow_audio_bridge_on_mission_load(ab, &sim, NULL), 0); \
-            OW_ASSERT(ow_audio_bridge_drain_web_events_json(ab, NULL, jbuf, sizeof(jbuf)) > 0); \
-            p = strstr(jbuf, "\"track\":"); \
-            OW_ASSERT(p != NULL); \
-            (out_var_) = atoi(p + 8); \
-            OW_ASSERT((out_var_) >= 2 && (out_var_) <= 31); \
-        } while (0)
-
-        CHECK_TRACK("Mik01",  tr_mik1);
-        CHECK_TRACK("Mik02",  tr_mik2);
-        CHECK_TRACK("Mik05",  tr_mik5);
-        CHECK_TRACK("Anub01", tr_an1);
-        CHECK_TRACK("Anub05", tr_an5);
-        CHECK_TRACK("Rag01",  tr_rag1);
-        CHECK_TRACK("Rag06",  tr_rag6);
-        CHECK_TRACK("Jug01",  tr_jug1);
-        CHECK_TRACK("Jug03",  tr_jug3);
-        CHECK_TRACK("Dead01", tr_d1);
-        CHECK_TRACK("Dead04", tr_d4);
-        /* Short 4-char name must not overread past NUL */
+        /* A mission's number picks a row of the program's table, and in a network
+         * game it is the track itself. */
         {
-            int tr_short = 0;
-            CHECK_TRACK("anub", tr_short);
-            OW_ASSERT_EQ_INT(tr_short, 10);
+            static const struct { int16_t number, missions, track; } tracks[] = {
+                {0, 1, 3}, {1, 1, 4}, {6, 1, 9}, {10, 1, 14}, {13, 1, 18}, {21, 1, 26}, {25, 1, 30}, {28, 1, 28},
+                {0, 0, 2}, {2, 0, 2}, {17, 0, 17}, {31, 0, 31}, {32, 0, 2}, {-1, 1, 2}
+            };
+            for (i = 0; i < (int)(sizeof tracks / sizeof tracks[0]); i++) {
+                sim.mission.atmo_raw.cd_track = tracks[i].number;
+                sim.mission.atmo_raw.sound_use_special_id = tracks[i].missions;
+                ow_music_begin(&sim);
+                OW_ASSERT_EQ_INT(ow_audio_bridge_on_mission_load(ab, &sim, NULL), 0);
+                OW_ASSERT(ow_audio_bridge_drain_web_events_json(ab, NULL, jbuf, sizeof(jbuf)) > 0);
+                p = strstr(jbuf, "\"track\":");
+                OW_ASSERT(p != NULL);
+                OW_ASSERT_EQ_INT(atoi(p + 8), tracks[i].track);
+                OW_ASSERT_EQ_INT(ow_audio_bridge_drain_web_events_json(ab, NULL, jbuf, sizeof(jbuf)), 2); /* once */
+            }
         }
-        #undef CHECK_TRACK
-
-        OW_ASSERT(tr_mik1 != tr_mik2 && tr_mik2 != tr_mik5);
-        OW_ASSERT(tr_an1 != tr_an5);
-        OW_ASSERT(tr_rag1 != tr_rag6);
-        OW_ASSERT(tr_jug1 != tr_jug3);
-        OW_ASSERT(tr_d1 != tr_d4);
 
         /* Partial drain into 128-byte buffer must NOT silently drop remaining events */
         sim.player.yaw_deg = 0.0f;

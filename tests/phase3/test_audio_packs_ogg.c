@@ -459,6 +459,54 @@ static void test_real_gog_gry_msadpcm_ogg_and_hd_pack(void)
         OW_ASSERT_EQ_INT(ow_ogg_music_command(m, OW_CD_CMD_STOP, 0), 0);
         OW_ASSERT_EQ_INT(ow_ogg_music_command(m, OW_CD_CMD_STATUS, 0), OW_CD_STATUS_STOPPED);
 
+        /* From a place in the track on, and for so long: the same as when it comes there by itself */
+        {
+            enum { SECOND = 48000, FROM = 5 * SECOND, LONG = SECOND / 2 };
+            float *whole = (float *)calloc(2u * (FROM + 2u * LONG), sizeof *whole);
+            float *part  = (float *)calloc(2u * 2u * LONG, sizeof *part);
+            int k, n;
+            OW_ASSERT(whole != NULL && part != NULL);
+            OW_ASSERT_EQ_INT(ow_ogg_music_play_from(m, 2, 0u, 0u), 0);
+            for (n = 0; n < FROM + 2 * LONG; n += (int)got) {
+                got = ow_ogg_music_read_f32_stereo(m, whole + 2 * n, (uint32_t)(FROM + 2 * LONG - n > 4096 ? 4096 : FROM + 2 * LONG - n));
+                if (got == 0u) break;
+            }
+            OW_ASSERT_EQ_INT(n, FROM + 2 * LONG);
+            for (iter = 0; iter < 2; ++iter) { /* half a second of it, or all that is left */
+                float off = 0.0f;
+                OW_ASSERT_EQ_INT(ow_ogg_music_play_from(m, 2, 5u * 75u, iter == 0 ? 37u : 0u), 0);
+                for (n = 0; n < 2 * LONG; n += (int)got) {
+                    got = ow_ogg_music_read_f32_stereo(m, part + 2 * n, (uint32_t)(2 * LONG - n > 1000 ? 1000 : 2 * LONG - n));
+                    if (got == 0u) break;
+                }
+                if (iter == 0) {
+                    OW_ASSERT(n > 37 * SECOND / 75 - 100 && n < 37 * SECOND / 75 + 100);
+                    OW_ASSERT_EQ_INT(ow_ogg_music_command(m, OW_CD_CMD_STATUS, 0), OW_CD_STATUS_STOPPED);
+                    OW_ASSERT_EQ_INT(ow_ogg_music_play_track(m, 2, 0), 0); /* a whole track has no end before its own */
+                    OW_ASSERT_EQ_U32(ow_ogg_music_read_f32_stereo(m, buf, 512u), 512u);
+                } else {
+                    OW_ASSERT_EQ_INT(n, 2 * LONG);
+                }
+                for (k = 2 * 200; k < 2 * (n - 200); ++k) off = fmaxf(off, fabsf(part[k] - whole[2 * FROM + k]));
+                OW_ASSERT(compute_rms_f32(part, (size_t)(2 * n)) > 0.005);
+                OW_ASSERT(off < 1e-3f);
+            }
+            OW_ASSERT_EQ_INT(ow_ogg_music_play_from(m, 99, 0u, 0u), -1);
+            /* No disc any more: what has played ends, and nothing else begins. */
+            OW_ASSERT_EQ_INT(ow_ogg_music_play_from(m, 2, 0u, 0u), 0);
+            ow_ogg_music_set_vfs(m, NULL);
+            OW_ASSERT_EQ_INT(ow_ogg_music_command(m, OW_CD_CMD_STATUS, 0), OW_CD_STATUS_CLOSED);
+            OW_ASSERT_EQ_U32(ow_ogg_music_read_f32_stereo(m, buf, 512u), 0u);
+            OW_ASSERT_EQ_INT(ow_ogg_music_play_from(m, 2, 0u, 0u), -1);
+            OW_ASSERT_EQ_INT(ow_ogg_music_available_track_count(m), 0);
+            ow_ogg_music_set_vfs(m, vfs);
+            OW_ASSERT_EQ_INT(ow_ogg_music_play_from(m, 2, 0u, 0u), 0);
+            OW_ASSERT_EQ_INT(ow_ogg_music_available_track_count(m), 30);
+            OW_ASSERT_EQ_U32(ow_ogg_music_read_f32_stereo(m, buf, 512u), 512u);
+            free(whole);
+            free(part);
+        }
+
         ow_ogg_music_destroy(m);
     }
 

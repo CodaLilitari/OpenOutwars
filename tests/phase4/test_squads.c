@@ -2263,6 +2263,9 @@ static void test_the_rail_car(void)
             add_order(&l.mis->units[car], OW_ORD_PATROL_DEFEND, 3u, 2, (int32_t)add_nav(l.mis, "Here", 9000, 9000, 1500),
                       (int32_t)add_nav(l.mis, "There", -9000, 9000, 1500));
         level_start(&l);
+        OW_ASSERT(!l.sim->sounds.sting);
+        steps(&l, 1); /* for the music it is a last fight as soon as it has come */
+        OW_ASSERT(l.sim->sounds.sting && heard(l.sim, 0x93) + heard(l.sim, 0x94) == 0);
         for (i = 0; i < 900; i++) {
             forget(&l);
             steps(&l, 1);

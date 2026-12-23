@@ -26,6 +26,9 @@ record holds the generator's state, which shows that the port draws as often
 and in the same order. The header holds a hash for each class, what its setup
 registers for the states of its brain and for its motions, and a hash of where
 those go from any of their frames. --rows prints the records.
+
+What the music goes by is in them as well: how many of the squad are near the
+player and have a target, as each class tells it (0x4B5FCC to 0x4B60F0).
 """
 from __future__ import annotations
 
@@ -126,6 +129,7 @@ MATERIALIZE, SQUADS_TICK, IMPACT_STEP, SHATTER_STEP = 0x41230C, 0x411E78, 0x433B
 EVENT, ACTIVATE = 0x485E2C, 0x4143E0
 SHATTERS, SHATTER_NODES = 0x12D7784, (0x12D777C, 0x12D7780)
 SOUND, SOUND_FROM = 0xFA265C, 0xFA2684
+MUSIC = ((0xF8C1DC, "<4i"), (0xF89C6C, "<3B"), (0xF8C23B, "<B"))    # who is near, what sorts, and that it is a last fight
 SELECTORS, FRAME_TICKS, NODE_CYCLE, NODE_RANDOM = 0xFA1D04, 0x12D6A58, 0x4DEF30, 0x4DF040
 STAY, NO_CAPTIVE = 0x411FFC, 0x41A661
 # where the little bursts of a hurt flying assassin, a rail car and the queens
@@ -290,8 +294,7 @@ class Hydrans:
         for va, ret, drop in ((0x4CCB58, 0, 0), (0x412760, 0, 0), (0x411B7C, 0, 0), (0x4119C4, 0, 0),
                               (0x411808, 0, 0), (0x413FE0, 0, 0),     # the squads' passes tested elsewhere
                               (0x4722FC, 0, 0), (0x4AE6B4, self.sound, 0), (0x4AE940, 0, 0), (0x431E54, self.puff, 0),
-                              (0x431EC8, self.blast, 0), (0x4B5FCC, 0, 0), (0x4B6024, 0, 0), (0x4B60A0, 0, 0),
-                              (0x4B60F0, 0, 0), (0x4AECC4, 0, 0), (0x4D48D8, 0, 0), (0x4D4C28, 0, 4),
+                              (0x431EC8, self.blast, 0), (0x4AECC4, 0, 0), (0x4D48D8, 0, 0), (0x4D4C28, 0, 4),
                               (0x4CCBC4, self.select, 0), (0x4E1D20, self.look, 0), (0x4E1D00, self.look, 0),
                               (0x4E0610, 0, 0), (0x4E0630, 0, 0), (0x4E32A0, 0, 0), (0x433A14, 0, 0),
                               (0x4DF6CC, 0, 0), (EVENT, 0, 0),
@@ -620,6 +623,8 @@ class Hydrans:
     def tick(self, c: dict) -> list[int]:
         emu, s, n = self.emu, self.s, self.s["members"]
         self.calls, self.noises = [], []
+        for at, form in MUSIC:
+            self.put(at, form, *[0] * (len(struct.unpack(form, bytes(struct.calcsize(form))))))
         self.put(0x52CEC0, "<h", c["dt"])
         self.frame += 1
         emu.w32(FRAMES, self.frame)
@@ -700,6 +705,7 @@ class Hydrans:
         """test_hydran_squads.c lays its records out alike (put_squad)."""
         out = [i32(self.emu.seed), i32(mix(*self.calls)), len(self.calls) // 2]
         out += [i32(mix(*self.noises)), len(self.noises) // 4]
+        out += [v for at, form in MUSIC for v in self.get(at, form)]
         out += [*self.get(SQUAD + 0x3B, "<b"), *self.get(SQUAD + 0xDA, "<Bxh"), *self.at]
         if self.s["type"] in DRIVERS:
             out += [self.emu.i32(TURN), self.emu.i32(TURN_WAIT)]

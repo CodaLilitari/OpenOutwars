@@ -122,10 +122,11 @@ Set on 22 December 2026. The two goals below compare parts: eight recordings of 
 | 2. The port does the same in all 27 missions, with everything that a player can do in them: walking, fighting, jets and wings, every weapon in every suit, doors, keys, the lift, the places, the script's effects | done, 22 December |
 | 3. What [moves by itself](reverse-engineering.md#parts-that-move-by-themselves) inside levels and models. That opens Anub01's door and drops Dead04's shields, and it draws random numbers | done, 23 December |
 | 4. [What is heard](reverse-engineering.md#what-is-heard): every sound and every voice, a level's own and those of whoever comes by, whose it is, how loud and where, and how the mixer deals with it | done, 23 December |
-| 5. The music, which changes with what happens, and the ambience of each mission. Then the [filters](reverse-engineering.md#how-loud-and-from-where) by which the sound library tells beside and behind | next |
-| 6. The original's mouse, its keys to aim, and those that choose and fire a certain weapon | |
-| 7. What the original draws between two updates: the clouds, fragments and lights that its picture makes. After that a run needs no recorded random states any more | |
-| 8. Network games: players who stop each other and are hit by the shape of their suits, pickups that come back as in the original | |
+| 5. [The music](reverse-engineering.md#music), which changes with what happens, the ambience of each mission, and the music of the menus | done, 23 December |
+| 6. The [filters](reverse-engineering.md#how-loud-and-from-where) by which the sound library tells beside and behind | next |
+| 7. The original's mouse, its keys to aim, and those that choose and fire a certain weapon | |
+| 8. What the original draws between two updates: the clouds, fragments and lights that its picture makes. After that a run needs no recorded random states any more | |
+| 9. Network games: players who stop each other and are hit by the shape of their suits, pickups that come back as in the original | |
 
 ## Goal: the picture is the original's
 

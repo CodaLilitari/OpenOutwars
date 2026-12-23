@@ -243,6 +243,13 @@ struct ow_hy_world {
      * this. NULL: nobody hears anything. */
     void    (*sound)(void *user, ow_hy_voice voice, int32_t id, const int32_t pos[3]);
     void     *sound_user;
+    /* A squad's member that has a target tells the music that it is there: how far
+     * it is from the listener, and whether it sees its target (0x4B5FCC to
+     * 0x4B60F0). NULL: there is none. */
+    void    (*enemy)(void *user, int32_t kind, int32_t away, int32_t range, int sees);
+    /* The rail car has come (0x47BBC7): that is a last fight. NULL: nobody cares. */
+    void    (*last_fight)(void *user);
+    void     *music_user;
     /* a little burst of that size, with a light (explosion_particle_spawn,
      * 0x431E54), such as a hurt flying assassin leaves behind. ow_ua_tick sets
      * this unless the caller has. */

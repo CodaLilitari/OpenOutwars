@@ -29,14 +29,14 @@ SQUADS = "3,10,-20,30,16,0x3;7,1,2,3,0,0x0"
 
 def line(tick: int, before: int, ends: int, clock: int, keys: str = "0x101", x: int = 5, fired: str = "-",
          squads: str = SQUADS, mouse: str = "0 0", step: str = "2 32259", picture: int | None = None,
-         heard: str = "", after: str = "") -> str:
+         view: str = "", heard: str = "", after: str = "", music: str = "") -> str:
     head = f"{tick} {step} {keys} {mouse} {x} -6 7 100 0 0 0 0 0 50 50 280 0 1 0x0 0"
     seen = "" if picture is None else f" p={picture:#x}"
     return f"T {head} | {fired} | {squads} | r={before:#x} c={clock} e={ends:#x}{seen}" + \
-        "".join(f" {when}={what}" for when, what in (("s", heard), ("f", after)) if what)
+        "".join(f" {when}={what}" for when, what in (("v", view), ("s", heard), ("f", after), ("m", music)) if what)
 
 
-def made_up(updates: int = 40) -> eg.Trace:
+def made_up(updates: int = 40, whole: str = "") -> eg.Trace:
     """A recording that nobody played: five numbers are drawn in each update and two before the next, one of them now
     and then by the picture. After the last update there is none."""
     lines, state, clock, r = [], 0x12345678, 0, random.Random(5)
@@ -46,11 +46,13 @@ def made_up(updates: int = 40) -> eg.Trace:
         lines.append(line(t, state, eg.draw(state, 5), clock, r.choice(("0x101", "0x2")), x=t * t, step=step,
                           mouse=r.choice(("0 0", "3 -4")),
                           picture=eg.draw(state, 5 + (t % 3 == 0)) if t + 1 < updates else None,
+                          view=f"0,{t},-7@1,{-t},300" if t + 1 < updates else "",
                           heard=f"58@1,{t},-3;/52.1" if t % 4 == 0 else "",
-                          after=("81.1@1,2,3", "5d;71;72", "9a@7,8,9;81.1@1,2,3")[t % 3] if t % 5 else ""))
+                          after=("81.1@1,2,3", "5d;71;72", "9a@7,8,9;81.1@1,2,3")[t % 3] if t % 5 else "",
+                          music="c*0;c3-f200303" if t == 0 else f"w*{t}" if t % 7 == 0 else ""))
         state = eg.draw(state, 7)
-    return eg.Trace({"mission": "Nowhere", "driver": "99", "rng_at_load": "0x10", "rng_after_load": "0x20"}, lines,
-                    [(4, 2, b"\1\2\3")])
+    header = {"mission": "Nowhere", "driver": "99", "rng_at_load": "0x10", "rng_after_load": "0x20"}
+    return eg.Trace(header | ({"whole": whole} if whole else {}), lines, [(4, 2, b"\1\2\3")])
 
 
 class PlanTests(unittest.TestCase):
@@ -123,8 +125,17 @@ class FormTests(unittest.TestCase):
         self.assertEqual(one.heard, eg.heard_hashes(ups))
         self.assertEqual((len(one.heard), len(two.heard)), (2, 1))
         self.assertEqual(one.heard[1], eg.fnv("".join(f"{t} " + f"58@1,{t},-3;/52.1" * (t % 4 == 0) + " " +
-                                                      "81.1@1,2,3" * (t % 5 > 0 and t % 3 != 1) + "\n"
-                                                      for t in range(30, 40))), "without the music and the comets")
+                                                      ("81.1@1,2,3", "5d;71;72")[t % 3 == 1] * (t % 5 > 0) + " " +
+                                                      f"w*{t}" * (t % 7 == 0) + "\n"
+                                                      for t in range(30, 40))), "without the comets")
+        self.assertIsNone(one.run.whole)
+
+    def test_a_player_who_is_whole_again(self):
+        text = eg.small(made_up(whole="50,40"), "a")
+        self.assertIn(" whole 50,40 name a\n", text)
+        self.assertEqual(eg.Small.read(text)[0].run.whole, (50, 40))
+        self.assertEqual(eg.whole_of({"whole": "7,0"}), (7, 0))
+        self.assertIsNone(eg.whole_of({}))
 
     def test_an_older_small_recording_says_nothing_of_the_pictures(self):
         text = eg.small(made_up(), "a")
@@ -137,8 +148,11 @@ class FormTests(unittest.TestCase):
     def test_the_hash_is_of_what_the_update_did(self):
         a = eg.line_hash(line(4, 0x10, 0x20, 900))
         self.assertEqual(a, eg.line_hash(line(4, 0x11, 0x20, 901)), "where it began is given to the engine")
-        self.assertEqual(a, eg.line_hash(line(4, 0x10, 0x20, 900, picture=0x99, heard='"judd/hooah"')),
+        self.assertEqual(a, eg.line_hash(line(4, 0x10, 0x20, 900, picture=0x99, heard='"judd/hooah"', music="w/")),
                          "what comes later and what is heard have their own places")
+        seen = eg.line_hash(line(4, 0x10, 0x20, 900, picture=0x99, view="0,1,2@3,4,5"))
+        self.assertNotEqual(a, seen, "the view is in it")
+        self.assertNotEqual(seen, eg.line_hash(line(4, 0x10, 0x20, 900, picture=0x99, view="0,1,2@3,4,6")))
         for other in (line(4, 0x10, 0x21, 900), line(4, 0x10, 0x20, 900, x=6), line(4, 0x10, 0x20, 900, fired="3")):
             self.assertNotEqual(a, eg.line_hash(other))
 
@@ -210,11 +224,65 @@ class DifferenceTests(unittest.TestCase):
                              [f"what is heard from update 1 (1 times): {said}"])
         self.assertEqual(eg.differences([line(0, 1, 2, 900)], [line(0, 1, 2, 900, heard="54")]), [],
                          "the recorder in the real game says nothing of it")
-        after = [line(0, 1, 2, 900, after="81.1@1,2,3;5d;71;72")]
+        after = [line(0, 1, 2, 900, after="81.1@1,2,3;9a@7,7,7")]
         self.assertEqual(eg.differences(after, [line(0, 1, 2, 900, after="81.1@1,2,3;9a@4,5,6")]), [])
         self.assertEqual(eg.differences(after, [line(0, 1, 2, 900, heard="54")]),
                          ["what is heard from update 0 (1 times): nothing, here 54",
                           "what is heard after it from update 0 (1 times): 81.1@1,2,3, here nothing"])
+
+
+    def test_the_view_and_the_music(self):
+        theirs = [line(0, 1, 2, 900, picture=2, view="0,1,2@3,4,5", after="5d", music="w3;w*76")]
+        self.assertEqual(eg.differences(theirs, theirs), [])
+        ours = [line(0, 1, 2, 900, picture=2, view="0,1,2@3,4,6", after="5d", music="w3")]
+        self.assertEqual(eg.differences(theirs, ours), ["the view from update 0 (1 times): 0,1,2@3,4,5, here 0,1,2@3,4,6",
+                                                        "the music from update 0 (1 times): w*76, here nothing"])
+        older = [line(0, 1, 2, 900, picture=2, after="5d")]
+        self.assertEqual(eg.differences(older, ours), [], "older recordings say nothing of both")
+
+
+class Disc(w32.Windows):
+    """Its player, with tracks that are made up"""
+
+    def __init__(self) -> None:
+        self.us, self.disc_from, self.disc_to, self.disc_since, self.words = 5_000_000, 0, 0, None, {}
+
+    def track_length(self, track: int) -> int:
+        return {2: 7500, 3: 150, 4: 4500}.get(track, 0)
+
+    def r32(self, at: int) -> int:
+        return self.words.get(at, 0)
+
+    def w32(self, at: int, value: int) -> None:
+        self.words[at] = value
+
+    def command(self, command: int, flags: int = 0, **words: int) -> int:
+        self.words = {int(k[1:]): v for k, v in words.items()}
+        self.w_mciSendCommandA(1, command, flags, 0)
+        return self.r32(4)
+
+
+class DiscTests(unittest.TestCase):
+    def test_a_place_on_it(self):
+        disc = Disc()
+        for place, frames in ((2, 0), (0x01020102, 4651), (3, 7500), (0x4B000003, 7575), (4, 7650), (5, 12150)):
+            self.assertEqual(disc.disc_frames(place), frames, hex(place))
+        self.assertEqual([disc.disc_place(n) for n in (0, 6151, 7500, 7649, 7650)], [2, 0x01160102, 3, 0x4A010003, 4])
+
+    def test_it_plays_and_ends(self):
+        disc = Disc()
+        self.assertEqual(disc.command(0x814, 0x100, _8=4), 0x20D, "it does not play")
+        disc.command(0x806, 12, _4=3, _8=4)
+        self.assertEqual((disc.command(0x814, 0x100, _8=4), disc.command(0x814, 0x100, _8=2)), (0x20E, 3))
+        disc.us += 1_500_000
+        self.assertEqual((disc.command(0x814, 0x100, _8=4), disc.command(0x814, 0x100, _8=2)), (0x20E, 0x25010003))
+        disc.us += 600_000
+        self.assertEqual((disc.command(0x814, 0x100, _8=4), disc.command(0x814, 0x100, _8=2)), (0x20D, 4))
+        disc.command(0x806, 4, _4=4)
+        disc.us += 1_000_000
+        disc.command(0x808)
+        disc.us += 9_000_000
+        self.assertEqual((disc.command(0x814, 0x100, _8=4), disc.command(0x814, 0x100, _8=2)), (0x20D, 0x00010004))
 
 
 class WindowsTests(unittest.TestCase):

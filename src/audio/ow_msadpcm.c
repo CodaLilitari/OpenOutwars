@@ -90,11 +90,14 @@ static int16_t msadpcm_step(uint8_t nibble, int32_t c1, int32_t c2,
 {
     int32_t snib = (nibble >= 8u) ? ((int32_t)nibble - 16) : (int32_t)nibble;
     /* Exact Microsoft MS-ADPCM / FFmpeg adpcm_ms signed truncation toward zero */
-    int32_t pred = ((*io_s1) * c1 + (*io_s2) * c2) / 256;
+    int32_t pred = (int32_t)(((int64_t)(*io_s1) * c1 + (int64_t)(*io_s2) * c2) / 256);
     int32_t next = clamp_i16(pred + snib * (*io_delta));
     int32_t new_delta = ((*io_delta) * k_msadpcm_adapt[nibble & 0x0Fu]) / 256;
     if (new_delta < 16) {
         new_delta = 16;
+    }
+    if (new_delta > INT32_MAX / 768) { /* only in a broken file; the next step would not fit */
+        new_delta = INT32_MAX / 768;
     }
     *io_s2    = *io_s1;
     *io_s1    = next;
@@ -370,7 +373,7 @@ int ow_wave_decode_raw_pcm16(const ow_wave_format *fmt,
             return -1;
         }
         for (i = 0; i < total; ++i) {
-            dst[i] = (int16_t)(((int32_t)data[i] - 128) << 8);
+            dst[i] = (int16_t)(((int32_t)data[i] - 128) * 256);
         }
         out_pcm->sample_rate     = fmt->sample_rate;
         out_pcm->channels        = fmt->channels;
@@ -407,9 +410,9 @@ int ow_wave_decode_raw_pcm16(const ow_wave_format *fmt,
     }
 }
 
-static int parse_riff_wav(const uint8_t *wav_bytes, size_t wav_size,
-                          ow_wave_format *out_fmt,
-                          const uint8_t **out_data, size_t *out_data_size)
+int ow_wav_parse(const uint8_t *wav_bytes, size_t wav_size,
+                 ow_wave_format *out_fmt,
+                 const uint8_t **out_data, size_t *out_data_size)
 {
     size_t pos = 12u;
     int have_fmt = 0;
@@ -494,7 +497,7 @@ int ow_wav_decode_memory_pcm16(const uint8_t *wav_bytes, size_t wav_size,
     const uint8_t *data = NULL;
     size_t data_size = 0u;
 
-    if (parse_riff_wav(wav_bytes, wav_size, &fmt, &data, &data_size) != 0) {
+    if (ow_wav_parse(wav_bytes, wav_size, &fmt, &data, &data_size) != 0) {
         return -1;
     }
     return ow_wave_decode_raw_pcm16(&fmt, data, data_size, out_pcm);
@@ -511,7 +514,7 @@ int ow_wav_decode_memory_f32(const uint8_t *wav_bytes, size_t wav_size,
         return -1;
     }
     memset(out_pcm, 0, sizeof(*out_pcm));
-    if (parse_riff_wav(wav_bytes, wav_size, &fmt, &data, &data_size) != 0) {
+    if (ow_wav_parse(wav_bytes, wav_size, &fmt, &data, &data_size) != 0) {
         return -1;
     }
 

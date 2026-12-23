@@ -420,6 +420,8 @@ void hyb_rail_car_tail(ow_hy_rule_ctx *c)
     if (l->hp < 1 || !c->a->has_model)
         return;
     if (l->growl_timer == 0xE1) {
+        if (c->w->last_fight != NULL)
+            c->w->last_fight(c->w->music_user);
         l->growl_timer--;
     } else if (l->growl_timer == 0 || (l->sight && !l->rail.roared) ||
                (m->now == 5 && m->frame == 1 && l->growl_timer <= 0x7B)) {

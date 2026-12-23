@@ -190,18 +190,23 @@ static void test_parser_boundaries(void)
         "- | -1,0,0,0,0,0x0", "- | 0,2147483648,0,0,0,0x0",
         "- | 0,0,0,0,0,0x100000000", "- | - | r=12", "- | - | e=0x123456789",
         "- | - | c=0x10", "- | - | c=-2147483649", "- | - | c=1e=0x1",
-        "- | - | e=0x2 c=3", "- | - | p=0x2 e=0x3", "- | - | p=12"
+        "- | - | e=0x2 c=3", "- | - | p=0x2 e=0x3", "- | - | p=12",
+        "- | - | v=1,2,3", "- | - | v=1,2,3@4,5", "- | - | v=1,2,3@4,5,6,7", "- | - | v=1,2,3@4,5,x", "- | - | v=1,2,3@4,5,+6",
+        "- | - | v=1,2@3,4,5,6", "- | - | v=2147483648,2,3@4,5,6", "- | - | v=1,2,-2147483649@4,5,6", "- | - | v=1,,3@4,5,6",
+        "- | - | v=99999999999999999999,2,3@4,5,6", "- | - | v= 1,2,3@4,5,6", "- | - | s=1.0 v=1,2,3@4,5,6", "- | - | v=1,2,3@4,5,6 p=0x1",
+        "- | - | m=w1 f=1.0"
     };
     static const char *const bad_headers[] = {
-        "driver=2", "rng_at_load=12", "rng_at_load=0x0z", "rng_after_load=0x1 rng_at_load=0x2"
+        "driver=2", "rng_at_load=12", "rng_at_load=0x0z", "rng_after_load=0x1 rng_at_load=0x2",
+        "whole=50", "whole=50,", "whole=50,40,30", "whole=50;40", "whole=x,40", "whole=50,40 rng_at_load=0x2"
     };
     char text[4096], trigs[512] = "", units[2048] = "";
     ow_trace_file tf;
     size_t k;
 
     snprintf(text, sizeof(text),
-             "%s rng_after_load=0x0\n%s | - | - | r=0x1 c=-2147483648 e=0xFEDCBA98 p=0x7\n%s\n# end\n",
-             header, tick, footer);
+             "%s rng_after_load=0x0 whole=50,40\n%s | - | - | r=0x1 c=-2147483648 e=0xFEDCBA98 p=0x7 "
+             "v=-2147483648,2147483647,-3@4,-5,6 m=w1\n%s\n# end\n", header, tick, footer);
     CHECK(ow_trace_parse(text, &tf) == 0 && tf.frame_count == 1u &&
           tf.has_rng_after_load && !tf.has_rng_at_load && tf.seed == UINT32_MAX &&
           tf.frames[0].pos[0] == 10 && tf.frames[0].dt_us == UINT32_MAX &&
@@ -209,6 +214,14 @@ static void test_parser_boundaries(void)
           tf.frames[0].has_rng_end && tf.frames[0].rng_end == 0xFEDCBA98u &&
           tf.frames[0].has_rng_picture && tf.frames[0].rng_picture == 7u,
           "parse decimal and hex boundaries, dump end states and optional load keys");
+    CHECK(tf.whole[0] == 50 && tf.whole[1] == 40, "a player who is whole again");
+    CHECK(tf.frames[0].has_view == 1 && tf.frames[0].view[0] == INT32_MIN && tf.frames[0].view[1] == INT32_MAX &&
+          tf.frames[0].view[2] == -3 && tf.frames[0].eye[0] == 4 && tf.frames[0].eye[1] == -5 && tf.frames[0].eye[2] == 6,
+          "how the picture is seen");
+    CHECK(tf.frames[0].sounds_sum[0] == 0u && tf.frames[0].sounds_sum[1] == 0u && tf.frames[0].sounds_sum[2] != 0u, "and the music");
+    ow_trace_file_free(&tf);
+    snprintf(text, sizeof(text), "%s\n%s | - | -\n", header, tick);
+    CHECK(ow_trace_parse(text, &tf) == 0 && tf.whole[0] == 0 && tf.frames[0].has_view == 0, "nothing of that when it is not there");
     ow_trace_file_free(&tf);
 
     for (k = 0; k < sizeof(bad_sections) / sizeof(bad_sections[0]); ++k) {
@@ -704,6 +717,75 @@ static void test_recorded_view_key(void)
     ow_sim_destroy(&sim);
 }
 
+/* A player who is whole again before each update, and what the replay says of the picture */
+static ow_trace_frame g_seen[4];
+
+static void see(void *user, const ow_trace_frame *frame)
+{
+    ow_sim *sim = (ow_sim *)user;
+    if (frame->tick < 4u) g_seen[frame->tick] = *frame;
+    CHECK(frame->has_view == 1 && frame->view[2] == sim->player.combat.body.view[2] && frame->eye[1] == sim->camera.pos[1],
+          "every frame has its picture's view");
+    sim->player.hp -= 7;
+    sim->player.armor = 1;
+    if (frame->tick == 2u) sim->player.hp = 0;
+}
+
+static void test_a_whole_player(void)
+{
+    static const char path[] = "test_trace_replay_whole.owtr";
+    ow_mis_mission mis;
+    ow_sim sim;
+    ow_trace_file tf;
+    ow_trace_diff_opts opts;
+    ow_trace_diff_report rep;
+    ow_trace_frame frames[4];
+    uint32_t k;
+    int whole;
+
+    build_synthetic_mission(&mis);
+    ow_sim_init(&sim);
+    CHECK(ow_sim_load(&sim, "SYNTH01", &mis, NULL, NULL, 77u) == 0, "load the mission");
+    memset(&tf, 0, sizeof(tf));
+    memset(frames, 0, sizeof(frames));
+    tf.schema_version = 1u;
+    snprintf(tf.mission, sizeof(tf.mission), "SYNTH01");
+    tf.original_sim = 1;
+    tf.tick_rate    = 60u;
+    tf.seed         = 77u;
+    tf.frame_count  = 4u;
+    tf.frames       = frames;
+    for (k = 0u; k < 4u; k++) {
+        frames[k].tick     = k;
+        frames[k].dt_ticks = 2;
+        frames[k].dt_us    = 33000u;
+        frames[k].actions  = OW_SIM_ACT_TURN_RIGHT;
+    }
+    for (whole = 0; whole < 2; whole++) {
+        ow_trace_diff_opts_defaults(&opts);
+        opts.frame      = see;
+        opts.frame_user = &sim;
+        opts.dump_path  = path;
+        tf.whole[0]     = whole ? 45 : 0;
+        tf.whole[1]     = whole ? 31 : 0;
+        ow_sim_reset(&sim, 77u);
+        CHECK(ow_trace_replay_diff(&sim, &tf, &opts, &rep) == 0, "the replay ran");
+        CHECK(whole ? g_seen[1].hp == 45 && g_seen[1].armour == 31 && g_seen[2].hp == 45 : g_seen[1].hp == g_seen[0].hp - 7 && g_seen[1].armour == 1,
+              "he has what the recording says, or what is left to him");
+        CHECK(g_seen[3].hp == 0, "but the dead stay dead");
+    }
+    CHECK(g_seen[3].view[2] != g_seen[0].view[2], "he looks another way in the end");
+    CHECK(ow_trace_load_file(path, &tf) == 0 && tf.frame_count == 4u, "the dump parses");
+    for (k = 0u; k < tf.frame_count; k++)
+        CHECK(tf.frames[k].has_view == 1 && memcmp(tf.frames[k].view, g_seen[k].view, sizeof g_seen[k].view) == 0 &&
+              memcmp(tf.frames[k].eye, g_seen[k].eye, sizeof g_seen[k].eye) == 0 && tf.frames[k].sounds_sum[2] == g_seen[k].sounds_sum[2],
+              "and has the same views, and the music");
+    CHECK(g_seen[0].sounds_sum[2] != 0u, "which begins with the mission");
+    ow_trace_file_free(&tf);
+    (void)remove(path);
+    ow_sim_destroy(&sim);
+}
+
 /* What the frames of a replay sound like, for its callback */
 static uint32_t g_sums[8][2];
 
@@ -840,6 +922,7 @@ int main(void)
     test_self_replay_and_injected_divergence();
     test_recorded_mission_clock();
     test_recorded_view_key();
+    test_a_whole_player();
     test_recorded_sounds();
     printf("test_trace_replay: %d passed, %d failed\n", g_pass, g_fail);
     return (g_fail == 0) ? 0 : 1;

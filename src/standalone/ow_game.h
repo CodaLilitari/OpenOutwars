@@ -151,6 +151,9 @@ void ow_game_read_keys(ow_game *game, uint8_t keys[256]);
 void ow_game_set_audio_muted(ow_game *game, int muted);
 int  ow_game_is_audio_muted(const ow_game *game);
 
+/* How loud everything is, in per cent */
+void ow_game_set_volume(ow_game *game, int32_t percent);
+
 /* Query or signal quit (from SDL_EVENT_QUIT, ESC in direct mode, or Shell Exit). */
 int  ow_game_should_quit(const ow_game *game);
 void ow_game_request_quit(ow_game *game);

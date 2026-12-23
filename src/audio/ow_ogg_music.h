@@ -48,6 +48,9 @@ int  ow_ogg_music_create(ow_ogg_music **out_music,
                          uint32_t target_sample_rate);
 void ow_ogg_music_destroy(ow_ogg_music *m);
 
+/* Another disc, or none: what plays from the one before ends. */
+void ow_ogg_music_set_vfs(ow_ogg_music *m, const ow_vfs *vfs);
+
 /* Execute an ow_cd_audio_command (0x4F86C4) operation.
  * Returns 0 on success (or ow_cd_status for OW_CD_CMD_STATUS), negative on error. */
 int32_t ow_ogg_music_command(ow_ogg_music *m, uint32_t cmd, int32_t arg);
@@ -55,6 +58,9 @@ int32_t ow_ogg_music_command(ow_ogg_music *m, uint32_t cmd, int32_t arg);
 /* Explicit control helpers. */
 int  ow_ogg_music_open(ow_ogg_music *m);
 int  ow_ogg_music_play_track(ow_ogg_music *m, int32_t track_num, int loop);
+/* From a place in a track on, in frames of the disc, 75 a second, for so many of
+ * them, or to its end with 0. Then it stops. */
+int  ow_ogg_music_play_from(ow_ogg_music *m, int32_t track_num, uint32_t from, uint32_t frames);
 void ow_ogg_music_pause(ow_ogg_music *m);
 void ow_ogg_music_resume(ow_ogg_music *m);
 void ow_ogg_music_stop(ow_ogg_music *m);

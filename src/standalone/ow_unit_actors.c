@@ -882,6 +882,24 @@ static void ua_rules(ow_ua_member *mb, ow_hy_world *w, uint32_t *seed, ow_hy_gro
         ow_hy_laborer_tick(&mb->lab, &mb->hy, w, seed, ground, ground_user, scale);
 }
 
+/* The classes that count for the music, and as what (0x444FC4, 0x423EA8, 0x41A2A4 and
+ * so on, after what they do themselves). One without a target does not. */
+static void ua_music(const ow_hy_world *w, const ow_ua_member *mb)
+{
+    static const struct {
+        uint16_t type;
+        uint8_t  kind;
+    } KINDS[] = {{1000, 0},  {1020, 1},  {1030, 2},    {1090, 2},    {1110, 2}, {1040, 0xC}, {1060, 5},    {1070, 3},
+                 {1080, 7},  {1210, 0xB},  {1150, 0xD},  {1160, 0xD},  {1190, 8}, {1230, 9},   {1250, 0x20}, {1260, 0x1C}};
+    const ow_hy_laborer *l = &mb->lab;
+    size_t i = 0u;
+    if (w->enemy == NULL || w->listener_pos == NULL || l->hp < 1 || l->target == 0) return;
+    while (i < sizeof KINDS / sizeof KINDS[0] && KINDS[i].type != l->type) i++;
+    if (i == sizeof KINDS / sizeof KINDS[0] || (l->type == 1060 && mb->visual < 0)) return;
+    w->enemy(w->music_user, KINDS[i].kind, ow_proj_dist_approx(w->listener_pos, mb->hy.pos), l->close_range,
+             l->sight && !l->flyer);
+}
+
 int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
                void *ground_user, int32_t scale, ow_hy_world *w,
                uint32_t *seed, int32_t pos[3], int16_t ang[3])
@@ -955,6 +973,7 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
                 mb->hy.model.ang[k] = ua->vis_ang[mb->visual][k];
             if (rules) {
                 ua_rules(mb, &sw, seed, ground, ground_user, scale);
+                ua_music(&sw, mb);
                 ua->marines.left = sw.left;
                 if (mb->visual >= 0)
                     memcpy(ua->vis_ang[mb->visual], mb->hy.model.ang, sizeof mb->hy.model.ang);

@@ -13,6 +13,8 @@
 #include <string.h>
 
 #include "standalone/ow_formats.h"
+#include "standalone/ow_music.h"
+#include "standalone/ow_sim.h"
 #include "standalone/ow_unit_actors.h"
 #include "standalone/ow_units_core.h"
 
@@ -665,6 +667,16 @@ static void set_order(const ow_hy_order_view *o)
     w->order_actor = (int16_t)(g_w.s.members + MATES); /* the first of them */
 }
 
+/* What they tell the music, which has nobody else to go by here */
+static ow_sim g_listens;
+
+static void world_enemy(void *user, int32_t kind, int32_t away, int32_t range, int sees)
+{
+    ow_music_enemy((ow_sim *)user, kind, away, range, sees);
+}
+
+static void world_last_fight(void *user) { ((ow_sim *)user)->sounds.sting = 1; }
+
 static void begin_scene(void)
 {
     static ow_mis_mission mis;
@@ -738,6 +750,9 @@ static void begin_scene(void)
     w->player_pos = g_w.others[MATES + FOES].pos;
     w->player_ang = g_w.others[MATES + FOES].ang;
     w->listener_pos = g_w.player;
+    w->enemy = world_enemy;
+    w->last_fight = world_last_fight;
+    w->music_user = &g_listens;
     w->player_actor = actor_player();
     w->player_gliding = s->glides;
     w->has_mate = s->mates > 0;
@@ -1096,6 +1111,20 @@ static void flap(int32_t dt)
     g_w.flap.glide = 0;
 }
 
+static void put_music(void)
+{
+    ow_music *const m = &g_listens.music;
+    int i;
+    for (i = 0; i < 4; i++) put(m->enemies[i]);
+    put(m->big);
+    put(m->assassins);
+    put(m->flyer);
+    put(g_listens.sounds.sting);
+    memset(m->enemies, 0, sizeof m->enemies);
+    m->big = m->assassins = m->flyer = 0u;
+    g_listens.sounds.sting = 0;
+}
+
 static void put_squad(void)
 {
     ow_ua_squad *sq = &g_w.ua.squads[0];
@@ -1122,6 +1151,7 @@ static void put_squad(void)
     put(g_w.called / 2);
     put((int32_t)mix(heard, 4 * noises));
     put(noises);
+    put_music();
     put(sq->living);
     put(sq->target_kind);
     put(sq->target_index);

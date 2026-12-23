@@ -4,6 +4,7 @@
 #include "standalone/ow_ai.h"
 #include "standalone/ow_dpc_walk.h"
 #include "standalone/ow_marine.h"
+#include "standalone/ow_music.h"
 #include "standalone/ow_proj_core.h"
 #include "standalone/ow_sim.h"
 #include "standalone/ow_structures.h"
@@ -41,8 +42,7 @@ static int32_t sound_level(const char *name)
     return i;
 }
 
-/* 0xF8C2C4: the player's body, wherever somebody has carried it */
-static const int32_t *sound_his_place(const ow_sim *sim)
+const int32_t *ow_sound_his_place(const ow_sim *sim)
 {
     const ow_body_state *b = &sim->player.combat.body;
     return b->carried ? b->carried_to : sim->player.pos;
@@ -101,7 +101,7 @@ static void sound_mix(ow_sim *sim, ow_sim_audio_event *ev)
         ev->loud = loud > 99 ? 99 : loud < 0 ? 0 : loud;
         if (t >= 0xFF) s->ticks = 0;
     }
-    ev->muffled = id == 0x49 && s->level == OASIS02 && sound_his_place(sim)[2] <= -1300;
+    ev->muffled = id == 0x49 && s->level == OASIS02 && ow_sound_his_place(sim)[2] <= -1300;
 }
 
 static ow_sim_audio_event sound_request(ow_sim *sim, ow_sound_op op, int32_t id, int32_t who, int32_t volume,
@@ -150,6 +150,12 @@ void ow_sound(ow_sim *sim, int32_t id, int32_t who, int32_t volume, const int32_
     if (id == 0x88) sim->sounds.lift = 1;
     ev = sound_request(sim, OW_SOUND_BEGINS, id, who, volume, pos);
     sound_ask(sim, &ev);
+}
+
+void ow_sound_of_music(ow_sim *sim, int32_t id, int32_t volume)
+{
+    ow_sound(sim, id, OW_SOUND_NOBODY, OW_SOUND_AS_IT_IS, NULL);
+    sim->audio_events[sim->audio_event_count - 1u].music = volume;
 }
 
 void ow_sound_along(ow_sim *sim, int32_t id, int32_t who, const int32_t pos[3])
@@ -202,7 +208,7 @@ void ow_sounds_update(ow_sim *sim)
     const int32_t wings = sim->player.combat.body.glider_active != 0u;
     if (!wings) ow_sound_end(sim, 0x80, OW_SOUND_NOBODY); /* they hold nothing any more */
     if (wings != sim->sounds.wings)
-        ow_sound(sim, wings ? 0x53 : 0x6C, OW_SOUND_NOBODY, OW_SOUND_AS_IT_IS, sound_his_place(sim));
+        ow_sound(sim, wings ? 0x53 : 0x6C, OW_SOUND_NOBODY, OW_SOUND_AS_IT_IS, ow_sound_his_place(sim));
     sim->sounds.wings = wings;
 }
 
@@ -261,6 +267,7 @@ void ow_sound_event(ow_sim *sim, int mode)
         s->ticks = 0;
         s->calls = 1;
     }
+    ow_music_script(sim, mode);
 }
 
 void ow_sound_of_structure_ends(ow_sim *sim, int32_t id)
@@ -384,7 +391,10 @@ static void sound_of_structures(ow_sim *sim)
         case 0x90:
             if (q->active && !s->generator) ow_sound(sim, 0x90, who, OW_SOUND_AS_IT_IS, q->heard_at);
             break;
-        default: /* 0x8B and 0x98: only the nearest */
+        case 0x8B: /* only the nearest, but the music counts them */
+            sim->music.machines += q->active != 0;
+            break;
+        default: /* 0x98: only the nearest */
             break;
         }
     }
@@ -416,7 +426,7 @@ static void sound_of_level(ow_sim *sim)
     };
     static const int32_t HUMS[3][3] = {{137, -130, 19334}, {-20032, -23, 174}, {56, -83, 3334}}; /* 0x52BD50 */
     ow_sounds *s = &sim->sounds;
-    const int32_t *const he = sound_his_place(sim);
+    const int32_t *const he = ow_sound_his_place(sim);
     const int under = sim->player.combat.body.in_water != 0u;
     int32_t shaft[4][3] = {{-14524, -5766, -17342}, {725, -13872, -17342}, {14864, 886, -17342}, {3825, 13115, -17342}}, i;
 
@@ -508,6 +518,7 @@ void ow_sounds_frame(ow_sim *sim)
     for (i = 1u; i < OW_SOUND_SPOTS; i++)
         sound_there(sim, SPOTS[i], i != OW_SOUND_SPOTS - 2u, OW_SOUND_AS_IT_IS, s->near_by[i].there ? s->near_by[i].at : NULL);
     memset(s->near_by, 0, sizeof s->near_by);
+    ow_music_frame(sim);
     s->ticks += sim->clock.dt_ticks;
 }
 
