@@ -636,18 +636,19 @@ Both classic modes (below) have to match each of these; where the original's sof
 - **Meshes.** Triangles and quads; sprites that face the camera; and vertical sprites that turn only about z, which meshes with special ids 7308 and 7309 animate. Triangles and quads are drawn only when they look at the camera: `render_mesh` goes by the polygon's normal, as the file has it, and its first corner (`0x4D510D`), and so does the standalone (`ow_dpc_faces`). Smooth-shaded polygons light each corner from the mesh's vertex normals; some polygons carry a colour per corner instead.
 - **Textures.** 8 bits per pixel with a 256-colour palette, up to 512 × 512, in one table of 512 (`g_textures`) that each model's `.tpc` adds to. Colour 0x0000 is see-through in textures flagged for it. Textures flagged 0x80 are drawn without filtering (`d3d_set_texture_filter`, `0x4F0D8C`). Semi-transparent polygons blend in one of two modes, probably half-and-half and additive. Repeating textures wrap.
 - **Colour and fog.** Polygon colours are `0x00RRGGBB`, and the renderer blends them with the mission's fog colour (`g_fogColour`, through `0x4D9084`). The fog's distances are below.
-- **Shadows.** Only a player has one. The first of the two visuals that make him has the type `0x65` (`0x46E448`) and stands below him on the ground, turned as he is (`0x42B670`). `render_mesh` flattens that type along the world's up axis, without the polygons that look down (`0x4D7270`), and takes its levels of detail as if it were 16 times as far away. At the low detail level there are none (`0x52D1F0`). The standalone does not draw them yet.
+- **Shadows.** Only a player has one. The first of the two visuals that make him has the type `0x65` (`0x46E448`) and stands below him on the ground, turned as he is (`0x42B670`). `render_mesh` flattens that type along the world's up axis, without the polygons that look down (`0x4D7270`), and takes its levels of detail as if it were 16 times as far away. At the low detail level there are none (`0x52D1F0`). In the standalone only [the picture without a graphics card](#the-same-picture-without-a-graphics-card) has them so far.
 - **The view** is 70° wide, with square pixels, and lies above the panel while that is shown ([The player's camera](reverse-engineering.md#the-players-camera)).
-- **Still to read:** what the other detail settings below switch; how the software renderer applies its fog factors; the lantern and sensor degradation; the lighting for smooth shading; and the 2D layer for menus, the HUD and movies. (Opcode 15's data turned out to be collision, not rendering: a heightfield, in [data-files.md](data-files.md#other-formats-preliminary).)
+- **Still to read:** sensor degradation; the Direct3D path's lighting for smooth shading, of which the software renderer takes no notice; and the 2D layer for menus, the HUD and movies. (Opcode 15's data turned out to be collision, not rendering: a heightfield, in [data-files.md](data-files.md#other-formats-preliminary).)
 
 ### Fog, clip range and detail level
 
 When a mission starts (`0x48B728`), the game hands the `.MIS` atmosphere block ([data-files.md](data-files.md)) to the renderer:
 
-- **Fog** is on only when both the mission's Fog On byte and the player's Fog Enabled setting are: mission start reloads the settings (`0x46D580`), which AND the two (`0x46D6A5`). Each colour channel's fog power p, clamped to at most 1, becomes a factor 2/p (`0x48B810`). The software renderer keeps the three factors (`0x52D41C` to `0x52D424`), so each channel can fog at its own rate. The Direct3D path keeps only their sum divided by 6, the mean of 1/p (`0x52D2B4`, set at `0x4E7F2C`), and sets its fog end to the fog range divided by that mean (`0x4E7EA8`): a power of 1 ends the fog at the range and a power of 0.5 at half of it.
+- **Fog** is on only when both the mission's Fog On byte and the player's Fog Enabled setting are: mission start reloads the settings (`0x46D580`), which AND the two (`0x46D6A5`). Each colour channel's fog power p, clamped to at most 1, becomes a factor 2/p (`0x48B810`). The software renderer keeps the three factors (`0x52D41C` to `0x52D424`), so each channel can fog at its own rate. It does no arithmetic with colours while it draws: `tpc_load` keeps every palette 32 times (`0x4FEE24`, `0x4FE838`), 16 of them brighter and brighter for lights and 16 in more and more fog, and a polygon says which one a dot takes. The Direct3D path keeps only their sum divided by 6, the mean of 1/p (`0x52D2B4`, set at `0x4E7F2C`), and sets its fog end to the fog range divided by that mean (`0x4E7EA8`): a power of 1 ends the fog at the range and a power of 0.5 at half of it.
 - **The fog range and clip range** are scaled by the detail level, below. The clip range is then cut to a whole number and kept as a float (`0x4D4DEC`, `0x52D1D8`). `render_mesh` copies it into its draw state beside the constant 0.1 (`0x4D5592`), which suggests the far and near planes.
 - **The background colour** goes to `0x4E1C1C` (`0x435880`).
-- **The lantern and sensor degradation** are read by game code (lantern `0x42ED4B` and `0x42B72A`, sensors `0x472BF9` and `0x473420`) that is not followed yet.
+- **The lantern** is a light that goes where the player goes (`0x42ED46`, `0x42B6E4`), in a mission that has a range and an intensity for it: Anub04 and ANUB05. A key (the action `0x56`, on L) turns it off and on again. Where it shines, no other light does.
+- **Sensor degradation** is read by game code (`0x472BF9` and `0x473420`) that is not followed yet.
 
 **Detail level.** The setup screen keeps the player's choice at `0xA04628`, 0 to 2, and saves 2 minus it as the registry value `Detail Level` under HKEY_LOCAL_MACHINE (`0x4B9BEC`). At 2, fog and clip reach their full ranges and levels of detail switch furthest out, so 2 draws the most. `0x46CFF4` also switches it during play, on what look like three key bindings (`0x46D0C2`). Mission start applies the level from `0xA04628`, then again from the registry when it reloads the settings. Each level has one function that sets the following:
 
@@ -662,7 +663,30 @@ When a mission starts (`0x48B728`), the game hands the `.MIS` atmosphere block (
 | `0x52D2A4` | 0 | 0 | 1 | `0x4E6E88` |
 | `0x52D42C` | 1 | 1 | 0 | the software rasteriser (`0x4FBF38` and three others) |
 
-What the last six rows switch is not read yet, but for the shadows.
+The last six rows switch these. Below 2, a polygon that is farther away than the float says has no texture. At 0 there is no sky and no shadow. Lights near by count only at 2 (`0x4E6E88` looks for them). And below 2 the software renderer lays its textures on in a simpler way. The port has all of that only as it is at 2.
+
+### The same picture without a graphics card
+
+`src/standalone/ow_classic.c` makes the software renderer's picture dot by dot, at the high detail level. **No mode shows it yet**: the classic modes below still draw with the graphics card, in the standalone's own way. Five parts make it, and each header names the original's routines that it follows:
+
+| Part | What it does |
+| --- | --- |
+| `ow_picture.c` | goes through the level, the sky, all who are in it, the shots, the player and his shadow, and what smokes and burns, in the order of the original's frame (`0x47A81D` to `0x47AAAF` in `mission_run`) |
+| `ow_scene.c` | keeps the meshes in view: no more than 1,000, with no more than 400 matrices |
+| `ow_mesh.c` | makes polygons of them, cuts them off at the edges of the picture, and sorts them by distance into 4,096 steps |
+| `ow_textures.c` | has every palette 32 times, in every light and fog |
+| `ow_tiles.c` | draws the nearest polygon first, in tiles of 8 × 8 dots. Each tile remembers which of its dots are still free, so no dot gets a colour twice |
+
+What hangs in the air is there with them:
+
+- **Clouds and lights** (`ow_effects.c`). There are 100 clouds (`0x6488F8`) and 16 lights (`0x1329050`), and who finds no free place gets none. Their pictures are the level's own: some of its models have numbers that say what they are for (`0x420B00`). Four more models are put somewhere when something happens (`0x433DC0`): two where a Hydran has burst, one where a tower falls, and what flies off a dying player.
+- **What a shot looks like** (`ow_looks.c`), by its weapon: a streak, a model of the level's file or a glow, and behind it smoke, a ribbon or lightning. Most give light. The original makes no shot for which there is no free streak, model, glow or lightning.
+- **Pieces.** What breaks flies apart in eight of them (`0x4E427C`). Which one a polygon goes with is a number that the game writes into it when it loads the files (`0x4E59C8`), counting from 0 to 7 again and again: through the level first, and then through the units' files in the order of the mission's list (`ow_dpc_walk_numbers`).
+- **Random numbers.** Smoke, glows and lightning take some with every picture, whether anybody looks at them or not. The panel takes 5 to 14 more after that (`0x4725CC`), which the port does not do yet.
+
+**How it was compared** (23 December). The original plays under emulation in its software renderer, with made-up keys ([Whole missions](reverse-engineering.md#whole-missions)): all 27 missions of the campaign, two ways to play in each, 221 or 241 updates long. After every update the clouds, lights, streaks, models, glows, smokes, ribbons, impacts, pieces and what lies about were read from its memory. In all 54 plays the port has the same, update by update. From 183 frames of these plays the polygons that the original gives to its rasteriser were kept as well. Drawn by the same `ow_tiles.c`, the port's own polygons make the same picture in all 183, dot for dot. In 14 of them a few polygons still differ that are not to be seen. `ow_tiles.c` itself was checked in five frames of Mik01 and OASIS1: from the original's polygons it makes the original's picture, with no dot that is not the same.
+
+The programs for that are on the branch `red/picture-programs`. They are rough, they read the original's memory, and what they write holds the game's pictures, so none of it may be committed. A tool, and tests that need no game files, are still to come.
 
 Model decoding can be checked before any renderer exists: `tools/dpc_tool.py --obj` exports a model or level with its textures, and `tools/obj_preview.py` draws the export to a PNG.
 
@@ -680,7 +704,7 @@ Game code talks only to our renderer interface, never to a backend, so the secon
 The original has two renderers, a software one and a Direct3D one, and they don't draw the same picture. So classic mode comes in two versions, one for each (decided with Andrei, 9 December). They are settings of our one renderer, not two renderers: each way the original's two paths differ becomes a switch, traced to its address.
 
 - **Classic: Direct3D** follows the hardware path: one fog rate, the mean over the three colour channels, and filtered textures except those flagged 0x80. In 1998 this path's look also depended on each player's card and driver, so this version means the path's rules on today's hardware, not one exact picture.
-- **Classic: Software** follows the software rasteriser (`0x4FBF38` and the functions around it): a fog rate for each colour channel, and whatever else it does differently, which is still to read. A software renderer draws the same pixels on every machine, so this version is the better target for automated screenshot comparisons with the original.
+- **Classic: Software** follows the software rasteriser (`0x4FBF38` and the functions around it): a fog rate for each colour channel, and whatever else it does differently. All of that [is ported](#the-same-picture-without-a-graphics-card) and is to be shown in this mode next. A software renderer draws the same pixels on every machine, so this version is the better target for automated screenshot comparisons with the original.
 
 Both versions share the rest:
 
