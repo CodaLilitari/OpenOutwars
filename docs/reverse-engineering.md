@@ -486,7 +486,7 @@ From the side to behind him it goes round, three degrees `a` for each place: str
 ### The port's own
 
 - The mixer makes 44,100 frames a second, as many as the disc has and twice as many as the original. The filters are the library's all the same (`src/audio/ow_side_filter.c`): each has two halves that take turns.
-- It reckons with fractions. The library has whole numbers, and what the last part of its filters leaves over each time adds a slow wave of up to some hundreds of 32,768 to what it makes. A sound that moves changes with each frame, and not in steps of eight.
+- It reckons with fractions. The library has whole numbers, and what the last part of its filters leaves over each time adds a faint rumble to what it makes, most of it below 200 Hz and at most some hundreds of 32,768. A sound that moves changes with each frame, and not in steps of eight.
 - The browser has no samples yet. It gets the requests as JSON and makes a tone of its own for each sort of sound.
 - The browser has no music.
 - The disc is the real one here, with 31 tracks, and files play without one as well.
