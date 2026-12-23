@@ -130,27 +130,25 @@ static void test_source_position_and_stereo_pan(void)
     OW_ASSERT(near_f(pos[0], 0.0f, 1e-6f));
     ow_qmix_compute_polar(&l, pos, &polar);
     OW_ASSERT(near_f(polar.distance, 1.0f, 1e-6f));
-    OW_ASSERT(near_f(polar.pan, -1.0f, 1e-5f)); /* Hard left */
-    OW_ASSERT(near_f(polar.gain_l, 1.0f, 1e-5f));
-    OW_ASSERT(near_f(polar.gain_r, 0.0f, 1e-5f));
+    OW_ASSERT_EQ_INT(polar.degrees, -90); /* to the left */
+    OW_ASSERT(polar.ways[OW_QMIX_LEFT] == 1.0f && polar.ways[OW_QMIX_RIGHT] == 0.0f);
 
     /* Source at x=+4800 (+2.0) -> delta = (+1, 0, 0) == right_unit (hard right) */
     pkt.pos[0] = 4800;
     ow_qmix_source_position(&l, &pkt, pos);
     ow_qmix_compute_polar(&l, pos, &polar);
     OW_ASSERT(near_f(polar.distance, 1.0f, 1e-6f));
-    OW_ASSERT(near_f(polar.pan,  1.0f, 1e-5f));
-    OW_ASSERT(near_f(polar.gain_l, 0.0f, 1e-5f));
-    OW_ASSERT(near_f(polar.gain_r, 1.0f, 1e-5f));
+    OW_ASSERT_EQ_INT(polar.degrees, 90);
+    OW_ASSERT(polar.ways[OW_QMIX_LEFT] == 0.0f && polar.ways[OW_QMIX_RIGHT] == 1.0f);
 
-    /* Source directly ahead -> pan=0, equal L/R */
+    /* Source directly ahead -> as much on both sides */
     pkt.pos[0] = 2400;
     pkt.pos[2] = 7200;
     ow_qmix_source_position(&l, &pkt, pos);
     ow_qmix_compute_polar(&l, pos, &polar);
     OW_ASSERT(near_f(polar.distance, 3.0f, 1e-6f));
-    OW_ASSERT(near_f(polar.pan, 0.0f, 1e-5f));
-    OW_ASSERT(near_f(polar.gain_l, polar.gain_r, 1e-5f));
+    OW_ASSERT_EQ_INT(polar.degrees, 0);
+    OW_ASSERT(polar.ways[OW_QMIX_LEFT] == 0.7f && polar.ways[OW_QMIX_RIGHT] == 0.7f);
 }
 
 static void test_volume_and_dual_rolloff(void)
@@ -229,8 +227,7 @@ static void test_volume_and_dual_rolloff(void)
 
 /* What QMIXER.DLL itself makes of a tone, by tools/emulate_mixer.py: from ahead and
  * a little to the side, at most as near as the program has it (159), and far away.
- * Ours goes by the angle alone. The library filters the farther side of what comes
- * from beyond 30 degrees, which ours does not do yet. */
+ * What goes through its filters is in test_audio_mixer.c. */
 static void test_as_the_library_has_it(void)
 {
     static const struct {
@@ -269,8 +266,8 @@ static void test_as_the_library_has_it(void)
         ow_qmix_source_position(&l, &pkt, pos);
         ow_qmix_compute_polar(&l, pos, &polar);
         OW_ASSERT_EQ_INT(ow_qmix_compute_volume(65534, 32767, 32767, &pkt, polar.distance, &res), 1);
-        OW_ASSERT(near_f(res.linear_gain * polar.gain_l, heard[i].left, heard[i].place[0] != 0 ? 0.12f : 0.008f));
-        OW_ASSERT(near_f(res.linear_gain * polar.gain_r, heard[i].right, heard[i].place[0] != 0 ? 0.12f : 0.008f));
+        OW_ASSERT(near_f(res.linear_gain * polar.ways[OW_QMIX_LEFT], heard[i].left, 0.0035f));
+        OW_ASSERT(near_f(res.linear_gain * polar.ways[OW_QMIX_RIGHT], heard[i].right, 0.0035f));
     }
 }
 

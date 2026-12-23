@@ -1132,15 +1132,18 @@ static void test_against_the_program(const ow_vfs *vfs)
 /* ---- the mixer ------------------------------------------------------------ */
 
 #if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
+/* what the mixer makes in a thirtieth of a second, and in a three hundredth */
+enum { FRAMES = OW_AUDIO_MIX_RATE / 30u, FEW = OW_AUDIO_MIX_RATE / 300u };
+
 static ow_audio_ctx *g_audio;
 static ow_audio_bridge *g_bridge;
 
 /* A thirtieth of a second goes by. Returns how many channels play. */
 static int plays(ow_sim *sim, int frames)
 {
-    static float mixed[2 * 1600];
+    static float mixed[2 * FRAMES];
     (void)ow_audio_bridge_sync(g_bridge, sim, g_audio, 33u);
-    while (frames-- > 0) ow_audio_mix_frames(g_audio, mixed, 1600u);
+    while (frames-- > 0) ow_audio_mix_frames(g_audio, mixed, FRAMES);
     return 20 - ow_audio_available_channels(g_audio);
 }
 
@@ -1294,18 +1297,18 @@ static void pair_goes_on(pair *p)
 }
 
 /* A thirtieth of a second of a mixer: how loud it is on the left (0) and on the right */
-static void listens(ow_audio_ctx *audio, float mixed[2 * 1600], double loud[2])
+static void listens(ow_audio_ctx *audio, float mixed[2 * FRAMES], double loud[2])
 {
     int i;
-    ow_audio_mix_frames(audio, mixed, 1600u);
+    ow_audio_mix_frames(audio, mixed, FRAMES);
     loud[0] = loud[1] = 0.0;
-    for (i = 0; i < 2 * 1600; i++) loud[i % 2] += fabs((double)mixed[i]);
+    for (i = 0; i < 2 * FRAMES; i++) loud[i % 2] += fabs((double)mixed[i]);
 }
 
 /* Both should play the same. Returns how loud that is. */
 static double pair_plays(pair *p)
 {
-    static float one[2 * 1600], other[2 * 1600];
+    static float one[2 * FRAMES], other[2 * FRAMES];
     double loud[2];
     listens(p->told, other, loud);
     listens(p->asked, one, loud);
@@ -1391,7 +1394,7 @@ static void test_what_the_mixer_gets(void)
 /* What is near is louder than what is far, and what is on the right is on the right. */
 static void test_near_and_right(void)
 {
-    static float mixed[2 * 1600];
+    static float mixed[2 * FRAMES];
     double was = 1e9, loud[2];
     pair p;
     ow_sim *sim;
@@ -1469,12 +1472,12 @@ static void test_how_many_at_once(void)
  * loud as that. The disc is not there. */
 static void test_the_music(void)
 {
-    static float mixed[2 * 1600];
+    static float mixed[2 * FRAMES];
     const float sample = 0x1010 / 32768.0f;
     double loud[2];
     pair p;
     ow_sim *sim;
-    int i, frame, alone = 0;
+    int i, frame, alone = 0, still = 0;
     pair_begins(&p);
     sim = p.s->sim;
     sim->mission.atmo_raw.cd_track             = 0x13;
@@ -1496,11 +1499,12 @@ static void test_the_music(void)
         OW_ASSERT_EQ_INT(ow_audio_file_is_playing(p.asked, OW_AUDIO_FILE_AROUND), 1);
         if (m->now == OW_MUSIC_CALM) want += 0.7f * sample * (float)m->file_loud / 127.0f;
         want += 0.7f * sample * (float)m->around_loud / 127.0f;
-        for (i = 0; i < 2 * 1600; i++) off = fmaxf(off, fabsf(mixed[i] - want));
-        if (frame > 0 && plays(sim, 0) == 0) { /* nothing else is heard */
+        for (i = 0; i < 2 * FRAMES; i++) off = fmaxf(off, fabsf(mixed[i] - want));
+        if (frame > 0 && still && plays(sim, 0) == 0) { /* nothing else is heard, nor what a filter has left of it */
             OW_ASSERT(off < 2e-3f);
             alone++;
         }
+        still = plays(sim, 0) == 0;
         if (frame == 90 || frame == 290) OW_ASSERT(m->now == OW_MUSIC_CALM && m->file_loud > 60);
         if (frame == 190) OW_ASSERT_EQ_INT(m->now, OW_MUSIC_FIGHT);
     }
@@ -1519,7 +1523,7 @@ static void test_the_music(void)
         OW_ASSERT_EQ_U32(sim->music.file_starts - starts, frame == 0 || frame == 20);
         ow_audio_bridge_menu(p.bridge, sim, p.asked, 33u);
         listens(p.asked, mixed, loud);
-        for (i = frame % 20 == 0 ? 200 : 0; i < 2 * 1600; i++) off = fmaxf(off, fabsf(mixed[i] - want)); /* once it has begun */
+        for (i = frame % 20 == 0 ? 200 : 0; i < 2 * FRAMES; i++) off = fmaxf(off, fabsf(mixed[i] - want)); /* once it has begun */
         OW_ASSERT(off < 2e-3f);
         OW_ASSERT_EQ_INT(ow_audio_file_is_playing(p.asked, OW_AUDIO_FILE_MUSIC), wants != OW_MUSIC_SILENCE);
         OW_ASSERT_EQ_INT(ow_audio_file_is_playing(p.asked, OW_AUDIO_FILE_AROUND), 0);
@@ -1530,7 +1534,7 @@ static void test_the_music(void)
     for (i = 0; i < 3; i++) {
         ow_audio_set_loud(p.asked, 0.5f * (float)(i + 1));
         listens(p.asked, mixed, loud);
-        OW_ASSERT(fabsf(mixed[3000] - (i == 0 ? 0.5f : 1.0f) * 0.7f * sample * 69.0f / 127.0f) < 1e-3f);
+        OW_ASSERT(fabsf(mixed[FRAMES] - (i == 0 ? 0.5f : 1.0f) * 0.7f * sample * 69.0f / 127.0f) < 1e-3f);
     }
     ow_music_menu(sim, OW_MUSIC_SILENCE);
     /* They click, once more when that is over. */
@@ -1539,7 +1543,7 @@ static void test_the_music(void)
         ow_audio_bridge_menu(p.bridge, sim, p.asked, 33u);
         listens(p.asked, mixed, loud);
         OW_ASSERT(loud[0] > 100.0 && loud[1] > 100.0);
-        for (frame = 0; frame < 40; frame++) ow_audio_mix_frames(p.asked, mixed, 1600u);
+        for (frame = 0; frame < 40; frame++) ow_audio_mix_frames(p.asked, mixed, FRAMES);
         ow_audio_bridge_menu(p.bridge, sim, p.asked, 33u);
         listens(p.asked, mixed, loud);
         OW_ASSERT(loud[0] + loud[1] == 0.0);
@@ -1583,7 +1587,7 @@ static void test_the_music(void)
 /* The folder can come after the mixer, and be another one later. What has played from it ends with it. */
 static void test_another_folder(void)
 {
-    static float mixed[2 * 1600];
+    static float mixed[2 * FRAMES];
     char file[OW_VOICE_FILE];
     double loud[2];
     ow_audio_ctx *audio = NULL;
@@ -1620,9 +1624,9 @@ static void test_another_folder(void)
 /* A three hundredth of a second goes by. Which voice is heard, by its length: 0 for none. */
 static uint32_t speaks(ow_sim *sim)
 {
-    static float mixed[2 * 160];
+    static float mixed[2 * FEW];
     const ow_sound_buffer *voice;
-    ow_audio_mix_frames(g_audio, mixed, 160u);
+    ow_audio_mix_frames(g_audio, mixed, FEW);
     (void)ow_audio_bridge_sync(g_bridge, sim, g_audio, 3u);
     voice = ow_audio_get_voice_buffer(g_audio, 600);
     return voice != NULL && !ow_audio_voice_is_done(g_audio) ? voice->frame_count : 0u;
@@ -1632,7 +1636,7 @@ static uint32_t as_long(int32_t number, int she)
 {
     char file[OW_VOICE_FILE];
     (void)ow_voice_file(number, she, file);
-    return (uint32_t)(((uint64_t)made_up_length(file) * 48000u + RATE - 1u) / RATE);
+    return (uint32_t)(((uint64_t)made_up_length(file) * OW_AUDIO_MIX_RATE + RATE - 1u) / RATE);
 }
 
 /* The right one speaks, one after the other, and of too many the last sixteen. */
@@ -1652,8 +1656,8 @@ static void test_who_speaks(void)
         for (gap = 0; gap < 5 && i <= VOICES;) {
             heard_now = speaks(sim);
             gap       = heard_now != 0u ? 0 : gap + 1;
-            if (heard_now == 0u || (heard_now == last && left > 160u)) {
-                left = left > 160u ? left - 160u : 0u;
+            if (heard_now == 0u || (heard_now == last && left > FEW)) {
+                left = left > FEW ? left - FEW : 0u;
                 continue;
             }
             OW_ASSERT(i < VOICES);
@@ -1674,9 +1678,9 @@ static void test_who_speaks(void)
     OW_ASSERT(speaks(sim) != 0u);
     { /* It is heard straight ahead, wherever he is: 0.7 of it on each side */
         const ow_sound_buffer *const voice = ow_audio_get_voice_buffer(g_audio, 600);
-        float mixed[2 * 160], most = 0.0f, off = 0.0f;
-        ow_audio_mix_frames(g_audio, mixed, 160u);
-        for (i = 0; i < 160; i++) {
+        float mixed[2 * FEW], most = 0.0f, off = 0.0f;
+        ow_audio_mix_frames(g_audio, mixed, FEW);
+        for (i = 0; i < FEW; i++) {
             const float want = 0.7f * voice->samples[voice->channels * i];
             most = fmaxf(most, fabsf(want));
             off  = fmaxf(off, fmaxf(fabsf(mixed[2 * i] - want), fabsf(mixed[2 * i + 1] - want)));
@@ -1690,7 +1694,7 @@ static void test_who_speaks(void)
 /* A thirtieth of a second of the mission's music, which should be what the other mixer plays */
 static float the_disc_goes_on(ow_sim *sim, ow_audio_ctx *audio, ow_audio_bridge *bridge, ow_audio_ctx *other)
 {
-    static float one[2 * 1600], two[2 * 1600];
+    static float one[2 * FRAMES], two[2 * FRAMES];
     float off = 0.0f;
     int i;
     sim->clock.dt_ticks = 2;
@@ -1698,9 +1702,9 @@ static float the_disc_goes_on(ow_sim *sim, ow_audio_ctx *audio, ow_audio_bridge 
     ow_music_frame(sim);
     sim->audio_event_count = 0u;
     (void)ow_audio_bridge_sync(bridge, sim, audio, 33u);
-    ow_audio_mix_frames(audio, one, 1600u);
-    ow_audio_mix_frames(other, two, 1600u);
-    for (i = 0; i < 2 * 1600; i++) off = fmaxf(off, fabsf(one[i] - two[i]));
+    ow_audio_mix_frames(audio, one, FRAMES);
+    ow_audio_mix_frames(other, two, FRAMES);
+    for (i = 0; i < 2 * FRAMES; i++) off = fmaxf(off, fabsf(one[i] - two[i]));
     return off;
 }
 
@@ -1772,7 +1776,7 @@ static void test_the_disc(const ow_vfs *vfs)
     /* Half as loud is half of it. It ends with its folder, and is there again with that. */
     ow_audio_set_vfs(audio, vfs);
     for (i = 0; i < 3; i++) {
-        static float one[2 * 1600], two[2 * 1600];
+        static float one[2 * FRAMES], two[2 * FRAMES];
         float most = 0.0f, off = 0.0f;
         int k;
         ow_audio_set_vfs(other, i == 1 ? NULL : vfs);
@@ -1780,9 +1784,9 @@ static void test_the_disc(const ow_vfs *vfs)
         OW_ASSERT_EQ_INT(ow_audio_disc_play(other, 26, 750u, 0u) == 0, i != 1);
         ow_audio_disc_loud(audio, 0.25f);
         ow_audio_disc_loud(other, 0.5f);
-        ow_audio_mix_frames(audio, one, 1600u);
-        ow_audio_mix_frames(other, two, 1600u);
-        for (k = 0; k < 2 * 1600; k++) {
+        ow_audio_mix_frames(audio, one, FRAMES);
+        ow_audio_mix_frames(other, two, FRAMES);
+        for (k = 0; k < 2 * FRAMES; k++) {
             most = fmaxf(most, fabsf(one[k]));
             off  = fmaxf(off, fabsf(two[k] - (i == 1 ? 0.0f : 2.0f * one[k])));
         }

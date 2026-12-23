@@ -31,17 +31,20 @@ typedef struct ow_qmix_listener_state {
      * one is its second, turned round. */
     float   front[3];      /* basis row 2 / 4096.0, fallback (0, 0, 1) */
     float   up[3];         /* -basis row 1 / 4096.0, fallback (0, -1, 0) */
-    float   front_unit[3]; /* Normalized */
+    float   front_unit[3]; /* Normalized, and turned until it stands on up: the library takes that one as it is */
     float   up_unit[3];    /* Normalized */
     float   right_unit[3]; /* Normalized cross(front_unit, up_unit): the library's space is right-handed */
     int32_t used_fallback; /* 1 if the row that goes down was (0,0,0) */
 } ow_qmix_listener_state;
 
+/* The ways that a sound takes to the ears: straight to the left one and to the right
+ * one, and to each through its filter (ow_side_filter.h) */
+enum { OW_QMIX_LEFT, OW_QMIX_RIGHT, OW_QMIX_FAR_LEFT, OW_QMIX_FAR_RIGHT, OW_QMIX_WAYS };
+
 typedef struct ow_qmix_polar {
-    float distance;  /* Euclidean distance in QMixer world meters */
-    float pan;       /* Stereo pan in [-1.0 (left), +1.0 (right)] */
-    float gain_l;    /* Equal-power left channel gain */
-    float gain_r;    /* Equal-power right channel gain */
+    float   distance; /* Euclidean distance in QMixer world meters */
+    int32_t degrees;  /* around him: 0 ahead, 90 to the right, -90 to the left, 180 or -180 behind */
+    float   ways[OW_QMIX_WAYS]; /* how much of the sound takes each */
 } ow_qmix_polar;
 
 typedef struct ow_qmix_volume_result {
@@ -52,7 +55,7 @@ typedef struct ow_qmix_volume_result {
     float    dm_max_dist;          /* 4294967295.0f when max_dist == -1 */
     float    dm_scale;             /* pkt->scale_f32 when max_dist == -1 */
     float    dm_atten;             /* Continuous attenuation [0..1] for distance mapping */
-    float    linear_gain;          /* Normalized [0..1] gain for SDL3 float32 mixer */
+    float    linear_gain;          /* what is heard of it straight ahead, 0 to 1 */
     uint32_t scaled_dist_trunc;    /* trunc(polar_dist * 300.0) when max_dist != -1 */
 } ow_qmix_volume_result;
 
@@ -89,7 +92,14 @@ void ow_qmix_source_position(const ow_qmix_listener_state *listener,
                              const ow_p3_sound_packet *pkt,
                              float out_pos[3]);
 
-/* Polar distance and stereo pan from listener basis right vector. */
+/* How much of a sound takes which way when it comes from there: the table at 0x1801B688
+ * in QMIXER.DLL, which has a place for every six degrees, and 0x180089B0, which finds it. */
+void ow_qmix_ways(int32_t degrees, float ways[OW_QMIX_WAYS]);
+
+/* How much is left of what is so far away with a distance mapping (QSWaveMixSetDistanceMapping) */
+float ow_qmix_fades(float distance, float near_by, float fades);
+
+/* How far away it is, from which side it comes, and what that makes of it. */
 void ow_qmix_compute_polar(const ow_qmix_listener_state *listener,
                            const float src_pos[3],
                            ow_qmix_polar *out_polar);

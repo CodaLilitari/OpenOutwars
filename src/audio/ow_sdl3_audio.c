@@ -1,4 +1,5 @@
 #include "audio/ow_audio.h"
+#include "audio/ow_side_filter.h"
 #include "audio/ow_wav_stream.h"
 
 #include <SDL3/SDL.h>
@@ -22,9 +23,17 @@ typedef struct ow_channel_voice {
     int16_t  base_vol;
     int16_t  entry_scale;
     uint32_t cursor;
-    float    gain_l;
-    float    gain_r;
+    float    place[3]; /* in the library's measure */
+    float    loud;     /* as the program has it, before the library's part */
+    float    now[OW_QMIX_WAYS], then[OW_QMIX_WAYS]; /* how much of it takes which way, and soon will, */
+    uint32_t until;    /* after so many frames */
 } ow_channel_voice;
+
+/* How a sound on that channel fades with its distance. The program tells the library
+ * only for most sounds, and then it stays. */
+typedef struct ow_channel_map {
+    float near_by, fades;
+} ow_channel_map;
 
 typedef struct ow_2d_voice {
     int             loaded;
@@ -61,6 +70,8 @@ struct ow_audio_ctx {
     int              has_pending_listener;
 
     ow_channel_voice ch_voices[OW_QMIX_MAX_3D_CHANNELS];
+    ow_channel_map   ch_maps[OW_QMIX_MAX_3D_CHANNELS];
+    ow_side_filter   far_side[2]; /* to the left ear and to the right one */
     ow_2d_voice      voices_2d[OW_QMIX_MAX_2D_SLOTS];
     int32_t          active_voice_idx;
 };
@@ -107,60 +118,80 @@ static void unload_bank_locked(ow_audio_ctx *ctx, uint32_t bank_slot)
     memset(lb, 0, sizeof(*lb));
 }
 
+enum { CHUNK_FRAMES = 512 };
+
+/* The next frames of a sound, straight to the ears and into what goes through the filters */
+static void mix_channel_locked(ow_channel_voice *cv, const ow_sound_buffer *sb, float *out_stereo_f32,
+                               float far_side[2][CHUNK_FRAMES], uint32_t num_frames)
+{
+    const float each = cv->until > 0u ? 1.0f / (float)cv->until : 0.0f;
+    float by[OW_QMIX_WAYS];
+    uint32_t f, k;
+    for (k = 0; k < OW_QMIX_WAYS; ++k) {
+        by[k] = (cv->then[k] - cv->now[k]) * each;
+    }
+    for (f = 0; f < num_frames; ++f) {
+        float sample;
+        if (cv->cursor >= sb->frame_count) {
+            if (!cv->loop) {
+                cv->playing  = 0;
+                cv->finished = 1;
+                return;
+            }
+            cv->cursor = 0u;
+        }
+        if (sb->channels == 1u) {
+            sample = sb->samples[cv->cursor];
+        } else {
+            sample = 0.5f * (sb->samples[cv->cursor * 2u + 0u] + sb->samples[cv->cursor * 2u + 1u]);
+        }
+        cv->cursor++;
+        out_stereo_f32[f * 2u + 0u] += sample * cv->now[OW_QMIX_LEFT];
+        out_stereo_f32[f * 2u + 1u] += sample * cv->now[OW_QMIX_RIGHT];
+        far_side[0][f] += sample * cv->now[OW_QMIX_FAR_LEFT];
+        far_side[1][f] += sample * cv->now[OW_QMIX_FAR_RIGHT];
+        if (cv->until > 0u) {
+            cv->until--;
+            for (k = 0; k < OW_QMIX_WAYS; ++k) {
+                cv->now[k] = cv->until > 0u ? cv->now[k] + by[k] : cv->then[k];
+            }
+        }
+    }
+}
+
+static void mix_channels_locked(ow_audio_ctx *ctx, float *out_stereo_f32, uint32_t num_frames)
+{
+    float far_side[2][CHUNK_FRAMES];
+    uint32_t i;
+    memset(far_side, 0, sizeof(far_side));
+    for (i = 0; i < OW_QMIX_MAX_3D_CHANNELS; ++i) {
+        ow_channel_voice *cv = &ctx->ch_voices[i];
+        const ow_loaded_bank *lb = cv->bank_slot < OW_AUDIO_MAX_BANKS ? &ctx->banks[cv->bank_slot] : NULL;
+        if (!cv->playing || cv->finished) {
+            continue;
+        }
+        if (!lb || !lb->loaded || cv->wave_idx >= lb->wave_count || !lb->wave_bufs[cv->wave_idx].samples ||
+            lb->wave_bufs[cv->wave_idx].frame_count == 0u) {
+            cv->playing  = 0;
+            cv->finished = 1;
+            continue;
+        }
+        mix_channel_locked(cv, &lb->wave_bufs[cv->wave_idx], out_stereo_f32, far_side, num_frames);
+    }
+    for (i = 0; i < 2u; ++i) {
+        ow_side_filter_run(&ctx->far_side[i], far_side[i], out_stereo_f32 + i, num_frames);
+    }
+}
+
 static void mix_frames_locked(ow_audio_ctx *ctx, float *out_stereo_f32, uint32_t num_frames)
 {
     uint32_t i, f;
 
     memset(out_stereo_f32, 0, (size_t)num_frames * 2u * sizeof(float));
 
-    /* 1. Mix up to 20 physical 3D QMixer channels */
-    for (i = 0; i < OW_QMIX_MAX_3D_CHANNELS; ++i) {
-        ow_channel_voice *cv = &ctx->ch_voices[i];
-        const ow_loaded_bank *lb;
-        const ow_sound_buffer *sb;
-
-        if (!cv->playing || cv->finished) {
-            continue;
-        }
-        if (cv->bank_slot >= OW_AUDIO_MAX_BANKS) {
-            cv->playing = 0;
-            cv->finished = 1;
-            continue;
-        }
-        lb = &ctx->banks[cv->bank_slot];
-        if (!lb->loaded || cv->wave_idx >= lb->wave_count) {
-            cv->playing = 0;
-            cv->finished = 1;
-            continue;
-        }
-        sb = &lb->wave_bufs[cv->wave_idx];
-        if (!sb->samples || sb->frame_count == 0u) {
-            cv->playing = 0;
-            cv->finished = 1;
-            continue;
-        }
-
-        for (f = 0; f < num_frames; ++f) {
-            float sample;
-            if (cv->cursor >= sb->frame_count) {
-                if (cv->loop) {
-                    cv->cursor = 0u;
-                } else {
-                    cv->playing  = 0;
-                    cv->finished = 1;
-                    break;
-                }
-            }
-            if (sb->channels == 1u) {
-                sample = sb->samples[cv->cursor];
-            } else {
-                sample = 0.5f * (sb->samples[cv->cursor * 2u + 0u] +
-                                 sb->samples[cv->cursor * 2u + 1u]);
-            }
-            out_stereo_f32[f * 2u + 0u] += sample * cv->gain_l;
-            out_stereo_f32[f * 2u + 1u] += sample * cv->gain_r;
-            cv->cursor++;
-        }
+    /* 1. The sounds of up to 20 channels that come from somewhere */
+    for (f = 0; f < num_frames; f += CHUNK_FRAMES) {
+        mix_channels_locked(ctx, out_stereo_f32 + 2u * f, num_frames - f < CHUNK_FRAMES ? num_frames - f : CHUNK_FRAMES);
     }
 
     /* 2. Mix active 2D voice / ambient slots */
@@ -272,6 +303,7 @@ int ow_audio_create(ow_audio_ctx **out_ctx, const ow_audio_config *cfg)
     ow_audio_config def;
     const ow_audio_config *c;
     ow_audio_ctx *ctx;
+    int i;
 
     if (!out_ctx) {
         return -1;
@@ -294,6 +326,16 @@ int ow_audio_create(ow_audio_ctx **out_ctx, const ow_audio_config *cfg)
     ctx->mix_rate         = (c->mix_rate > 0u) ? c->mix_rate : OW_AUDIO_MIX_RATE;
     ctx->active_voice_idx = -1;
     ow_qmix_pool_init(&ctx->pool);
+    for (i = 0; i < 2; ++i) {
+        if (ow_side_filter_init(&ctx->far_side[i], i, ctx->mix_rate) != 0) {
+            free(ctx);
+            return -1;
+        }
+    }
+    for (i = 0; i < (int)OW_QMIX_MAX_3D_CHANNELS; ++i) { /* as the library has it at first */
+        ctx->ch_maps[i].near_by = 1.0f;
+        ctx->ch_maps[i].fades   = 1.0f;
+    }
 
     /* Default master_vol to full (65534 -> master_half = 32767) until game refreshes */
     ctx->pool.listener.master_vol = 65534;
@@ -548,11 +590,52 @@ const ow_sound_buffer *ow_audio_get_gry_wave_buffer(const ow_audio_ctx *ctx,
     return &ctx->banks[bank_slot].wave_bufs[wave_idx];
 }
 
+/* How much of a sound takes which way, from where he is now. The library is there after 728
+ * of its frames, but a sound begins as it is. */
+static void aim_channel_locked(ow_audio_ctx *ctx, uint32_t ch, int at_once)
+{
+    ow_channel_voice *cv = &ctx->ch_voices[ch];
+    ow_qmix_polar polar;
+    float loud;
+    uint32_t k;
+    ow_qmix_compute_polar(&ctx->pool.listener, cv->place, &polar);
+    loud = cv->loud * ow_qmix_fades(polar.distance, ctx->ch_maps[ch].near_by, ctx->ch_maps[ch].fades);
+    for (k = 0; k < OW_QMIX_WAYS; ++k) {
+        cv->then[k] = loud * polar.ways[k];
+    }
+    cv->until = at_once ? 0u : 728u * (ctx->mix_rate / OW_SIDE_FILTER_RATE);
+    if (at_once) {
+        memcpy(cv->now, cv->then, sizeof(cv->now));
+    }
+}
+
+/* The library hears of his place and of where he looks when a sound begins or goes on, once in a
+ * frame. Then all that he hears turns with him. */
 static void ensure_listener_synced_locked(ow_audio_ctx *ctx)
 {
-    if (!ctx->pool.listener.synced && ctx->has_pending_listener) {
-        ow_qmix_sync_listener(&ctx->pool.listener, &ctx->pending_listener);
+    uint32_t i;
+    if (ctx->pool.listener.synced || !ctx->has_pending_listener) {
+        return;
     }
+    ow_qmix_sync_listener(&ctx->pool.listener, &ctx->pending_listener);
+    for (i = 0; i < OW_QMIX_MAX_3D_CHANNELS; ++i) {
+        if (ctx->ch_voices[i].playing) {
+            aim_channel_locked(ctx, i, 0);
+        }
+    }
+}
+
+/* What the program tells the library of a sound on a channel, as it begins or goes on */
+static void tell_channel_locked(ow_audio_ctx *ctx, uint32_t ch, const float place[3], const ow_qmix_volume_result *vres, int at_once)
+{
+    ow_channel_voice *cv = &ctx->ch_voices[ch];
+    memcpy(cv->place, place, sizeof(cv->place));
+    cv->loud = vres->culled || vres->volume_i32 < 0 ? 0.0f : (float)vres->volume_i32 / 32767.0f;
+    if (vres->use_distance_mapping) {
+        ctx->ch_maps[ch].near_by = vres->dm_min_dist;
+        ctx->ch_maps[ch].fades   = vres->dm_scale;
+    }
+    aim_channel_locked(ctx, ch, at_once);
 }
 
 void ow_audio_refresh_listener(ow_audio_ctx *ctx, const ow_p3_listener *listener)
@@ -658,8 +741,7 @@ int32_t ow_audio_start_packet(ow_audio_ctx *ctx, const ow_p3_sound_packet *pkt)
         cv->base_vol    = sfx->base_vol;
         cv->entry_scale = sub->entry_scale;
         cv->cursor      = 0u;
-        cv->gain_l      = vres.linear_gain * polar.gain_l;
-        cv->gain_r      = vres.linear_gain * polar.gain_r;
+        tell_channel_locked(ctx, (uint32_t)ch, src_pos, &vres, 1);
     }
 
     SDL_UnlockMutex(ctx->lock);
@@ -695,15 +777,10 @@ void ow_audio_update_packet(ow_audio_ctx *ctx, const ow_p3_sound_packet *pkt)
         if (!cv->playing) {
             continue;
         }
-        if (!ow_qmix_compute_volume(ctx->pool.listener.master_vol,
-                                    cv->base_vol, cv->entry_scale,
-                                    pkt, polar.distance, &vres)) {
-            cv->gain_l = 0.0f;
-            cv->gain_r = 0.0f;
-        } else {
-            cv->gain_l = vres.linear_gain * polar.gain_l;
-            cv->gain_r = vres.linear_gain * polar.gain_r;
-        }
+        (void)ow_qmix_compute_volume(ctx->pool.listener.master_vol,
+                                     cv->base_vol, cv->entry_scale,
+                                     pkt, polar.distance, &vres);
+        tell_channel_locked(ctx, i, src_pos, &vres, 0);
     }
     SDL_UnlockMutex(ctx->lock);
 }
