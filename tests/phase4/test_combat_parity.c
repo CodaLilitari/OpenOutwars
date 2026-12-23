@@ -799,7 +799,7 @@ static void test_whose_jets_fall_silent(void)
             b.held          = (uint8_t)cases[i].held;
             for (k = 0; k < 5; k++) {
                 if (cases[i].held) b.jet_active = cases[i].jets[k];
-                ow_body_control_tick(&b, pos, &fuel, 340, 1, 0, cases[i].keys[k], 0.0f, 0.0f, cases[i].own, &clk, NULL,
+                ow_body_control_tick(&b, pos, &fuel, 340, 1, 0, cases[i].keys[k], 0, 0, cases[i].own, &clk, NULL,
                                      NULL, posture_rand15, &seed, &ctx, NULL);
             }
             OW_ASSERT_STREQ(heard, cases[i].heard);
@@ -895,7 +895,7 @@ static void test_body_bubble_draws(void)
             ow_body_init_for_suit(&body, OW_SUIT_SCOUT, pos, NULL, 0);
             body.in_water = cases[i].water;
             ow_body_control_tick(&body, pos, NULL, 340, 0, 0, OW_SIM_ACT_FORWARD,
-                                 0.0f, 0.0f, 1, &clk, NULL, NULL,
+                                 0, 0, 1, &clk, NULL, NULL,
                                  bubble_rand15, &rng, NULL, discard ? NULL : &events);
             OW_ASSERT_EQ_SIZE(rng.draws, cases[i].bubble ? 4 : 1);
             if (discard) continue;

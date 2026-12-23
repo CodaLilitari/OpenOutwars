@@ -627,7 +627,7 @@ static void in_the_menus(SDL_Window *win, ow_game *game)
     /* The enhanced mode's fills the window, whatever its shape. There the page begins at (330, 140). */
     OW_ASSERT_EQ_INT(ow_game_set_visual_mode(game, OW_VMODE_ENHANCED, 1280, 720), 0);
     OW_ASSERT_EQ_INT(ow_shell_render(menus, game, &nowhere, 1280, 720), 1);
-    SDL_WarpMouseInWindow(win, 640.0f * WINDOW_W / 1280.0f, (140.0f + 44.0f + 68.0f + 14.0f) * WINDOW_H / 720.0f);
+    SDL_WarpMouseInWindow(win, 640.0f * (float)WINDOW_W / 1280.0f, (float)((140 + 44 + 68 + 14) * WINDOW_H) / 720.0f);
     frame(game);
     OW_ASSERT_EQ_INT(chosen_line(game), 2);
     OW_ASSERT_EQ_INT(ow_game_set_visual_mode(game, OW_VMODE_CLASSIC_D3D, PAGE_W, PAGE_H), 0);

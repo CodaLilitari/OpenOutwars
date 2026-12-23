@@ -321,7 +321,7 @@ static void test_he_leans(void)
             for (t = 0; t < 10; t++) {
                 ow_body_frame_clock_update(&clk, 2, 33000u);
                 ow_body_control_tick(&b, pos, NULL, 340, 0, 0, right ? OW_SIM_ACT_TURN_RIGHT : OW_SIM_ACT_TURN_LEFT,
-                                     0.0f, 0.0f, 1, &clk, NULL, NULL, NULL, NULL, NULL, NULL);
+                                     0, 0, 1, &clk, NULL, NULL, NULL, NULL, NULL, NULL);
             }
             CHECK(eyes ? b.angles[1] == 0 : right ? b.angles[1] < -50 : b.angles[1] > 50, "he leans by %d", b.angles[1]);
             CHECK(right ? b.angles[2] > 0 : b.angles[2] < 0, "and turns by %d", b.angles[2]);
@@ -352,7 +352,7 @@ static void test_his_first_look(void)
         ow_body_camera_spawn(&cam, pos);
         for (t = 0; t < 2; t++) {
             ow_body_frame_clock_update(&clk, 2, 33000u);
-            ow_body_control_tick(&b, pos, NULL, 340, 0, 0, 0u, 0.0f, 0.0f, 1, &clk, NULL, NULL, NULL, NULL, NULL, NULL);
+            ow_body_control_tick(&b, pos, NULL, 340, 0, 0, 0u, 0, 0, 1, &clk, NULL, NULL, NULL, NULL, NULL, NULL);
             ow_body_camera_step(&cam, pos, &b, NULL, &clk);
             CHECK(b.view[2] == looks[i].seen[t], "turned by %d he looks to %d in update %d", ang[2], b.view[2], t);
         }
