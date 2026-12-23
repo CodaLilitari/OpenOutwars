@@ -15,7 +15,7 @@ The game's own files (GOG's `__redist`, `__support`, `app` and `commonappdata` f
 | `movies/*.AVI` | 71 | cutscenes |
 | `voices/**.WAV` | 872 | speech (commander, Judd, teammates, taunts, network announcer, shell) |
 | `voices/taunts/taunts.txt` | | maps the ten network taunt keys of each pilot (`JUDD_T1` to `JUDD_T0`, `JETT_T1` to `JETT_T0`) to clip numbers (`juddtN.wav`, `jettN.wav`). `;` starts a comment and `END` ends the file. The retail file allows clips 1 to 47 |
-| `music/` | 67 | 30 `TrackNN.ogg` (GOG's rips of the CD-audio tracks) and 37 streamed `.wav` pieces |
+| `music/` | 67 | 30 `TrackNN.ogg` (GOG's rips of the CD-audio tracks) and 37 streamed `.wav` pieces ([which mission has which](reverse-engineering.md#music)) |
 | `outwars.mml` | | multiplayer mission list: 11 names at a 64-byte stride, plus 44 zero bytes. Community notes say the game takes at most 15 and crashes on an invalid entry. `tools/mml_tool.py` lists, checks, rebuilds and writes these lists |
 | `outwars.cmp` | | campaign mission list (fixed-width records) |
 | `sintab.dat` | | 4 KB lookup table, apparently sine values |
@@ -119,8 +119,8 @@ The atmosphere record is packed, so its fields are unaligned:
 | 0x1C | `sensor_degradation` | u32 | Sensor Degridation (sic), 0 to 1000 | `g_missionSensorDegradation` (`0xA031E8`) |
 | 0x20 | `lantern_range` | u32 | Lantern Range | `g_missionLanternRange` (`0xA031EC`) |
 | 0x24 | `lantern_intensity` | u32 | Lantern Intensity | `0xA031F0` |
-| 0x28 | `sound_use_special_id` | i32 | Sound: Use Special ID; 1 in the campaign, 0 in the network missions | low 16 bits to `g_missionSoundUseSpecialId` (`0xA031F4`) |
-| 0x2C | `cd_track` | i32 | Sound: CD Track, 0 to 127 | low 16 bits to `0xA031F6` |
+| 0x28 | `sound_use_special_id` | i32 | Sound: Use Special ID; 1 in the campaign, 0 in the network missions. It says what the next number is | low 16 bits to `g_missionSoundUseSpecialId` (`0xA031F4`) |
+| 0x2C | `cd_track` | i32 | Sound: CD Track, 0 to 127. With 1 before it a row of the [table of music](reverse-engineering.md#music), with 0 the track of the disc that goes round and round | low 16 bits to `0xA031F6` |
 
 The page's time-of-day buttons (AM, Noon, PM) are not saved; its data exchange (`builder:0x417310`) leaves them out. How the game applies the fog and clip range, and how the player's detail level scales them, is in [renderer.md](renderer.md#fog-clip-range-and-detail-level). Nothing reads the loaded copies at `0xA031E0`–`0xA031F0` directly (their reference lists are only the loaders, `mission_reset_state` and the defaults block at `0x486968`); `mission_start` copies the values onward instead — the background colour to the renderer at `0x4E1C1C` (`0x435880`), and the lantern and sensor values into the game-state struct behind `0x4843D4`, where game code reads them at `0x42ED4B`/`0x42B72A` (lantern, fields +0x3BCC/+0x3BD0) and `0x472BF9` (sensors, +0x3BC8). What those readers do with them is not followed yet ([renderer.md](renderer.md#fog-clip-range-and-detail-level)).
 

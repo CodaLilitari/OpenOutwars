@@ -265,11 +265,11 @@ An action of kind 0 plays one of nineteen effects (`action_run`, `0x484F30`; [al
 | 10, no more mines | Rag01, ia01 | `0x4750EC` loads both places for mines anew, with none in them |
 | 12, no more jets | Mik01 | His fuel and the size of his tank become 0 at once (`0x485184`) |
 | 17, 14, 18 | Dead02, DEAD03, Anub01 | A sound: `0x68`, and the humming door stays shut; `0x9E` and `0x8C`, each at its place |
-| 2, 3, 4, 9, 13, 15, 16 | seven missions | Other music (`0x4AEC04`). The port has none of that yet |
+| 2, 3, 4, 9, 13, 15, 16 | oasis04, oasis06, Jug01, RAG04, Rag06, Anub02, ANUB03 | [Other music](#music), or a sound (`0x4AEC04`) |
 
 ## What is heard
 
-The game asks for its sounds in the middle of whatever makes them, in the update or in the frame that is drawn after it. The port asks for the same ones in the same order (`src/standalone/ow_sounds.c`), and `ow_audio_bridge.c` does with them what the original's mixer does. [Under emulation](#whole-missions) all of it is compared: which sound, whose it is, how loud, and where. What is still missing is the music, with the three sounds that go with a change of it (`0x5D`, `0x71`, `0x72`), and the levels' ambience, which are files of their own ([roadmap](roadmap.md#goal-the-original-under-emulation-plays-the-same)).
+The game asks for its sounds in the middle of whatever makes them, in the update or in the frame that is drawn after it. The port asks for the same ones in the same order (`src/standalone/ow_sounds.c`), and `ow_audio_bridge.c` does with them what the original's mixer does. [Under emulation](#whole-missions) all of it is compared: which sound, whose it is, how loud, and where. So are the [music](#music) and [what is all around him](#ambience): what begins, what ends, and how loud it is.
 
 ### Sounds
 
@@ -367,6 +367,79 @@ What goes on and on is asked for again after each update, as the frame is drawn 
 
 The network maps oasis1m, dead1m and rag4m have the same as oasis01, dead01 and rag04, rag4m at a place of its own.
 
+### Music
+
+A mission has up to three pieces of music, and what happens in it says which of them plays. One of them is on the disc. The others are files in `music/` that go round and round. `cd_track` in the mission's file is a row of a table for that, 28 rows of `0x10C` bytes at `0xF89E00`, which `0x4B0480` fills. What a piece is for goes by its place in the row (`0x20` bytes each): 1 the wings, 2 a fight, 3 the calm, 5 the last fight, 6 something tense, and 0 is silence.
+
+`music_mission_tick` (`0x4B5008`) chooses in each frame. What it goes by most is who is after somebody. A Hydran that has a target tells the music how far it is from the camera (`0x4B5FCC`, `0x4B6024`, `0x4B60A0`, `0x4B60F0`), unless it is a turret, a vehicle or a queen. Closer than the range of its class it is *near*, closer than half of that *nearer*, and closer than a third *very near*, and then there are those who *see* their target, which no flyer says of itself. The *big* ones, berserkers and royal guards, count for three each, and hoppers and walking assassins, but for the smallest, for two. A dead player's music stays as it is.
+
+| Row | Mission | On the disc | From files | Which of them plays |
+| --- | --- | --- | --- | --- |
+| 0 | Mik01 | track 3, the fight | `mm0_18l`, the calm | the fight at first, with more than three near or more than two nearer, and then until nobody is near |
+| 1, 3 | OASIS1; Oasis3, ia01 | 4; 6, the calm | | always the same |
+| 2 | OASIS2 | 5, the fight | `om2_23l`, the calm | always the calm |
+| 4 | oasis4 | 7, the fight | `om4_9l`, the calm | the fight from effect 2 of the [script](#the-scripts-effects) on, as the invasion begins |
+| 5 | OASIS5 | 8, the fight | `om5_12l`, the calm | the fight with two near or two who see, and then until there is nobody of either. Not in the first 500 ticks |
+| 6 | oasis6 | 9, the calm; 10, the fight | | track 10 as the countdown runs (effect 3), and nothing after it |
+| 7 | oasis7 | 11, the fight | `om7_7bl`, the calm | the fight with more than two nearer while one sees, and then until nobody is very near and nobody sees |
+| 8 | Anub01 | 12, the fight | `am1_1s`, tense | the fight with two who see, or two near while one sees, and then until nobody is nearer. The other swells and falls in 8,000 ticks |
+| 9 | Anub02 | 13, the fight | `am2_2l`, the calm | the fight once no more than one of its machines (`0x8B`) stands. The calm is not heard before effect 15, a minute before the end |
+| 10 | ANUB03 | 14, the wings | `am3_4l`, the calm | the wings' as long as they are open |
+| 11 | Anub04 | 15, the fight | `am4_1al`, the calm | as row 5. Below -43,000 there is silence, or the calm with two near or two who see |
+| 12 | ANUB05 | 16, the last fight | `am4_1al`, the calm | silence until one of the queen's sounds (`0xA0` to `0xA3`) has been heard, then the last fight. The calm with somebody very near, above -19,000 |
+| 13 | Rag01 | 18, the fight | `rm1_6s`, tense | the fight with three nearer, and then until nobody is |
+| 14 | rag02 | 19, the calm | `rm2_6h`, the fight | the calm while the generator stands, and it dies away low down at the western end. The fight once the generator is gone |
+| 15 | Rag03 | 20, the fight | `rm3_7al`, the calm | the fight at first, with three nearer, with five near of whom two are nearer, or with eight near while seven see, and then as long as somebody is very near |
+| 16 | RAG04 | 21, tense | `rm4_8l`, the calm | tense at first. The calm with two nearer while one sees, and then until nobody is nearer, and for good once a big one is near while one sees |
+| 17 | rag05 | 22, the wings | `rm5_11w`, the fight | the wings' as long as they are open, or with the flying assassin nearer |
+| 18 | Rag06 | 23, the fight | | silence until the countdown (effect 13), and nothing after it |
+| 19 | Jug01 | 24, the fight | `jm1_15l`, the calm | the fight with an assassin nearer or a big one near, or once there is the alarm (effect 4) |
+| 20 | JUG02 | 25, the wings | `jm2_17w`, the calm | the wings' as long as they are open |
+| 21 | jug03 | 26, the last fight | | always the same |
+| 22 | Dead01 | 27, the fight | `sm1_19l`, the calm | the fight with two nearer while one sees, and then as long as two are near |
+| 23 | Dead02 | 28, the fight | `dm2_16l`, the calm | silence before the first fight. The fight with somebody near while one sees |
+| 24 | DEAD03 | 29, the wings | `dm3_21h`, the fight; `dm3_21l`, the calm | the wings' as long as they are open. The fight with three near, and then until nobody is |
+| 25 | Dead04 | 30, the last fight | `dm4_22h`, the fight; `dm4_22l`, the calm | the fight with more than three near or more than two nearer. Once the rail car has come (`0x47BBC7`), the last fight, for which the program takes the first two minutes of track 14 instead of track 30 |
+| 26 | [the menus](#the-menus) | 2 | `sfmshell`, `om4_9l`, `spshell`, `owcredit`, `smshell` | the one that the screen wants |
+| 27 | a network game | `cd_track` | | that track, again and again. A mission file with a 0 at `0xF8C098` (`sound_use_special_id`) takes this row |
+
+**A change** takes its time (`0x4B4A24`). Each piece lets some frames pass before it begins, from none to 127 (`+0x08`), and as many again each time that the wish for it has come and gone. In the last six of them three sounds tell that it will (`0x5D`, `0x71`, `0x72`), as they do when a piece on the disc has a second left. Then `0x4B380C` ends the one and begins the other.
+
+**The disc** goes on without being heard while a file plays, so that its piece is somewhere in the middle when it comes back. After silence it begins anew. Its pieces do not end with their tracks: most are two minutes long and end as the table says. A thread (`0x4F8A98`) looks every half second whether the disc has stopped, and then has the piece begin again (`0x4B5C9C`), but for two that come only once. The program that GOG has put in the disc's place counts 30 tracks where the disc has 31, because it leaves out what is shorter than four seconds. When there is no player for a disc at all, a mission has no music, not even what comes from files (`0x52BC1D`).
+
+**How loud** a piece is says the table as well, up to 127, and in a few missions that changes (`+0x0C`). The files are at `loud * fade * 48059 / 0x7EFF81` of 127 and the disc at `loud * fade * 30583 / 0x3F01` of 65,535, as the installation sets the options. The three sounds are as loud as the files before a change (`0x4B4B83`), and as loud as the disc before its end (`0x4B50F6`), whatever the options say of the others. In Jug01 and JUG02 it is 100 of 127 parts of that.
+
+### The menus
+
+The menus take row 26 as the program starts (`0x48E1AF`). Each screen writes the number of the piece that it wants (`0xF8C2D8`) and has the sounds made once (`0x4AE960`) before its own loop begins. A change is there at once, and the disc stops when a file plays.
+
+| Piece | Screens |
+| --- | --- |
+| 1, `sfmshell` | the main menu (`0x4B705D`), the player's name, single missions (`0x4B873D`), the options (`0x4B8B47`) with those for the picture and the keys. The solo screen wants nothing, so it goes on there |
+| 4, `spshell` | the briefing (`0x4BF61C`) and the debriefing (`0x4C12BE`) |
+| 6, `smshell` | on the ship (`0x4C17A7`): the team, the armour (`0x4C2E36`), the weapons (`0x4C3BA6`) and the library; and all that is about network games (`0x46BA5C`) |
+| 3, `om4_9l`, and 2, the disc | the sound options, to hear how loud the two are (`0x4BA014`, `0x4BA023`) |
+| 0, silence | before a film |
+
+Nobody asks for piece 5, `owcredit`.
+
+### Ambience
+
+One more file at a time goes round and round for what is all around him (`ambient_sound_tick`, `0x4B3BA0`). A row has up to three (`+0xC4`), and of those that have their reason now the first in this order is heard:
+
+| | Missions | |
+| --- | --- | --- |
+| `queenamb` | Dead04 | once the last fight has begun |
+| `ulysamb`, `hydrnamb`, `queenamb`, `phnxamb`, `gausamb` | RAG04, Jug01, JUG02, Dead01, Dead04 | always. Each dies away for 1,000 ticks and comes back in as many. RAG04's is the fan's, and ends with it (effect 9) |
+| `cordamb` | Rag06, Dead02 | as long as there is no music |
+| `junamb` | OASIS1, OASIS5 | in the jungle, softer at its edges and above it, and not under water |
+| `tunelamb` | Anub04, ANUB05, rag02 | down in Anub04, the louder the deeper; in ANUB05 only above -19,000; low down at rag02's western end |
+| `wndamb` | Anub01 | the wind, but not within 4,200 of one place. It dies away and comes back |
+| `articamb` | Anub02, ANUB05, Rag01 | in Anub02 while two of its machines stand, in ANUB05 below -19,000, and in Rag01 always, dying away and coming back |
+| `h20amb` | OASIS1, OASIS5, Anub04, ANUB05, Dead02, every network game | under water |
+
+It is at `loud * fade * 65535 / 0x7EFF81` of 127, and a file with one side is heard straight ahead, 0.7 on each side.
+
 ### How loud, and from where
 
 The program only tells its sound library, QSound's `QMIXER.DLL`, how loud a sound is, how near it is at its loudest, how fast it fades and where it is, in 2,400ths (`0x4D0BAC`), and how the listener is turned (`0x4D07E0`). The rows of the view go to the right, down and ahead, and the library gets the one ahead and, turned round, the one down. `python3 tools/emulate_mixer.py <game folder>` runs the library by itself and measures a tone that comes out of it:
@@ -386,9 +459,12 @@ The program only tells its sound library, QSound's `QMIXER.DLL`, how loud a soun
 
 - From which side something comes, the port tells by the angle alone. In front of him that is nearly the same. The library's filters are missing, so what is behind him is louder than it should be.
 - The browser has no samples yet. It gets the requests as JSON and makes a tone of its own for each sort of sound.
-- Music goes by the number of the disc's track in the mission's file, or by the mission's name when it has none, without the changes that the original makes in the middle of a mission.
+- The browser has no music.
+- The disc is the real one here, with 31 tracks, and files play without one as well.
 
-**The check.** `tools/emulate_game.py` writes down what each update and each frame asks for (`s=` and `f=` in [traces.md](traces.md#5-recordings-made-under-emulation)), and the test `phase4_recordings` compares it in 138 small recordings: 656,875 requests, with 146 of the 164 sounds. Most of the others belong to the menus. Four sounds are left out there. Three go with a change of music. The fourth is dead03's comets, because the port's picture does not draw all the random numbers that come before them. Theirs are the last two of a frame, and in the original's recording of 65 comets the place and the time until the next follow from them as here. `tests/phase4/test_sounds.c` has each weapon's shot, the player's sounds and the voices in small levels, compares the tables with the program's own, the places in the levels too, and plays into the mixer without a device: how many of a sound there are at once, what goes on and what ends, and who waits for whom.
+**The check.** `tools/emulate_game.py` writes down what each update and each frame asks for (`s=` and `f=` in [traces.md](traces.md#5-recordings-made-under-emulation)), and the test `phase4_recordings` compares it in 160 small recordings: 770,838 requests, with 146 of the 164 sounds. Most of the others belong to the menus. One sound is left out there, dead03's comets, because the port's picture does not draw all the random numbers that come before them. Theirs are the last two of a frame, and in the original's recording of 65 comets the place and the time until the next follow from them as here. `tests/phase4/test_sounds.c` has each weapon's shot, the player's sounds and the voices in small levels, compares the tables with the program's own, the places in the levels too, and plays into the mixer without a device: how many of a sound there are at once, what goes on and what ends, who waits for whom, and what the music plays.
+
+The recordings say what each frame does with the music as well (`m=`), and there the test compares all of it. Not every mission gets to every piece while somebody plays it, so `tools/emulate_music.py` also has the program choose in frames that are made up: 9,150 for each of the 28 rows. Whatever the music goes by comes and goes in them, in every third scene it stays for a while, and the last 150 go along the edges of all the places that matter. `tests/phase4/test_music.c` makes the same ones, and compares which piece each frame wants as well. Who counts for how much is compared for each class, in [whole squads](#whole-squads).
 
 ## Unit actors
 
@@ -1488,7 +1564,7 @@ The Hydran ground actors carry a steering object at `+0x18C`, built on the body 
 
 `tools/emulate_hydrans.py` makes squads of one to five members with `unit_create` and runs them through `units_update_tick`, of all 28 classes that are not marines. The world around them is arithmetic: what is in the way of a look, what the steering's probes meet, and how high and how steep the ground is all follow from the coordinates. Orders change, the player, his marines and the others move and look their own ways, targets come and go, members are wounded and die, and now and then everybody else is put at one of the distances that the class's rules ask for. In one scene of three a script calls the squad back as soon as the last one has died. A ground class has 96 scenes of 120 updates. A class that flies has 96 of 192, on more levels than one, with nav points and a player who can be far away, a world that can end where they are, and a glider that comes out and in again. The turrets and the vehicles have 96 of 120, on more levels than one as well, and half of them with weapons that they never have in the game, but that their code asks about. The bosses have 96 of 320, many of which begin with few hit points left.
 
-`tests/phase4/test_hydran_squads.c` plays the same scenes on the port. After each of the 440,832 updates the two agree on every member's place, rules, steering, stack, weapons and motion, on the frame that his model shows, on what was asked of the world and in what order, on the sounds, on who hangs where, and on the generator's state.
+`tests/phase4/test_hydran_squads.c` plays the same scenes on the port. After each of the 440,832 updates the two agree on every member's place, rules, steering, stack, weapons and motion, on the frame that his model shows, on what was asked of the world and in what order, on the sounds, on what they tell [the music](#music), on who hangs where, and on the generator's state.
 
 The comparison found these mistakes in what the port already had. All are corrected:
 
@@ -1548,9 +1624,9 @@ The checks above each run one part of the program in a world made of arithmetic.
 
 **Is that the game?** `again` plays the eight recordings of the real one, with their keys and their clocks. All 6,882 updates come out the same in every field. In two updates of Anub01 another number of draws went before, for something that the real game's picture drew.
 
-**What it has played.** All 27 missions of the campaign, dozens of times for up to a minute each and once for up to four, with a player who stands, walks, fights, flies and presses everything at once, at an even pace and at one that varies from 11 to 60 frames a second; every weapon, and every suit; and, with missions that begin somewhere else or whose script does something at once, doors in each level that has any, both locks with and without their key, the lift, all of the script's effects, the squad that joins him in Rag01, his own turning on him, targets that he keeps with the key for it, and structures that he or the script destroys. On 23 December these were 923 recordings with 666,445 updates, and the port does the same in all of them, from the first update to the last. (In the long ones he is whole again before every update; the tool learns that together with the music.)
+**What it has played.** All 27 missions of the campaign, dozens of times for up to a minute each and once for up to four, with a player who stands, walks, fights, flies and presses everything at once, at an even pace and at one that varies from 11 to 60 frames a second; every weapon, and every suit; and, with missions that begin somewhere else or whose script does something at once, doors in each level that has any, both locks with and without their key, the lift, all of the script's effects, the squad that joins him in Rag01, his own turning on him, targets that he keeps with the key for it, and structures that he or the script destroys. On 23 December these were 980 recordings with 692,595 updates, some of them of missions that had been given another one's music, and the port does the same in all of them, from the first update to the last. (In the long ones he is whole again before every update.)
 
-**What it does not show.** The comparison has the player, the script, the squads, the generator's state after the update and after what moves by itself in the picture, and since 23 December [what is heard](#what-is-heard). How things look is not in it, nor the music, and there the port still has [ways of its own](roadmap.md#goal-the-original-under-emulation-plays-the-same).
+**What it does not show.** The comparison has the player, the script, the squads, the generator's state after the update and after what moves by itself in the picture, the picture's view, and since 23 December [what is heard](#what-is-heard) with the music. How things look is not in it, and there the port still has [ways of its own](roadmap.md#goal-the-original-under-emulation-plays-the-same).
 
 **What it found.** Until 23 December the port was wrong in this, and nothing had shown it:
 
@@ -1579,6 +1655,7 @@ The checks above each run one part of the program in a world made of arithmetic.
 - A player who falls to his death still has his keys. While he holds one that turns him, the walls that he brushes do not turn him along (`0x430AE1`).
 - The wings opened an update too early and never folded, which the sound of a slow flight has told. And whoever folded them while he rolled had a camera that leaned too far from then on.
 - Joint 1 of a suit, by which it is solid, was a unit or an angle beside its place at some times of a motion, and more than that for a player who walks sideways ([Marine suit contact](#marine-suit-contact)).
+- The view of a mission's first update begins with the angle that the mission's file has, from 0 to 4,095 (`0x472CE6`), and is one 4096th beside its place in some of them.
 - A ray of more than 46,340 units, which is 1,448 meters, meets nothing: the square of its length has 32 bits and is negative then, and the root of that is an error and 0 (`0x4C9154` to `0x4C9175`). So a marine takes the straight way to a goal that is far enough away, whatever stands in it.
 
 **What cannot be the same.** A few things in the original depend on where something lies in memory. The tool and the port agree on an answer for them:
@@ -1587,7 +1664,7 @@ The checks above each run one part of the program in a world made of arithmetic.
 - An assassin that is after somebody else when it lets go frees nobody ([Whole squads](#whole-squads)), and the player stays held for good. The port lets him go.
 - A register or a word on the stack that nobody has written: a marine's step without a divisor ([Marines](#marines)) and the player's front probe are kept, because what lies there is always one of a few things.
 
-**For a change to the simulation** the test `phase4_recordings` plays all 138 small recordings of `traces/emulated/` in thirteen seconds, if the game's files are there. When one fails, `emulate_game.py again --out` writes it out whole and `compare` says what is not the same ([traces.md](traces.md#5-recordings-made-under-emulation)).
+**For a change to the simulation** the test `phase4_recordings` plays all 160 small recordings of `traces/emulated/` in 17 seconds, if the game's files are there. When one fails, `emulate_game.py again --out` writes it out whole and `compare` says what is not the same ([traces.md](traces.md#5-recordings-made-under-emulation)).
 
 ## Names from the developers' logs
 

@@ -5,6 +5,40 @@ what does not work yet, what to pick up next, and how to get set up. Read
 [AGENTS.md](../AGENTS.md) first for contribution rules, address conventions,
 and the no-game-files policy.
 
+**23 December 2026** · The music is the original's, and so is what is all around
+him (#50, by Red).
+
+- **What is new.** Every mission has music of its own, and what happens in it says
+  which piece plays: who is near, how many of them see somebody, his wings, where he
+  is, what the script wants. `src/standalone/ow_music.c` chooses in each frame as the
+  original does ([Music](reverse-engineering.md#music)). One more file is heard for
+  what is all around him ([Ambience](reverse-engineering.md#ambience)).
+  The menus have their music as well ([The menus](reverse-engineering.md#the-menus)).
+- **To be heard in play:** calm music that turns into a fight's and back, with three
+  sounds that tell that it will; the wings' own; a countdown's; and a last fight's,
+  once the queen has cried or the rail car has come. The jungle, the wind, hums that
+  swell and fall, and the water when he dives.
+- **What plays it.** `ow_audio_bridge.c` has the mixer play a part of a track
+  (`music/TrackNN.ogg`) and, beside it, two files round and round that are decoded as
+  they play (`src/audio/ow_wav_stream.c`). Without a disc the files play all the same,
+  where the original has no music at all.
+- **How it was checked.** Recordings now have the music (`m=`) and the picture's view
+  (`v=`), and `--whole` makes longer ones, with a player whom nothing wears down.
+  `traces/emulated/` has 160 of them, with 89,728 updates. `tools/emulate_music.py`
+  has the program choose in 256,200 frames that are made up, and
+  `tools/emulate_hydrans.py` says for each class how much it counts.
+- **What else has been corrected.** The volume in the options does something. A
+  folder that is chosen after the start is where the sounds come from as well; they
+  had stayed silent until the next start. A mission that begins once more begins its
+  music anew. The menus click before the first mission too.
+- **For whoever adds a screen or an enemy:** a screen says in `ow_shell_music` which
+  piece it wants, and `ua_music` in `ow_unit_actors.c` has the classes that count.
+- **Not in it:** the lines that the menus speak, and the announcer of network games.
+  What the library's filters do to a sound from beside or behind him. The browser has
+  no music.
+- **Next** are those filters, and then the original's mouse and its keys to aim
+  ([the goal](roadmap.md#goal-the-original-under-emulation-plays-the-same)).
+
 **23 December 2026** · What is heard is the original's, all but the music and the
 ambience (#49, by Red).
 
@@ -31,8 +65,7 @@ ambience (#49, by Red).
   squadmate counts as an insult, like any other shot. A trigger pulled with nothing
   in his hand clicks. The camera does not lean while somebody holds the player.
 - **Longer runs** of all 27 missions, up to four minutes each and with a player whom
-  nothing wears down, found five more. (The tool learns to make them together with
-  the music.) A ray of more than 1,448 meters meets nothing, so a marine that far
+  nothing wears down, found five more. A ray of more than 1,448 meters meets nothing, so a marine that far
   from his goal flies straight on. A suit was solid a little beside its place at some
   moments of its motions. The jets of whoever is held fall silent, the cry of one who
   falls goes on for as long as he falls, and a force field's crackle wanders about
@@ -549,8 +582,10 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
     ([free runs](traces.md#current-measurements)).
   - Network games go by rules of our own in much. Players do not stop each other,
     for one, and pickups come back by a clock of ours.
-  - The music does not change with what happens, and each mission's ambience is
-    missing ([What is heard](reverse-engineering.md#what-is-heard)).
+  - What comes from beside or behind him is as clear as what is in front of him,
+    because the sound library's filters are missing ([How loud, and from
+    where](reverse-engineering.md#how-loud-and-from-where)). The menus do not
+    speak, and network games have no announcer.
   - The picture is far from the original's in many ways ([the
     goal](roadmap.md#goal-the-picture-is-the-originals)).
 - **The `v0.1.0` release predates these fixes.** Its bundles contain the lobby
