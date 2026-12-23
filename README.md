@@ -78,7 +78,7 @@ Alongside the phases:
 
 The ordered worklist is in [docs/handoff-vespera-2026-12-14.md](docs/handoff-vespera-2026-12-14.md); [docs/handoff.md](docs/handoff.md#next-steps) tracks what has been done.
 
-1. Go on with [the original under emulation](docs/roadmap.md#goal-the-original-under-emulation-plays-the-same): what the sound library does to a sound from beside or behind him first, then the mouse and the keys that are missing. After that comes [the picture](docs/roadmap.md#goal-the-picture-is-the-originals).
+1. Go on with [the original under emulation](docs/roadmap.md#goal-the-original-under-emulation-plays-the-same): the mouse and the keys that are missing first. After that comes [the picture](docs/roadmap.md#goal-the-picture-is-the-originals).
 2. Repeat Mik01 from the menus with the normal DLL on Windows. Compare physical controls, messages, hit indicators, audio and shutdown with GOG. [Phase 2 batch log](docs/phase2-batch-log.md#native-windows-mission-check)
 3. Compare both original rendering modes during interactive play and run live two-player sessions over both DirectPlay TCP/IP (including the CD/Spawn rule) and Outwars Dropzone WebRTC. [Renderer](docs/renderer.md) · [Multiplayer](docs/multiplayer.md) · [Lobby](docs/lobby.md)
 4. Record hashes from a retail CD executable and identify the historical compiler settings. [Binary notes](docs/binary-notes.md)
@@ -133,7 +133,7 @@ src/net/                     Phase 3 layered networking (none, loopback, DirectP
 src/phase3/                  Phase 3 pure-C flat ABI (ow_phase3_abi.h), OW_* config parser, and single-export bridge (ow_phase3.dll / libow_phase3.so)
 src/standalone/              Phase 4 64-bit standalone engine (early preview: 40-weapon table, 5 suits, 6 MP modes, raycaster, 36-class AI, .CMP campaign, animated DPC+.MC scene, 3D audio bridge, 11-screen Shell & HUD (the game's `.SPT` menus and HUD art in the classic modes), OWP2 MP + Dropzone client, GitHub Release updater, MCP server)
 src/wasm/                    Phase 4 Emscripten WebAssembly + WebGL 2 + browser WebRTC DataChannel, OWP2 MP & zero-copy ISO/ZIP asset adapters
-tests/phase3/                12 Phase 3 CTest suites (Linux GCC/Clang + Win32/Win64 MSVC)
+tests/phase3/                13 Phase 3 CTest suites (Linux GCC/Clang + Win32/Win64 MSVC)
 tests/phase4/                32 Phase 4 CTest suites (sim, MCP, LOD/zones/detail, trace replay, updater, combat, projectiles, 60f 40-mission repeatability, render/shell, .SPT/HUD/owres, MP sync, ISO/assets, structures, unit setup, unit actors, squads in play, marines, Hydran brain and body, Hydran steering, Hydran rules, campaign rule coverage, levels, what moves by itself in them, the scripts' effects, what is heard, the music, the player, his body, camera and target, whole missions), WASM smoke & Chrome Dropzone E2E
 ```
 

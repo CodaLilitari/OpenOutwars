@@ -105,6 +105,7 @@ void ow_qmix_sync_listener(ow_qmix_listener_state *dst, const ow_p3_listener *sr
     if (!normalize_vec3(right_raw, dst->right_unit)) {
         dst->right_unit[0] = 1.0f; /* front and up are parallel */
     }
+    cross_vec3(dst->up_unit, dst->right_unit, dst->front_unit);
 }
 
 void ow_qmix_source_position(const ow_qmix_listener_state *listener,
@@ -132,45 +133,66 @@ void ow_qmix_source_position(const ow_qmix_listener_state *listener,
     out_pos[2] = (float)((double)pkt->pos[2] * OW_QMIX_POS_SCALE);
 }
 
+void ow_qmix_ways(int32_t degrees, float ways[OW_QMIX_WAYS])
+{
+    /* From ahead to the side, for the ear that is turned away and for the other one */
+    static const float AWAY[16] = {0.7f, 0.65f, 0.6f, 0.55f, 0.5f, 0.4f, 0.3f, 0.2f, 0.1f};
+    static const float TO[16]   = {0.7f, 0.8f, 0.85f, 0.85f, 0.9f, 0.9f, 0.95f, 0.95f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
+    /* and what goes through the filter, to the right ear and to the left one */
+    static const float FAR[2][16] = {
+        {0.0f, 0.0f, 0.000275f, 0.00058f, 0.001282f, 0.002625f, 0.005219f, 0.010895f,
+         0.031007f, 0.141667f, 0.261422f, 0.464919f, 0.623463f, 0.746635f, 0.898068f, 1.0f},
+        {0.0f, 0.0f, 0.000275f, 0.000641f, 0.001343f, 0.002747f, 0.005585f, 0.010895f,
+         0.031007f, 0.144932f, 0.280129f, 0.464919f, 0.623463f, 0.746635f, 0.86877f, 1.0f}};
+    /* It is rounded towards zero. So what is ahead begins nine degrees to the left and
+     * ends three degrees to the right, and all that comes from the left is taken for
+     * something six degrees nearer to it. */
+    const int32_t place = (degrees + 3) / 6;
+    const int right     = place > 0;
+    const int32_t from  = right ? place : -place;
+    if (from <= 15) {
+        ways[right ? OW_QMIX_RIGHT : OW_QMIX_LEFT]         = TO[from];
+        ways[right ? OW_QMIX_LEFT : OW_QMIX_RIGHT]         = AWAY[from];
+        ways[right ? OW_QMIX_FAR_LEFT : OW_QMIX_FAR_RIGHT] = FAR[right][from];
+        ways[right ? OW_QMIX_FAR_RIGHT : OW_QMIX_FAR_LEFT] = 0.0f;
+    } else { /* behind him it goes round to the other side, three degrees for each six */
+        const float round = (float)(from - 15) * (3.0f * OW_PI_F / 180.0f);
+        ways[right ? OW_QMIX_RIGHT : OW_QMIX_LEFT] = ways[right ? OW_QMIX_FAR_LEFT : OW_QMIX_FAR_RIGHT] = cosf(round);
+        ways[right ? OW_QMIX_LEFT : OW_QMIX_RIGHT] = ways[right ? OW_QMIX_FAR_RIGHT : OW_QMIX_FAR_LEFT] = sinf(round);
+    }
+}
+
+float ow_qmix_fades(float distance, float near_by, float fades)
+{
+    const float less = near_by + fades * (distance - near_by);
+    const float left = less > 0.0f ? near_by / less : 0.0f;
+    return distance <= near_by || left > 1.0f ? 1.0f : left;
+}
+
 void ow_qmix_compute_polar(const ow_qmix_listener_state *listener,
                            const float src_pos[3],
                            ow_qmix_polar *out_polar)
 {
-    float dx, dy, dz, dist, pan, angle;
+    float to[3] = {0.0f, 0.0f, 0.0f}, right = 0.0f, ahead = 0.0f;
+    int k;
 
     if (!out_polar) {
         return;
     }
-    if (!listener || !src_pos) {
-        out_polar->distance = 0.0f;
-        out_polar->pan      = 0.0f;
-        out_polar->gain_l   = 0.70710678f;
-        out_polar->gain_r   = 0.70710678f;
-        return;
+    for (k = 0; listener && src_pos && k < 3; k++) {
+        to[k] = src_pos[k] - listener->pos[k];
+        right += to[k] * listener->right_unit[k];
+        ahead += to[k] * listener->front_unit[k];
     }
-
-    dx = src_pos[0] - listener->pos[0];
-    dy = src_pos[1] - listener->pos[1];
-    dz = src_pos[2] - listener->pos[2];
-    dist = sqrtf(dx * dx + dy * dy + dz * dz);
-
-    if (dist < 1e-6f) {
-        pan = 0.0f;
-    } else {
-        float inv_d = 1.0f / dist;
-        pan = (dx * listener->right_unit[0] +
-               dy * listener->right_unit[1] +
-               dz * listener->right_unit[2]) * inv_d;
-        if (pan < -1.0f) pan = -1.0f;
-        if (pan >  1.0f) pan =  1.0f;
+    out_polar->distance = sqrtf(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
+    out_polar->degrees  = (int32_t)lrintf(atan2f(right, ahead) * (180.0f / OW_PI_F));
+    if (out_polar->distance == 0.0f) {
+        /* What is just where he is has no side, but the library's zeros have signs. So it is behind him
+         * while he looks into that quarter of the world and not down. */
+        const float *const looks = listener ? listener->front_unit : to;
+        out_polar->degrees = looks[0] < 0.0f && looks[1] < 0.0f && looks[2] >= 0.0f ? 180 : 0;
     }
-
-    /* Equal-power stereo pan: pan=-1 -> (1,0), pan=0 -> (0.707,0.707), pan=+1 -> (0,1) */
-    angle = (pan + 1.0f) * (OW_PI_F * 0.25f);
-    out_polar->distance = dist;
-    out_polar->pan      = pan;
-    out_polar->gain_l   = cosf(angle);
-    out_polar->gain_r   = sinf(angle);
+    ow_qmix_ways(out_polar->degrees, out_polar->ways);
 }
 
 int ow_qmix_compute_volume(int32_t master_vol,
@@ -211,13 +233,7 @@ int ow_qmix_compute_volume(int32_t master_vol,
         out_res->dm_max_dist          = OW_QMIX_DIST_MAP_MAX;
         out_res->dm_scale             = dm_scale;
 
-        /* What the library makes of it, measured with QMIXER.DLL under emulation */
-        if (polar_distance > dm_min) {
-            const float less = dm_min + dm_scale * (polar_distance - dm_min);
-            dm_atten = (less > 0.0f) ? dm_min / less : 0.0f;
-            if (dm_atten < 0.0f) dm_atten = 0.0f;
-            if (dm_atten > 1.0f) dm_atten = 1.0f;
-        }
+        dm_atten          = ow_qmix_fades(polar_distance, dm_min, dm_scale);
         out_res->dm_atten = dm_atten;
     } else {
         /* Mode B: Manual linear ramp (0x4D0ECC..0x4D1377) */

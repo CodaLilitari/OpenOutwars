@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define OW_AUDIO_MIX_RATE       48000u
+#define OW_AUDIO_MIX_RATE       44100u /* as the disc has it, and twice what the game has */
 #define OW_AUDIO_MIX_CHANNELS   2u
 #define OW_AUDIO_MAX_BANKS      2u
 
@@ -25,7 +25,7 @@ typedef struct ow_audio_config {
     const char   *sfx_dump_dir;  /* Optional OW_SFX_DUMP_DIR */
     const char   *sfx_pack_dir;  /* Optional OW_SFX_PACK_DIR */
     const char   *music_dir;     /* Optional OW_MUSIC_DIR */
-    uint32_t      mix_rate;      /* Default 48000 Hz */
+    uint32_t      mix_rate;      /* 44,100 frames a second, or 22,050 or another multiple of that */
     int           open_device;   /* 1 = open SDL3 playback stream, 0 = offline mixer only */
     int           start_paused;  /* 1 = keep SDL3 device stream paused (for deterministic tests) */
 } ow_audio_config;

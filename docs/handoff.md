@@ -5,6 +5,32 @@ what does not work yet, what to pick up next, and how to get set up. Read
 [AGENTS.md](../AGENTS.md) first for contribution rules, address conventions,
 and the no-game-files policy.
 
+**23 December 2026** · A sound from beside or behind him is what the original's
+library makes of it (#51, by Red).
+
+- **What is new.** The original leaves that to QSound's `QMIXER.DLL`. Each sound goes
+  four ways, straight to each ear and to each through a filter, and a table says how
+  much of it takes which. All of that is ported ([How loud, and from
+  where](reverse-engineering.md#how-loud-and-from-where)): the filters in
+  `src/audio/ow_side_filter.c`, the table in `ow_qmixer_math.c`, and who gets what in
+  `ow_sdl3_audio.c`.
+- **To be heard in play:** something straight behind him is thinner than in front of
+  him, and from the side it is not in one ear alone. What goes on sounding turns with
+  him and gets louder as he comes nearer, and nothing jumps when its side or its
+  loudness changes.
+- **How it was checked.** `tools/emulate_mixer.py --golden` has the library itself
+  play: noise from sixty directions, and three sounds that move while the listener
+  turns and walks about. `tests/phase3/test_audio_mixer.c` has our mixer do the same
+  and compares single frames. Whole fights that the original plays with its own
+  library under emulation have been compared by loudness and pitch.
+- **What else has changed.** The mixer makes 44,100 frames a second now, no longer
+  48,000, because the filters are made for the game's 22,050. It takes only multiples
+  of that.
+- **Not in it:** the lines that the menus speak, and the announcer of network games.
+  The browser has no samples and no music.
+- **Next** are the original's mouse and its keys to aim ([the
+  goal](roadmap.md#goal-the-original-under-emulation-plays-the-same)).
+
 **23 December 2026** · The music is the original's, and so is what is all around
 him (#50, by Red).
 
@@ -507,9 +533,9 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
 
 - **Phase 2 hook DLL (`src/hook/`, `dinput.dll`):** Runs C replacements inside
   the original 32-bit GOG 1.0 `outwars.exe`. The
-  [symbol map](../symbols/outwars_gog_1.00.csv) marks 993 of 1,034 named `func`
-  rows as reimplemented through batch 181 — a count of named rows, not a share
-  of the whole binary. [coverage-audit.md](coverage-audit.md) measures it in
+  [symbol map](../symbols/outwars_gog_1.00.csv) marks 993 functions as
+  reimplemented through batch 181, and almost 1,600 have a name by now. That is a
+  count of names, not a share of the whole binary. [coverage-audit.md](coverage-audit.md) measures it in
   bytes: 381,737 of the 1,046,722 bytes of game code (36%) are replaced, out of
   3,171 functions recovered from the exe (`tools/code_coverage_audit.py`). With the settings
   the Windows checks use (`OW_SHADOW=0`, `OW_CD_FINDER=gog`, Phase 3 off; by
@@ -582,10 +608,7 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
     ([free runs](traces.md#current-measurements)).
   - Network games go by rules of our own in much. Players do not stop each other,
     for one, and pickups come back by a clock of ours.
-  - What comes from beside or behind him is as clear as what is in front of him,
-    because the sound library's filters are missing ([How loud, and from
-    where](reverse-engineering.md#how-loud-and-from-where)). The menus do not
-    speak, and network games have no announcer.
+  - The menus do not speak, and network games have no announcer.
   - The picture is far from the original's in many ways ([the
     goal](roadmap.md#goal-the-picture-is-the-originals)).
 - **The `v0.1.0` release predates these fixes.** Its bundles contain the lobby

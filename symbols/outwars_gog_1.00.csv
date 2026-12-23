@@ -1100,6 +1100,8 @@ address,name,kind,confidence,comment
 004D03CC,sound_device_state,func,confirmed,"Read the full device state dword at 0x1285598; reimplemented src/hook/dinput_proxy.c"
 004D03D4,sound_activate,func,confirmed,"Call QSWaveMixActivate(session, 1) with shared QMIXER error reporting, store 1 at 0x1285598, preserve EAX if disabled or sessionless; reimplemented src/hook/mission.c"
 004D0488,sound_deactivate,func,confirmed,"Call QSWaveMixActivate(session, 0) with shared QMIXER error reporting, store 0 at 0x1285598, preserve EAX if disabled or sessionless; reimplemented src/hook/mission.c"
+004D07E0,mixer_tell_listener,func,confirmed,"EAX device: the rows for down and ahead of the view to +44h and +50h and its offset to +68h, then QSWaveMixSetListenerPosition at 4D09A5 and QSWaveMixSetListenerOrientation at 4D0A43; from 4D0C88 and 4D14EC while +68h is 0, once a frame"
+004D0ACC,mixer_sound_place,func,confirmed,"EAX device, ESI three floats, 52 stack bytes of a packet: its place in 2400ths, or that of the listener (+5Ch) when it has none or bit 0 of its flags is set, ret 34h"
 004D0BAC,mixer_start_packet,func,confirmed,"Original backend from 4CCFCE, EAX device and 52 stack bytes, QSWaveMixPlayEx at 4D0F82, AL gates pair commit"
 004D1448,mixer_update_packet,func,confirmed,"Original backend from 4CCD25 and 4CCEA1, EAX device and 52 stack bytes, QSWaveMixSetSourcePosition at 4D16F6, ret 34h"
 004D1870,mixer_stop_packet,func,confirmed,"Original backend from 4CD08A and 4CD0EE, EAX device and 52 stack bytes, QSWaveMixFlushChannel at 4D18E3 and 4D19DC, ret 34h"

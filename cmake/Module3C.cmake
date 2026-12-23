@@ -55,6 +55,7 @@ if(OW_ENABLE_AUDIO)
     # Pure-C deterministic QMixer math core (zero SDL dependency).
     add_library(ow_qmixer_math STATIC
         src/audio/ow_qmixer_math.c
+        src/audio/ow_side_filter.c
     )
     target_include_directories(ow_qmixer_math PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -126,6 +127,15 @@ if(OW_ENABLE_AUDIO)
             target_link_libraries(test_audio_wav_stream PRIVATE m)
         endif()
         add_test(NAME phase3_audio_wav_stream COMMAND test_audio_wav_stream)
+
+        add_executable(test_audio_mixer
+            tests/phase3/test_audio_mixer.c
+        )
+        target_link_libraries(test_audio_mixer PRIVATE ow_audio ow_warnings)
+        if(UNIX)
+            target_link_libraries(test_audio_mixer PRIVATE m)
+        endif()
+        add_test(NAME phase3_audio_mixer COMMAND test_audio_mixer)
 
         set(_ow_3c_audio_env
             "OW_TEST_TEMP_DIR=${CMAKE_BINARY_DIR}/test_tmp_3c"

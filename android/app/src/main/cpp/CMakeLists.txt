@@ -156,6 +156,7 @@ add_library(ow_android_core STATIC
 
     # SDL3 3D Audio + MS-ADPCM/.gry + OGG Vorbis (stb_vorbis)
     "${OW_REPO_ROOT}/src/audio/ow_qmixer_math.c"
+    "${OW_REPO_ROOT}/src/audio/ow_side_filter.c"
     "${OW_REPO_ROOT}/src/audio/ow_msadpcm.c"
     "${OW_REPO_ROOT}/src/audio/ow_gry_bank.c"
     "${OW_REPO_ROOT}/src/audio/ow_sound_pack.c"
