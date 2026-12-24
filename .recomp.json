@@ -1,0 +1,16 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Outwars",
+  "wikidata": "Q7113082",
+  "system": "PC (Windows)",
+  "type": "port",
+  "original": { "revision": "1.0 (GOG)" },
+  "project": "OpenOutwars",
+  "status": "in-progress",
+  "targets": ["Windows", "Linux", "macOS", "Android", "Browser"],
+  "toolchain": "SDL3",
+  "approach": "Reimplementation, checked against runs recorded from the original game",
+  "maintainers": [{ "name": "Andrei Kiralv", "link": "https://github.com/CodaLilitari" }],
+  "help": ["Hashes of the 1998 retail CD's outwars.exe"],
+  "notes": "Early preview. It draws the levels from your own copy, and its movement, collision and projectile code is ported from the original. The repository also has a mission editor and other modding tools."
+}
