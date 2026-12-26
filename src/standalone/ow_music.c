@@ -409,6 +409,9 @@ static void music_switch(ow_sim *sim, int32_t piece)
         m->began_us = now_us(sim);
     }
     disc_loud(m, loud * p->fade);
+    /* 0x4B3AAA resets the panel repaint count to four. The picture
+     * for this tick was already drawn before the music changed. */
+    sim->picture.panel.redraw_left = 4;
     m->told = 0u;
 }
 

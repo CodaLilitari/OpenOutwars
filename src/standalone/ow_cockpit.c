@@ -238,7 +238,8 @@ static void health(const ow_classic *c, const ow_panel *p)
 }
 
 /* 0x4424E0 in software mode. At 0x47A9D5 the original refreshes the
- * fixed panel for four frames at startup and at each wrap past 300.
+ * fixed panel for four pictures at startup and at each wrap past 300.
+ * A music switch at the end of a frame requests the next four.
  * Refresh it also on the first capture after a gap in rendering. */
 void ow_classic_cockpit(ow_classic *c, const ow_sim *sim, uint16_t *pixels)
 {
@@ -257,7 +258,7 @@ void ow_classic_cockpit(ow_classic *c, const ow_sim *sim, uint16_t *pixels)
     ow_tiles *t = c->tiles;
     int i;
     ow_tiles_use(t, c->textures.pictures, c->textures.count, NULL, 0);
-    if (c->panel_tick == 0u || sim->tick <= 4u || sim->tick % 301u < 4u ||
+    if (c->panel_tick == 0u || p->redraw_base ||
         (sim->tick != c->panel_tick && sim->tick != c->panel_tick + 1u)) {
         ow_tiles_begin_panel(t, pixels, 640, 480, 0);
         for (i = 0; i < 5; i++)

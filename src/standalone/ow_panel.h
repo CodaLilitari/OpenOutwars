@@ -45,6 +45,9 @@ typedef struct ow_panel {
     int count, farthest, nearest;
     int32_t sweep, trail[4];
     uint32_t last_flash_ms;
+    uint16_t redraw_clock;  /* 0x748530, wraps after 300 pictures */
+    uint8_t redraw_left;    /* 0x5299D0, requests for the next pictures */
+    uint8_t redraw_base;    /* latched before the music can renew the count */
     ow_panel_bar bars[OW_PANEL_BARS]; /* health, armour, two squadmates and fuel */
     ow_panel_shape shapes[2 * OW_PANEL_MARKERS + 1]; /* brackets, radar blips and cross */
     int shape_count, brackets;

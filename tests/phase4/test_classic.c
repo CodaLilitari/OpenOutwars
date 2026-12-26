@@ -232,17 +232,49 @@ static void test_cockpit(void)
         }
         /* 0x47A9FD repaints the fixed pieces in batches. Between
          * them the last four rows of the scene's last tile persist. */
-        sim.tick = 12;
+        ow_panel_reset(p);
+        for (sim.tick = 1; sim.tick <= 11; sim.tick++) {
+            ow_panel_begin(p);
+            OW_ASSERT_EQ_U32(p->redraw_base, sim.tick <= 4 ? 1u : 0u);
+        }
+        ow_panel_begin(p);
         ow_classic_cockpit(c, &sim, fb);
         fb[406 * 640 + 525] = 0x1245u;
         sim.tick++;
+        ow_panel_begin(p);
         ow_classic_cockpit(c, &sim, fb);
         OW_ASSERT_EQ_U32(fb[406 * 640 + 525], 0x1245u);
-        sim.tick = 300;
+        /* The music changes after the panel at 0x4B3AAA. Repaint
+         * the next four pictures, even if we read a picture twice. */
+        ow_music_begin(&sim);
+        ow_music_frame(&sim);
+        ow_classic_cockpit(c, &sim, fb);
+        OW_ASSERT_EQ_U32(fb[406 * 640 + 525], 0x1245u);
+        for (int step = 1; step <= 7; step++) {
+            sim.tick++;
+            ow_panel_begin(p);
+            if (step == 2) {
+                /* A second request renews the count without cancelling
+                 * the repaint due on this very picture. */
+                ow_music_begin(&sim);
+                ow_music_frame(&sim);
+            }
+            fb[406 * 640 + 525] = 0x1245u;
+            ow_classic_cockpit(c, &sim, fb);
+            ow_classic_cockpit(c, &sim, fb);
+            OW_ASSERT_EQ_U32(fb[406 * 640 + 525], step <= 6 ? 53u : 0x1245u);
+        }
+        while (sim.tick < 300) {
+            sim.tick++;
+            ow_panel_begin(p);
+        }
+        OW_ASSERT_EQ_U32(p->redraw_base, 0u);
         ow_classic_cockpit(c, &sim, fb);
         OW_ASSERT_EQ_U32(fb[406 * 640 + 525], 53u);
         fb[406 * 640 + 525] = 0x1245u;
         sim.tick++;
+        ow_panel_begin(p);
+        OW_ASSERT_EQ_U32(p->redraw_base, 1u);
         ow_classic_cockpit(c, &sim, fb);
         OW_ASSERT_EQ_U32(fb[406 * 640 + 525], 53u);
         c->textures.count = 0;

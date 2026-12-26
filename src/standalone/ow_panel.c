@@ -17,12 +17,21 @@ void ow_panel_reset(ow_panel *p)
     int k;
     memset(p, 0, sizeof *p);
     for (k = 0; k < 3; k++) p->at[k] = -10000;
+    p->redraw_left = 4; /* mission_run, 0x479D07 */
     p->sweep = -128;
     for (k = 0; k < 4; k++) p->trail[k] = 50;
 }
 
 void ow_panel_begin(ow_panel *p)
 {
+    /* 0x47A9D5..0x47AA4F. Count once per picture, including those
+     * played headlessly. Capturing one twice must not change the count. */
+    if (++p->redraw_clock > 300) {
+        p->redraw_clock = 0;
+        p->redraw_left = 4;
+    }
+    p->redraw_base = p->redraw_left != 0;
+    if (p->redraw_base) p->redraw_left--;
     p->count = p->farthest = p->nearest = 0;
     p->shape_count = p->brackets = 0;
 }
