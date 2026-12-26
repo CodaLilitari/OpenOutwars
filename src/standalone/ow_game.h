@@ -28,6 +28,7 @@ typedef struct ow_game ow_game;
 struct ow_shell;
 struct ow_net_session;
 struct ow_audio_bridge;
+struct ow_audio_ctx;
 struct ow_render_scene;
 struct ow_updater;
 struct ow_input_ctx;
@@ -218,6 +219,9 @@ const uint8_t           *ow_game_font_8x8(const ow_game *game, int *out_has_font
 struct ow_shell         *ow_game_shell(ow_game *game);
 struct ow_net_session   *ow_game_net_session(ow_game *game);
 struct ow_audio_bridge  *ow_game_audio_bridge(ow_game *game);
+/* Borrowed mixer, or NULL without audio. Offscreen games have no device
+ * callback and can drain it deterministically with ow_audio_mix_frames. */
+struct ow_audio_ctx     *ow_game_audio(ow_game *game);
 struct ow_render_scene  *ow_game_render_scene(ow_game *game);
 struct ow_updater       *ow_game_updater(ow_game *game);
 

@@ -1004,6 +1004,28 @@ static void test_offscreen_gl3_mik01_all_modes(void)
         send_shell_key(sh, game, OW_DIK_RETURN);
         OW_ASSERT_EQ_INT(ow_shell_get_screen(sh), OW_SHELL_BRIEFING);
         OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_menu, -1, 640, 480, &overview), 0);
+        {
+            ow_shell_presentation clip;
+#if defined(OW_HAVE_FFMPEG) && OW_HAVE_FFMPEG
+            OW_ASSERT_EQ_INT(ow_shell_get_presentation(sh, &clip), 1);
+            OW_ASSERT_STREQ(clip.name, "standinb.avi");
+            OW_ASSERT_EQ_INT(ow_game_step(game, 200), 0);
+            OW_ASSERT_EQ_INT(ow_shell_get_presentation(sh, &clip), 1);
+            OW_ASSERT_EQ_INT(clip.frame, 4);
+            OW_ASSERT(ow_shell_serialize_state_json(sh, state, sizeof state) > 0);
+            OW_ASSERT(strstr(state, "\"presentation\":\"standinb.avi\"") &&
+                      strstr(state, "\"frame\":4,") && strstr(state, "\"elapsed_ms\":200,"));
+            shell_click(sh, game, 210, 94);
+            OW_ASSERT_EQ_INT(ow_shell_get_presentation(sh, &clip), 1);
+            OW_ASSERT_EQ_INT(clip.frame, 1);
+            OW_ASSERT_EQ_INT(ow_game_step(game, 100), 0);
+            send_shell_key(sh, game, OW_DIK_R);
+            OW_ASSERT_EQ_INT(ow_shell_get_presentation(sh, &clip), 1);
+            OW_ASSERT_EQ_INT(clip.frame, 1);
+#else
+            OW_ASSERT_EQ_INT(ow_shell_get_presentation(sh, &clip), 0);
+#endif
+        }
         mouse.x = 161;
         mouse.y = 235;
         OW_ASSERT_EQ_INT(ow_shell_handle_event(sh, game, &mouse), 1);

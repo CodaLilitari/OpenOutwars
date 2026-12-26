@@ -50,12 +50,125 @@ static void accept(void)
     key(OW_DIK_RETURN);
 }
 
-static void presentations(void)
+/* The ordered oracle is independent of the CMP parser. A matching name
+ * at the wrong point in the flow must fail, even in the skip run. */
+static int cinema;
+static unsigned cards, movies, portraits;
+static const char *capture_dir;
+static unsigned captures;
+
+static void capture(const char *label)
 {
-    /* Like the player pressing Space to skip the current title or movie.
-     * Keep a bound so a stuck presentation fails the test. */
-    for (int i = 0; i < 12 && ow_shell_get_screen(shell) == OW_SHELL_CINEMATIC; ++i)
-        key(OW_DIK_SPACE);
+    ow_capture_receipt receipt;
+    char path[OW_PHASE3_PATH_CAP];
+    if (!capture_dir) return;
+    int n = snprintf(path, sizeof path, "%s/%03u-%s-%s.png", capture_dir,
+                     ++captures, current->stem, label);
+    if (n < 0 || (size_t)n >= sizeof path ||
+        ow_game_capture_frame(game, path, -1, 0, 0, &receipt) != 0 ||
+        receipt.non_black_pct <= 0 || !receipt.sha256_hex[0]) fail("frame capture");
+    printf("SCREEN %s %s\n", receipt.sha256_hex, path);
+}
+
+static void check_clip(const char *name, unsigned stage, unsigned frame)
+{
+    ow_shell_presentation clip;
+    if (!ow_shell_get_presentation(shell, &clip) || strcmp(clip.name, name) ||
+        clip.stage != stage || clip.frame != frame) {
+        fprintf(stderr, "Expected %s stage %u at frame %u\n", name, stage, frame);
+        fail("unexpected presentation");
+    }
+}
+
+/* Let every card and clip finish on its own in the cinema run. Before
+ * advancing each 50 ms of simulated time, sample the real offline mixer. */
+static void watch(const char *name, unsigned stage, int is_movie)
+{
+    const uint64_t tick = sim->tick;
+    ow_shell_screen screen = ow_shell_get_screen(shell);
+    ow_shell_presentation clip;
+    unsigned duration, elapsed = 0;
+    int audible = 0;
+    if (ow_game_step(game, 0) != 0 || !ow_shell_get_presentation(shell, &clip))
+        fail("missing presentation");
+    if (is_movie && (!clip.audio || !clip.frames)) fail("missing movie sound or length");
+    duration = is_movie ? (clip.frames * 1000u + 14u) / 15u : 4000u;
+    if (!duration || duration > 100000u) fail("unexpected duration");
+    while (elapsed < duration) {
+        unsigned dt = duration - elapsed < 50u ? duration - elapsed : 50u;
+        expect_screen(screen);
+        check_clip(name, stage, is_movie ? 1u + elapsed * 15u / 1000u : 1u);
+        if (sim->tick != tick) fail("play advanced during a presentation");
+        if (elapsed == (is_movie ? 1500u : 0u)) capture(name);
+#if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
+        {
+            float samples[4410];
+            unsigned count = ((elapsed + dt) * 441u / 10u) - (elapsed * 441u / 10u);
+            ow_audio_mix_frames(ow_game_audio(game), samples, count);
+            for (unsigned j = 0; j < 2u * count; ++j) {
+                if (!isfinite(samples[j])) fail("non-finite mix");
+                if (fabsf(samples[j]) > .0001f) audible = 1;
+            }
+        }
+#endif
+        if (ow_game_step(game, dt) != 0) fail("presentation step");
+        elapsed += dt;
+    }
+    if (is_movie && !audible) fail("silent movie in offline mixer");
+    if (!stage) {
+        expect_screen(screen);
+        check_clip(name, stage, clip.frames); /* Portrait holds on its last picture. */
+    } else if (ow_shell_get_presentation(shell, &clip) && !strcmp(clip.name, name)) {
+        fail("presentation did not finish");
+    }
+    printf("WATCH %s stage=%u duration=%u ms mixed=%d\n", name, stage, duration, audible);
+}
+
+static void cue(const char *file, unsigned stage)
+{
+    int movie = strstr(file, ".avi") != NULL;
+#if !defined(OW_HAVE_FFMPEG) || !OW_HAVE_FFMPEG
+    if (movie) return;
+#endif
+    expect_screen(OW_SHELL_CINEMATIC);
+    check_clip(file, stage, 1u);
+    if (movie) movies++;
+    else cards++;
+    if (cinema) watch(file, stage, movie);
+    else key((cards + movies) % 2 ? OW_DIK_SPACE : OW_DIK_ESCAPE);
+}
+
+static void titles(unsigned index)
+{
+    static const char *const title[] = {
+        "tsm1", "tso1", "tso2", "tso3", "tso4", "tso5", "tso6", "tso7",
+        "tsa1", "tsa2", "tsa3", "tsa4", "tsa5", "tsr1", "tsr2", "tsr3",
+        "tsr4", "tsr5", "tsr6", "tsj1", "tsj2", "tsj3", "tsd1", "tsd2", "tsd3", "tsd4"
+    };
+    char file[20];
+    if (index >= sizeof title / sizeof title[0]) fail("unexpected campaign index");
+    if (index == 1 || index == 8 || index == 13 || index == 19 || index == 22) {
+        snprintf(file, sizeof file, "%.3s.pcx", title[index]);
+        cue(file, 1);
+    }
+    if (index == 1) cue("oasis01.avi", 2);
+    if (index == 8) cue("anubis01.avi", 2);
+    if (index == 22) cue("dead01.avi", 2);
+    snprintf(file, sizeof file, "%s.pcx", title[index]);
+    cue(file, 2);
+}
+
+static void portrait(int victory)
+{
+    expect_screen(victory ? OW_SHELL_DEBRIEF : OW_SHELL_BRIEFING);
+#if defined(OW_HAVE_FFMPEG) && OW_HAVE_FFMPEG
+    char file[32];
+    const char *stem = !strcmp(current->stem, "ia01") ? "standin" : current->stem;
+    snprintf(file, sizeof file, "%s%c.avi", stem, victory ? 'd' : 'b');
+    check_clip(file, 0, 1);
+    portraits++;
+    if (cinema) watch(file, 0, 1);
+#endif
 }
 
 static void fresh_directory(const char *base)
@@ -89,6 +202,7 @@ static void start_shell(const ow_game_config *base, int enhanced)
     ow_game_config cfg = *base;
     cfg.enable_shell = cfg.offline = cfg.offscreen = 1;
     cfg.headless = 0;
+    cfg.enable_audio = cinema;
     cfg.visual_mode = enhanced ? OW_VMODE_ENHANCED : OW_VMODE_CLASSIC_SW;
     if (ow_game_create(&cfg, &game) != 0) fail("shell creation");
     shell = ow_game_shell(game);
@@ -96,21 +210,23 @@ static void start_shell(const ow_game_config *base, int enhanced)
     sim = ow_game_sim_const(game);
     expect_screen(OW_SHELL_MAIN_MENU);
     if (sim->loaded) fail("unexpected mission at startup");
+    if (cinema && !ow_game_audio(game)) fail("offline mixer unavailable");
 }
 
 static void deploy(int briefing, int loadout)
 {
-    presentations();
     if (briefing) {
-        expect_screen(OW_SHELL_BRIEFING);
+        portrait(0);
         accept();
-        presentations();
     }
     if (loadout) {
         expect_screen(OW_SHELL_LOADOUT);
+        capture("armory");
         accept();
-        presentations();
     }
+    if (!strcmp(current->stem, "oasis4")) cue("oasis04.avi", 5);
+    if (!strcmp(current->stem, "rag01")) cue("rag01.avi", 5);
+    if (!strcmp(current->stem, "jug01")) cue("jug01.avi", 5);
     expect_screen(OW_SHELL_IN_GAME);
     if (!running() || !sim->loaded || sim->tick || strcmp(sim->mission_name, current->stem))
         fail("wrong deployment");
@@ -129,10 +245,9 @@ static void resume_to_armory(void)
     accept();
     expect_screen(OW_SHELL_CAMPAIGN);
     accept();
-    presentations();
-    expect_screen(OW_SHELL_BRIEFING);
+    titles(1);
+    portrait(0);
     accept();
-    presentations();
     expect_screen(OW_SHELL_LOADOUT);
 }
 
@@ -147,10 +262,8 @@ static void expect_suit(int suit)
 static void check_saved_kit(const ow_game_config *config, int enhanced)
 {
     ow_campaign_save on_disk;
-    presentations();
-    expect_screen(OW_SHELL_BRIEFING);
+    portrait(0);
     accept();
-    presentations();
     expect_screen(OW_SHELL_LOADOUT);
     expect_suit(OW_SUIT_SCOUT);
     key(enhanced ? OW_DIK_DOWN : OW_DIK_TAB);
@@ -207,19 +320,55 @@ static void settle_result(void)
         if (ow_game_step(game, 33) != 0) fail("debrief delay");
         if (sim->tick != tick || sim->mission_result != result) fail("result changed during debrief delay");
     }
-    presentations();
 }
 
-static void retry_test(void)
+static void retry_test(int index, const story_tape *plan)
 {
-    for (int i = 0; i < 1600 && running(); ++i) apply((controls){0});
-    if (sim->mission_result != OW_MISSION_FAILED || sim->player.hp <= 0)
-        fail("expected to lose the objective while idle");
+    /* Miss Mik01's evacuation, lose Jug01's objective, or die in the
+     * field. The last two attempts follow an early part of the actual
+     * route, then keep walking (Dead01) or stop flying (Dead04). */
+    int prefix = index == 22 ? 2110 : index == 25 ? 1700 : 0;
+    int limit = index == 19 ? 1600 : 3000;
+    if ((size_t)prefix >= plan->steps) fail("short tape before loss");
+    for (int j = 0; j < prefix && running(); ++j) apply(plan->inputs[j]);
+    for (int j = 0; j < limit && running(); ++j)
+        apply((controls){index == 22 ? OW_SIM_ACT_FORWARD : 0, 0, 0});
+    if (index == 19) {
+        if (sim->mission_result != OW_MISSION_FAILED || sim->player.hp <= 0)
+            fail("expected to lose the objective while idle");
+    } else if (sim->mission_result != OW_MISSION_PLAYER_DEAD || sim->player.hp > 0) {
+        fail("expected a combat death");
+    }
+    printf("LOSS %s step=%" PRIu64 " result=%d hp=%d\n",
+           current->stem, sim->tick, sim->mission_result, sim->player.hp);
     settle_result();
-    expect_screen(OW_SHELL_DEBRIEF);
-    read_profile(19, 19);
-    accept();
-    deploy(0, 0);
+    read_profile((unsigned)index, (unsigned)index);
+    if (index == 21) cue("jug03_b.avi", 8);
+    if (index == 22) cue("dead01_b.avi", 8);
+    if (index == 25) cue("dead04_b.avi", 8);
+    if (index != 25) {
+        ow_shell_presentation clip;
+        expect_screen(OW_SHELL_DEBRIEF);
+        if (ow_shell_get_presentation(shell, &clip)) fail("victory portrait on a loss");
+        capture("failed");
+        accept();
+    }
+    if (index == 0) {
+        expect_screen(OW_SHELL_CAMPAIGN);
+        accept();
+        titles(0);
+    }
+    deploy(index != 0, index == 19 || index == 22);
+    if (index == 19) {
+        for (int j = 0; j < limit && running(); ++j) apply((controls){0});
+        if (sim->mission_result != OW_MISSION_FAILED || sim->player.hp <= 0)
+            fail("second objective failure");
+        settle_result();
+        expect_screen(OW_SHELL_DEBRIEF);
+        read_profile(19, 19);
+        key(OW_DIK_F2);
+        deploy(0, 0); /* F2 bypasses briefing and equipment. */
+    }
 }
 
 static int play_story(const ow_game_config *config, const char *base, int enhanced)
@@ -266,6 +415,7 @@ static int play_story(const ow_game_config *config, const char *base, int enhanc
             expect_screen(OW_SHELL_SKIRMISH);
             accept();
         }
+        if (i < STORY) titles((unsigned)i);
         if (i == 1) check_saved_kit(config, enhanced);
         else deploy(i != 0, i != 0 && i != 14 && i != 21 && i != 25);
         if (i == 0) {
@@ -276,7 +426,9 @@ static int play_story(const ow_game_config *config, const char *base, int enhanc
             key(OW_DIK_4);
             deploy(0, 0);
         }
-        if (i == 19) retry_test();
+        if (i == 0 || i == 19 || i == 21 || i == 22 || i == 25)
+            retry_test(i, &plan[i]);
+        capture("deployment");
         length = plan[i].steps;
         for (size_t j = 0; j < length; ++j) {
             if (!running()) fail("premature campaign result");
@@ -291,8 +443,15 @@ static int play_story(const ow_game_config *config, const char *base, int enhanc
         key(OW_DIK_ESCAPE);
         expect_screen(OW_SHELL_IN_GAME); /* A result cannot be restarted or abandoned in the delay. */
         settle_result();
-        if (i != STORY - 1) expect_screen(OW_SHELL_DEBRIEF);
-        else expect_screen(OW_SHELL_MAIN_MENU);
+        if (i != STORY - 1) portrait(1);
+        else {
+            cue("dead04_a.avi", 6);
+            expect_screen(OW_SHELL_MAIN_MENU);
+            char json[2048];
+            if (ow_shell_serialize_state_json(shell, json, sizeof json) < 0 ||
+                !strstr(json, "Campaign complete. Saved in slot 1")) fail("missing completion notice");
+            capture("completed");
+        }
         if (i == 0) {
             key(enhanced ? OW_DIK_DOWN : OW_DIK_UP);
             accept(); /* Save. Keep the debrief open. */
@@ -303,9 +462,14 @@ static int play_story(const ow_game_config *config, const char *base, int enhanc
                      i >= STORY ? STORY : (unsigned)i + 1);
         if (i != STORY - 1) {
             accept();
-            presentations();
+            if (i == 0) cue("mikhal01.avi", 7);
+            if (i == 7) cue("oasis07.avi", 7);
+            if (i == 12) cue("anubis05.avi", 7);
+            if (i == 18) cue("rag06.avi", 7);
+            if (i == 21) cue("jug03_a.avi", 7);
         }
         if (i == 7 || i == 18 || i == 24) {
+            titles((unsigned)i + 1u);
             /* Finish the outgoing mission including any presentation, then
              * back out of the next briefing. Resume must read from disk. */
             expect_screen(OW_SHELL_BRIEFING);
@@ -333,6 +497,12 @@ static int play_story(const ow_game_config *config, const char *base, int enhanc
     game = NULL;
     sim = NULL;
     if (remove(save_path) || story_rmdir(save_directory)) fail("unexpected files in isolated profile");
+    if (cards != 41) fail("title count");
+#if defined(OW_HAVE_FFMPEG) && OW_HAVE_FFMPEG
+    if (movies != 20 || portraits != 58) fail("movie/portrait count");
+#endif
+    printf("Presentations: %u cards, %u movie cues, %u portraits, %u captures.\n",
+           cards, movies, portraits, captures);
     puts("Verified New Game, restart, campaign victories, disk resumes, failure, retry, finale return and separate IA01.");
     return 0;
 }

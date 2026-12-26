@@ -7,6 +7,7 @@
  * final state on replay or premature result is a test failure.
  */
 #include "platform/ow_dik_map.h"
+#include "audio/ow_audio.h"
 #include "standalone/ow_ai.h"
 #include "standalone/ow_campaign.h"
 #include "standalone/ow_combat.h"
@@ -253,8 +254,19 @@ int main(int argc, char **argv)
     if (ow_game_create(&cfg, &game) != 0) return 1;
     tape = (controls *)calloc(MAX_STEPS, sizeof *tape);
     if (tape == NULL) return 1;
-    if (argc == 3 && (!strcmp(argv[1], "--story") || !strcmp(argv[1], "--enhanced"))) {
-        int result = play_story(&cfg, argv[2], !strcmp(argv[1], "--enhanced"));
+    cinema = argc == 3 && (!strcmp(argv[1], "--cinema") || !strcmp(argv[1], "--cinema-enhanced"));
+    if (cinema) {
+#if !defined(OW_HAVE_FFMPEG) || !OW_HAVE_FFMPEG || !OW_STANDALONE_HAVE_AUDIO
+        puts("SKIP cinema run (requires FFmpeg and the audio mixer)");
+        ow_game_destroy(game);
+        free(tape);
+        return 77;
+#endif
+        capture_dir = getenv("OW_STORY_CAPTURES");
+        if (capture_dir && !*capture_dir) capture_dir = NULL;
+    }
+    if (argc == 3 && (cinema || !strcmp(argv[1], "--story") || !strcmp(argv[1], "--enhanced"))) {
+        int result = play_story(&cfg, argv[2], strstr(argv[1], "enhanced") != NULL);
         free(tape);
         return result;
     }
@@ -268,7 +280,7 @@ int main(int argc, char **argv)
     free(tape);
     ow_game_destroy(game);
     if (count == 0) {
-        fprintf(stderr, "Expected no argument, one mission stem or --story/--enhanced <scratch directory>.\n");
+        fprintf(stderr, "Expected no argument, one mission stem or --story/--enhanced/--cinema/--cinema-enhanced <scratch directory>.\n");
         return 2;
     }
     printf("Verified %d mission victories and %d control replays.\n", count, count);

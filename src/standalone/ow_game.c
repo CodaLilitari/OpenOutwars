@@ -716,6 +716,16 @@ static void game_render_frame(ow_game *g, uint32_t dt_ms)
     if (g->renderer == NULL || (!g->sim.loaded && !in_shell_menu)) {
         return;
     }
+    /* Movie textures persist in both graphics backends. Discard the
+     * previous overlay even when the next view takes the software path. */
+    ow_renderer_clear_movie_overlay(g->renderer);
+    if (in_shell_menu && ow_shell_get_screen(g->shell) == OW_SHELL_CINEMATIC) {
+        ow_renderer_begin_frame(g->renderer);
+        (void)ow_shell_render(g->shell, g, g->renderer, fb_w, fb_h);
+        ow_renderer_end_frame(g->renderer);
+        ow_renderer_present(g->renderer);
+        return;
+    }
     game_compute_active_atmo(g, &g->active_atmo, &zfar);
     g->has_active_atmo = 1;
     g->last_zfar       = zfar;
@@ -1549,8 +1559,11 @@ int ow_game_step_us(ow_game *game, uint32_t dt_us)
 #endif
 
     if (shell_active) {
+        /* A timer expiring on a title or movie can load a new mission.
+         * The elapsed interval still belongs to the menu. */
+        shell_blocks_sim = ow_shell_get_screen(game->shell) != OW_SHELL_IN_GAME;
         (void)ow_shell_step(game->shell, game, dt_ms);
-        shell_blocks_sim = (ow_shell_get_screen(game->shell) != OW_SHELL_IN_GAME);
+        shell_blocks_sim |= ow_shell_get_screen(game->shell) != OW_SHELL_IN_GAME;
     }
 
     /* Hold the result frame during the shell's debrief delay. */
@@ -1576,6 +1589,7 @@ int ow_game_step_us(ow_game *game, uint32_t dt_us)
 #if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
     if (game->audio != NULL && menu != OW_MUSIC_NOT_YET) {
         ow_audio_bridge_menu(game->audio_bridge, &game->sim, game->audio, dt_ms);
+        if (!game->audio_muted) ow_shell_sync_audio(game->shell, game->audio);
     } else if (game->audio != NULL && game->sim.loaded && !game->audio_muted) {
         (void)ow_audio_bridge_sync(game->audio_bridge, &game->sim, game->audio, dt_ms);
     }
@@ -1608,7 +1622,10 @@ int ow_game_step_us(ow_game *game, uint32_t dt_us)
 #endif
 
 #if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
-    if (game->renderer != NULL && (game->sim.loaded || shell_blocks_sim)) {
+    /* A capture may have lazily created an offscreen renderer. Preserve
+     * explicit capture-only mode between requests. */
+    if (game->renderer != NULL && !ci_eq(game->renderer_pref, "none") &&
+        (game->sim.loaded || shell_blocks_sim)) {
         game_render_frame(game, dt_ms);
     }
 #endif
@@ -2086,6 +2103,16 @@ struct ow_shell *ow_game_shell(ow_game *game)
 struct ow_net_session *ow_game_net_session(ow_game *game)
 {
     return (game != NULL) ? game->net_session : NULL;
+}
+
+struct ow_audio_ctx *ow_game_audio(ow_game *game)
+{
+#if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
+    return game ? game->audio : NULL;
+#else
+    (void)game;
+    return NULL;
+#endif
 }
 
 struct ow_audio_bridge *ow_game_audio_bridge(ow_game *game)

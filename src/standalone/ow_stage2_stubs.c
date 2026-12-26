@@ -801,6 +801,19 @@ ow_shell_screen ow_shell_get_screen(const ow_shell *shell)
     return OW_SHELL_IN_GAME;
 }
 
+int ow_shell_get_presentation(const ow_shell *shell, ow_shell_presentation *out)
+{
+    (void)shell;
+    if (out) memset(out, 0, sizeof *out);
+    return 0;
+}
+
+void ow_shell_sync_audio(ow_shell *shell, struct ow_audio_ctx *audio)
+{
+    (void)shell;
+    (void)audio;
+}
+
 int ow_shell_music(const ow_shell *shell)
 {
     (void)shell;

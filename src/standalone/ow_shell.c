@@ -18,6 +18,7 @@
  *  10  OPTIONS           (Visual Mode, Resolution/FOV, Audio, Asset Reconfigure)
  *  11  CONTROLS          (how fast the mouse is, what W, A, S and D do, HUD style)
  *  12  ENLIST            (new pilot and slot replacement)
+ *  13  CINEMATIC         (timed title cards and campaign movie cues)
  */
 
 #include "standalone/ow_shell.h"
@@ -25,6 +26,7 @@
 #include "platform/ow_dik_map.h"
 #include "standalone/ow_campaign.h"
 #include "standalone/ow_combat.h"
+#include "standalone/ow_cinema.h"
 #include "standalone/ow_game.h"
 #include "standalone/ow_net_proto.h"
 #include "standalone/ow_spt_runtime.h"
@@ -242,6 +244,10 @@ struct ow_shell {
     sh_sortie         sortie;
     char              deployed[64];
     int               result_seen;
+    ow_cinema         film;
+    int               face_x, face_y, face_w, face_h;
+    unsigned          cue_stage, cue_end, cue_slot;
+    void            (*cue_resume)(ow_shell *, ow_game *);
     char              new_name[21];
     int               new_gender;
     int               name_selected;
@@ -630,7 +636,9 @@ static int sh_checkpoint(ow_shell *sh)
     }
     sh->slots[sh->slot] = sh->save;
     sh->slot_status[sh->slot] = 1;
-    snprintf(sh->status_msg, sizeof sh->status_msg, "Saved in slot %u", (unsigned)sh->slot + 1u);
+    snprintf(sh->status_msg, sizeof sh->status_msg, "%sSaved in slot %u",
+             sh_profile_complete(sh, &sh->save) ? "Campaign complete. " : "",
+             (unsigned)sh->slot + 1u);
     return 0;
 }
 
@@ -788,6 +796,77 @@ static void sh_open_armory(ow_shell *sh)
     sh->selected_idx = SH_ACCEPT;
 }
 
+/* 0x4B6DA8 scans all three slots at each stage. A title follows the
+ * movies at its stage. Advance the cursor before showing the picture so
+ * a skip and a natural end always take the same path. */
+static void sh_next_cue(ow_shell *sh, ow_game *game)
+{
+    const ow_cmp_record *record = sh_record(sh);
+    const ow_vfs *vfs = game ? ow_game_vfs(game) : NULL;
+    void (*resume)(ow_shell *, ow_game *);
+    ow_cinema_close(&sh->film);
+    while (record && sh->cue_stage <= sh->cue_end) {
+        unsigned stage = sh->cue_stage;
+        const char *name = NULL;
+        int card = 0;
+        if (sh->cue_slot < OW_CMP_MOVIE_SLOTS) {
+            uint32_t slot = sh->cue_slot++;
+            if (ow_cmp_movie_stage(record, slot) == stage)
+                name = record->movies[slot];
+        } else {
+            sh->cue_slot = 0;
+            sh->cue_stage++;
+            card = 1;
+            if (stage == OW_CMP_BEFORE_WORLD) name = record->world_pcx;
+            if (stage == OW_CMP_BEFORE_MISSION) name = record->mission_pcx;
+        }
+        if (name && *name && ow_cinema_open(&sh->film, vfs, name, stage, card)) {
+            ow_shell_set_screen(sh, OW_SHELL_CINEMATIC);
+            return;
+        }
+    }
+    resume = sh->cue_resume;
+    sh->cue_resume = NULL;
+    if (resume) resume(sh, game);
+    /* Missing media are optional. A failed mission load must also leave
+     * the player with a working menu and the load error. */
+    if (sh->screen == OW_SHELL_CINEMATIC && !sh->film.view.frame) {
+        char error[sizeof sh->status_msg];
+        sh_copy_str(error, sizeof error, sh->status_msg);
+        sh_open_solo(sh, game);
+        sh_copy_str(sh->status_msg, sizeof sh->status_msg, error);
+    }
+}
+
+static void sh_play_cues(ow_shell *sh, ow_game *game, unsigned first, unsigned last,
+                         void (*resume)(ow_shell *, ow_game *))
+{
+    sh->cue_stage = first;
+    sh->cue_end = last;
+    sh->cue_slot = 0;
+    sh->cue_resume = resume;
+    sh_next_cue(sh, game);
+}
+
+static void sh_portrait(ow_shell *sh, ow_game *game)
+{
+    char filename[80];
+    const ow_vfs *vfs = game ? ow_game_vfs(game) : NULL;
+    int won = sh->screen == OW_SHELL_DEBRIEF;
+    if (!vfs || (sh->sortie != SH_CAMPAIGN && sh->sortie != SH_EXERCISE) ||
+        (won && sh->brief_loaded_kind != OW_BRIEF_DEBRIEF)) return;
+    /* The two SPTs default to a stand-in. Override control 700 when the
+     * mission clip exists. 0x4C11BE suppresses the portrait after a loss. */
+    snprintf(filename, sizeof filename, "%.63s%c.avi", sh_solo_stem(sh), won ? 'd' : 'b');
+    if (!ow_cinema_open(&sh->film, vfs, filename, 0, 0))
+        (void)ow_cinema_open(&sh->film, vfs, won ? "standind.avi" : "standinb.avi", 0, 0);
+}
+
+static void sh_deploy(ow_shell *sh, ow_game *game)
+{
+    sh_launch_mission(sh, game, sh_solo_stem(sh), 0);
+}
+
 static void sh_before_play(ow_shell *sh, ow_game *game)
 {
     /* 0x4C2857: move the second marine up if the first slot is vacant. */
@@ -807,13 +886,18 @@ static void sh_before_play(ow_shell *sh, ow_game *game)
             return;
         }
     }
-    sh_launch_mission(sh, game, sh_solo_stem(sh), 0);
+    sh_play_cues(sh, game, OW_CMP_BEFORE_PLAY, OW_CMP_BEFORE_PLAY, sh_deploy);
+}
+
+static void sh_offer_armory(ow_shell *sh, ow_game *game)
+{
+    if (sh_loadout_available(sh)) sh_open_armory(sh);
+    else sh_before_play(sh, game);
 }
 
 static void sh_after_brief(ow_shell *sh, ow_game *game)
 {
-    if (sh_loadout_available(sh)) sh_open_armory(sh);
-    else sh_before_play(sh, game);
+    sh_play_cues(sh, game, OW_CMP_AFTER_BRIEF, OW_CMP_AFTER_BRIEF, sh_offer_armory);
 }
 
 static void sh_brief_or_play(ow_shell *sh, ow_game *game)
@@ -824,6 +908,7 @@ static void sh_brief_or_play(ow_shell *sh, ow_game *game)
     } else {
         sh_load_briefing_text(sh, game, sh_solo_stem(sh), OW_BRIEF_MISSION);
         ow_shell_set_screen(sh, OW_SHELL_BRIEFING);
+        sh_portrait(sh, game);
     }
 }
 
@@ -840,7 +925,7 @@ static void sh_begin_campaign_mission(ow_shell *sh, ow_game *game)
     if (!sh_loadout_available(sh) || !sh->save.custom_loadout || !sh_kit_valid(sh))
         sh->kit = sh->defaults;
     sh->status_msg[0] = 0;
-    sh_brief_or_play(sh, game);
+    sh_play_cues(sh, game, OW_CMP_BEFORE_WORLD, OW_CMP_BEFORE_BRIEF, sh_brief_or_play);
 }
 
 static void sh_resume(ow_shell *sh, ow_game *game)
@@ -931,15 +1016,46 @@ static void sh_record_result(ow_shell *sh, ow_game *game, const ow_sim *sim)
     (void)sh_checkpoint(sh);
 }
 
-static void sh_after_debrief(ow_shell *sh, ow_game *game)
+static void sh_next_sortie(ow_shell *sh, ow_game *game)
 {
     const ow_sim *sim = ow_game_sim_const(game);
     if (sim && sim->loaded && sim->mission_result != OW_MISSION_VICTORY) {
-        sh_retry(sh, game);
+        /* Normal loss path at 0x4C1444. The first campaign mission
+         * returns to Solo. Later ones re-enter the briefing, not the
+         * world/mission titles. F2 takes the direct retry path instead. */
+        if (sh->sortie == SH_CAMPAIGN && sh->campaign_idx == 0) sh_open_solo(sh, game);
+        else if (sh->sortie == SH_CAMPAIGN || sh->sortie == SH_EXERCISE)
+            sh_brief_or_play(sh, game);
+        else sh_retry(sh, game);
     } else if (sh->sortie == SH_CAMPAIGN && sh->campaign_idx + 1 < sh->campaign.count) {
         sh_begin_campaign_mission(sh, game);
     } else {
+        if (sh->sortie == SH_CAMPAIGN && !sh->status_msg[0])
+            sh_copy_str(sh->status_msg, sizeof sh->status_msg, "Campaign complete.");
         ow_shell_set_screen(sh, OW_SHELL_MAIN_MENU);
+    }
+}
+
+static void sh_after_debrief(ow_shell *sh, ow_game *game)
+{
+    const ow_sim *sim = ow_game_sim_const(game);
+    unsigned stage = sim && sim->mission_result == OW_MISSION_VICTORY
+                   ? OW_CMP_AFTER_WIN : OW_CMP_AFTER_LOSS;
+    sh_play_cues(sh, game, stage, stage, sh_next_sortie);
+}
+
+static void sh_show_result(ow_shell *sh, ow_game *game)
+{
+    const ow_sim *sim = ow_game_sim_const(game);
+    const ow_cmp_record *record = sh_record(sh);
+    if (record && !record->params[1]) {
+        /* 0x4C1274 skips the debrief and its trailing cues. */
+        sh_next_sortie(sh, game);
+    } else {
+        int kind = sim->mission_result == OW_MISSION_VICTORY ? OW_BRIEF_DEBRIEF : OW_BRIEF_FAIL;
+        sh_load_briefing_text(sh, game, sim->mission_name, kind);
+        ow_shell_set_screen(sh, OW_SHELL_DEBRIEF);
+        sh_portrait(sh, game);
     }
 }
 
@@ -2221,6 +2337,7 @@ int ow_shell_init(ow_shell **out_shell, struct ow_game *game)
 void ow_shell_shutdown(ow_shell *shell)
 {
     if (shell == NULL) return;
+    ow_cinema_close(&shell->film);
     ow_spt_runtime_free(&shell->spt);
     ow_pcx_free(&shell->brief_map_img);
     ow_pcx_free(&shell->loadout_suit_img);
@@ -2236,6 +2353,22 @@ int ow_shell_is_active(const ow_shell *shell)
 ow_shell_screen ow_shell_get_screen(const ow_shell *shell)
 {
     return (shell != NULL) ? shell->screen : OW_SHELL_IN_GAME;
+}
+
+int ow_shell_get_presentation(const ow_shell *shell, ow_shell_presentation *out)
+{
+    if (!out) return 0;
+    if (!shell || !shell->film.view.frame) {
+        memset(out, 0, sizeof *out);
+        return 0;
+    }
+    *out = shell->film.view;
+    return 1;
+}
+
+void ow_shell_sync_audio(ow_shell *shell, struct ow_audio_ctx *audio)
+{
+    if (shell && shell->film.view.frame) ow_cinema_sound(&shell->film, audio);
 }
 
 int ow_shell_music(const ow_shell *shell)
@@ -2269,6 +2402,10 @@ int ow_shell_set_save_directory(ow_shell *shell, const char *directory)
 void ow_shell_set_screen(ow_shell *shell, ow_shell_screen screen)
 {
     if (shell == NULL) return;
+    if (screen != OW_SHELL_CINEMATIC) {
+        ow_cinema_close(&shell->film);
+        shell->cue_resume = NULL;
+    }
     shell->screen            = screen;
     shell->btn_count         = 0u;
     if (screen == OW_SHELL_MAIN_MENU) {
@@ -2431,6 +2568,29 @@ int ow_shell_handle_event(ow_shell *shell, struct ow_game *game,
     }
 
     /* Non-gameplay menu screens consume all input */
+    if (shell->screen == OW_SHELL_CINEMATIC) {
+        if ((ev->type == OW_SHELL_EVT_KEY_DOWN &&
+             (ev->dik_code == OW_DIK_ESCAPE || ev->dik_code == OW_DIK_SPACE ||
+              ev->dik_code == OW_DIK_RETURN || ev->dik_code == OW_DIK_NUMPADENTER)) ||
+            (ev->type == OW_SHELL_EVT_MOUSE_DOWN && ev->button == 0) ||
+            (ev->type == OW_SHELL_EVT_GAMEPAD_BTN && (ev->button == 0 || ev->button == 1)))
+            sh_next_cue(shell, game);
+        return 1;
+    }
+    if (shell->screen == OW_SHELL_DEBRIEF && ev->type == OW_SHELL_EVT_KEY_DOWN &&
+        ev->dik_code == OW_DIK_F2 &&
+        (shell->sortie == SH_CAMPAIGN || shell->sortie == SH_EXERCISE)) {
+        sh_play_cues(shell, game, OW_CMP_BEFORE_PLAY, OW_CMP_BEFORE_PLAY, sh_deploy);
+        return 1;
+    }
+    if (shell->film.view.frame &&
+        ((ev->type == OW_SHELL_EVT_KEY_DOWN && ev->dik_code == OW_DIK_R) ||
+         (ev->type == OW_SHELL_EVT_MOUSE_DOWN && ev->button == 0 &&
+          ev->x >= shell->face_x && ev->x < shell->face_x + shell->face_w &&
+          ev->y >= shell->face_y && ev->y < shell->face_y + shell->face_h))) {
+        sh_portrait(shell, game);
+        return 1;
+    }
     if (shell->screen == OW_SHELL_ENLIST &&
         (ev->type == OW_SHELL_EVT_KEY_DOWN || ev->type == OW_SHELL_EVT_TEXT_INPUT) &&
         sh_edit_pilot(shell, ev)) return 1;
@@ -2741,6 +2901,14 @@ int ow_shell_step(ow_shell *shell, struct ow_game *game, uint32_t dt_ms)
 {
     if (shell == NULL) return 0;
     shell->clock_ms += (uint64_t)dt_ms;
+    if (shell->film.view.frame) {
+        int playing = ow_cinema_step(&shell->film, dt_ms);
+        if (shell->screen == OW_SHELL_CINEMATIC) {
+            if (playing <= 0) sh_next_cue(shell, game);
+            return 0;
+        }
+        if (playing < 0) ow_cinema_close(&shell->film);
+    }
     if (shell->screen != OW_SHELL_IN_GAME && sh_sync_spt_screen(shell, game)) {
         ow_spt_runtime_step(&shell->spt, dt_ms);
     }
@@ -2781,15 +2949,8 @@ int ow_shell_step(ow_shell *shell, struct ow_game *game, uint32_t dt_ms)
             if (!shell->result_seen) sh_record_result(shell, game, sim);
             shell->debrief_delay_ms += dt_ms;
             if (shell->debrief_delay_ms >= 2500u) {
-                int kind = (sim->mission_result == OW_MISSION_VICTORY)
-                         ? OW_BRIEF_DEBRIEF : OW_BRIEF_FAIL;
-                const ow_cmp_record *record = sh_record(shell);
-                if (record && !record->params[1]) {
-                    sh_after_debrief(shell, game);
-                } else {
-                    sh_load_briefing_text(shell, game, sim->mission_name, kind);
-                    ow_shell_set_screen(shell, OW_SHELL_DEBRIEF);
-                }
+                unsigned stage = sim->mission_result == OW_MISSION_VICTORY ? OW_CMP_WIN : OW_CMP_LOSS;
+                sh_play_cues(shell, game, stage, stage, sh_show_result);
             }
         } else {
             shell->debrief_delay_ms = 0u;
@@ -2831,10 +2992,25 @@ int ow_shell_render(ow_shell *shell, struct ow_game *game,
     }
     shell->btn_count = 0u;
 
+    if (shell->screen == OW_SHELL_CINEMATIC) {
+        ow_renderer_upload_2d_rgb565(ren, shell->fb, fb_w, fb_h, fb_w * 2, 0);
+        ow_cinema_draw(&shell->film, ren, 0, 0, fb_w, fb_h);
+        return 1;
+    }
+
     /* Classic visual modes drive menus from retail shelldb/<screen>.spt + .ff */
     if (sh_sync_spt_screen(shell, game)) {
         ow_spt_runtime_render(&shell->spt, shell->fb, fb_w, fb_h, sh_spt_toggle_query, shell);
         sh_render_spt_overlays(shell, game, font);
+        if (shell->film.view.frame) {
+            /* MOVIE 700 in briefing.spt and dbriefng.spt. */
+            int brief = shell->screen == OW_SHELL_BRIEFING;
+            shell->face_x = (brief ? 196 : 78) * fb_w / 640;
+            shell->face_y = (brief ? 55 : 42) * fb_h / 480;
+            shell->face_w = 96 * fb_w / 640;
+            shell->face_h = 128 * fb_h / 480;
+            ow_cinema_draw(&shell->film, ren, shell->face_x, shell->face_y, shell->face_w, shell->face_h);
+        }
         ow_renderer_upload_2d_rgb565(ren, shell->fb, fb_w, fb_h, fb_w * 2, 0);
         return 1;
     }
@@ -2865,6 +3041,19 @@ int ow_shell_render(ow_shell *shell, struct ow_game *game,
     sh_fb_rect(shell->fb, fb_w, fb_h, px + 2, py + 2, pw - 4, 28, sh_rgb565(18, 42, 38));
 
     row_y = py + 44;
+    shell->face_w = 0;
+    if (shell->film.view.frame && pw >= 440 && ph >= 300) {
+        shell->face_w = 96;
+        shell->face_h = 128;
+        shell->face_x = px + pw - shell->face_w - 24;
+        shell->face_y = row_y + 8;
+        sh_fb_bevel(shell->fb, fb_w, fb_h, shell->face_x - 3, shell->face_y - 3,
+                    102, 134, c_panel, c_lo, c_hi);
+        sh_fb_text(font, shell->fb, fb_w, fb_h, shell->face_x + 8, shell->face_y + 139,
+                   "R   REPLAY", c_sub, 11);
+        ow_cinema_draw(&shell->film, ren, shell->face_x, shell->face_y, shell->face_w, shell->face_h);
+    }
+    int orders_w = pw - 48 - (shell->face_w ? shell->face_w + 18 : 0);
 
     switch (shell->screen) {
     case OW_SHELL_FIRST_RUN_ASSETS:
@@ -3057,9 +3246,9 @@ int ow_shell_render(ow_shell *shell, struct ow_game *game,
         int overview = shell->brief_loaded_kind != OW_BRIEF_ACCEPT;
         snprintf(line, sizeof line, "BRIEFING    /    %s    /    PGUP  PGDN", sh_solo_stem(shell));
         sh_fb_text(font, shell->fb, fb_w, fb_h, px + 14, py + 12, line, c_title, (pw - 24) / 8);
-        sh_fb_bevel(shell->fb, fb_w, fb_h, px + 16, row_y, pw - 32, box_h, sh_rgb565(8, 14, 18), c_lo, c_hi);
+        sh_fb_bevel(shell->fb, fb_w, fb_h, px + 16, row_y, orders_w + 16, box_h, sh_rgb565(8, 14, 18), c_lo, c_hi);
         shell->brief_scroll = sh_draw_text_box(shell, font, shell->brief_buf, px + 24, row_y + 8,
-                                               pw - 48, box_h - 16, shell->brief_scroll, c_txt);
+                                               orders_w, box_h - 16, shell->brief_scroll, c_txt);
         sh_add_button(shell, font, px + 16, py + ph - 58, button_w, 30, 0,
                       sh_loadout_available(shell) ? "ARMORY" : "DEPLOY");
         sh_add_button(shell, font, px + 24 + button_w, py + ph - 58, button_w, 30, 1,
@@ -3096,7 +3285,7 @@ int ow_shell_render(ow_shell *shell, struct ow_game *game,
                    won ? "DEBRIEFING    /    VICTORY" : "DEBRIEFING    /    MISSION FAILED",
                    won ? c_title : sh_rgb565(255, 96, 88), (pw - 24) / 8);
         shell->brief_scroll = sh_draw_text_box(shell, font, text, px + 24, row_y,
-                                               pw - 48, ph - 108, shell->brief_scroll, c_txt);
+                                               orders_w, ph - 108, shell->brief_scroll, c_txt);
         sh_add_button(shell, font, px + 16, py + ph - 58, button_w, 30, 0,
                       !won ? "RETRY MISSION" : campaign ? "CONTINUE" : "OK");
         sh_add_button(shell, font, px + 24 + button_w, py + ph - 58, button_w, 30, 1,
@@ -3275,7 +3464,7 @@ int ow_shell_serialize_state_json(const ow_shell *shell, char *out_buf, size_t o
     char esc_draft[200];
     char esc_mission[132];
     char esc_spt[160];
-    char detail[288] = "";
+    char detail[560] = "";
     const ow_campaign_save *profile;
     int spt_active;
     char esc_upd_ver[80];
@@ -3310,6 +3499,17 @@ int ow_shell_serialize_state_json(const ow_shell *shell, char *out_buf, size_t o
         size_t nfields = strlen(detail);
         snprintf(detail + nfields, sizeof detail - nfields, "\"completed_mask\":%u,\"tech\":%u,",
                  (unsigned)profile->completed_mask, (unsigned)profile->unlocked_tech);
+    }
+    if (shell->film.view.frame) {
+        const ow_shell_presentation *p = &shell->film.view;
+        char name[200];
+        size_t used = strlen(detail);
+        sh_json_escape(p->name, name, sizeof name);
+        snprintf(detail + used, sizeof detail - used,
+                 "\"presentation\":\"%s\",\"stage\":%u,\"frame\":%u,\"frames\":%u,"
+                 "\"elapsed_ms\":%llu,\"audio_started\":%s,\"finished\":%s,",
+                 name, p->stage, p->frame, p->frames, (unsigned long long)p->elapsed_ms,
+                 p->audio ? "true" : "false", p->finished ? "true" : "false");
     }
     sh_json_escape(sh_solo_stem(shell), esc_mission, sizeof esc_mission);
     sh_json_escape(spt_active ? shell->spt.script_path : "", esc_spt, sizeof(esc_spt));

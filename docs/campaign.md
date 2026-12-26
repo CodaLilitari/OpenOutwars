@@ -144,6 +144,18 @@ further player-controlled extraction after that victory trigger.
 
 ## Playing through the front end
 
+For a native build, supply the path to the installed game. The shell
+starts at the main menu. Omit an explicit mission to keep that entry point.
+
+~~~text
+openoutwars --offline --shell --game-dir "<GOG Outwars directory>" --visual-mode classic_sw
+~~~
+
+For the built-in interface, use *enhanced* in place of *classic_sw*.
+See [the player controls](phase4.md#keys) for the in-game keys. The
+[decoder setup](#verifying-the-decoder) is optional for the simulation
+and required for the native AVI presentation.
+
 Choose **Solo Campaign**, choose a slot, then **New Game**. Classic uses
 the eight rows in the ship display. Click a row or use Left and Right.
 Enhanced has a slot selector. Type a name or keep the default and press
@@ -157,14 +169,14 @@ the selected equipment for the current mission. Each slot has its own
 (`%APPDATA%/OpenOutwars/saves` on Windows). These are OpenOutwars
 profiles. They do not import the retail executable's saves. Progress is
 saved on starting a campaign, accepting changed equipment and winning.
-Restart and retry reload the mission with the current equipment.
+Restart keeps the current equipment. F2 retries directly from a debrief.
 The completed slot can replay the finale without earning a second credit.
 
 **Overview** and **Objectives** display the mission text and its
 `a.txt` companion. Page Up, Page Down or the mouse wheel scroll long
 orders. The debrief combines the `d.txt` and `da.txt` pages on a win
 or `f.txt` and `fa.txt` on failure. The Classic **OK** button continues
-after victory or retries on failure. Escape backs out to the menus.
+after victory or returns to mission preparation on failure. Escape backs out to the menus.
 The separate **Single Mission** menu starts on IA01.
 
 ### Reproducing the campaign run
@@ -192,11 +204,12 @@ Every result must agree with the direct route hash. Every save must
 match the pilot, exact mission mask, next index and technology. Dead04
 returns to the main menu and IA01 must leave the completed save intact.
 
-This checks the shell and simulation together with drawing and sound
+These two runs skip each full-screen presentation with Space or Escape.
+They check the shell and simulation together with drawing and sound
 disabled. [The GL3 test](../tests/phase4/test_render_shell.c) separately
 captures pre-mission screens, selects the sixth slot with the mouse,
 edits a name, cancels, and switches IA01 from Overview to Objectives.
-Neither test attests to real-time human play or movie playback.
+For actual decoding, timed playback and mixer checks, see below.
 
 ### Choosing equipment
 
@@ -235,3 +248,69 @@ Oasis1, checks the technology limit, deploys and leaves through Pause,
 recreates the game, resumes with the changed kit, then restores the
 original suit before the verified victory. These extra deployments
 are separate from the mission counts in the table.
+
+### Titles, transitions and retries
+
+The two calls to `0x48BA44` pass a four-second wait at `0x4BEEED` and
+`0x4BEF98`. The shell shows the world card where present and then the
+mission card. It plays each stage's movies before the corresponding card.
+Use Space, Enter, Escape, the left mouse button or the gamepad's first two
+buttons to skip the current card or film. Briefing and victory portraits
+play inside the menu. Click the portrait or press R to replay it.
+
+* The briefing builds a name ending in `b.avi` at `0x4BFAC2`. On a win,
+  `0x4C11BE` through `0x4C1202` substitute the `d.avi` portrait. On a
+  loss, `0x4C1229` clears the playback command at offset +8, so the
+  victory clip stays off. The Classic locations come from both screens' SPT
+  control 700. IA01 uses their stand-in clips.
+* The comparison at `0x4C1444` uses the first index initialized to 0 at
+  `0x41E747`. Accepting a loss on Mik01 goes to Solo. Later losses return
+  to the briefing with the current kit. F2 (code `0x3C` at `0x4C025C`)
+  sets the direct retry flag at `0x4C0272`. The branch at `0x4C12D3`
+  returns to the deployment routine, which still runs stage 5.
+* Dead04 has no debrief. The branch at `0x4C1274` skips that screen and
+  its trailing movie stages. The loss film leads back to the briefing.
+  The win film is the campaign ending. The menu reports completion and
+  the save slot. OpenOutwars also shows completion when decoding is
+  unavailable. Missing clips and builds without FFmpeg skip video,
+  leaving the titles and mission text usable.
+
+### Playback run
+
+With both FFmpeg and native audio enabled, run either command in the
+build tree. Set `OW_STORY_CAPTURES` to an existing empty output directory
+outside the source tree for optional PNGs with SHA-256 receipts. This
+requires a working offscreen GL3 context. Without the variable the run
+does not need a graphics context.
+
+```text
+test_campaign_play --cinema .
+test_campaign_play --cinema-enhanced .
+```
+
+The cinema driver follows the same controls as the skip tests. At each
+expected presentation it checks the name, stage and frame against a
+separate sequence in [campaign_story.h](../tests/phase4/campaign_story.h).
+It advances in intervals of at most 50 ms, checks that the simulation stays
+put, drains the offline stereo mixer, checks for finite and audible output,
+and waits for the normal transition. The portrait must hold its final frame.
+The mission must start at tick zero, including automatic launches.
+
+The run includes these first attempts in addition to the victories.
+No health, triggers, mission results, save files or RNG state are edited.
+
+| Mission | Attempt | Step | Result | Next check |
+| --- | --- | ---: | --- | --- |
+| Mik01 | Stay in place | 1,582 | Player dead | Solo, resume |
+| Jug01 | Stay in place twice | 945 | Objective lost, 49 HP | Briefing first, then F2 |
+| Jug03 | Stay in place | 2,503 | Player dead | Loss movie, debrief, briefing |
+| Dead01 | First 2,110 inputs then forward | 3,877 | Player dead | Loss movie, debrief, briefing |
+| Dead04 | First 1,700 inputs then no controls | 2,416 | Player dead | Loss movie, briefing |
+
+Each full playback run checks 41 title plays, 20 campaign movie plays
+(all 15 distinct cues) and 58 portraits. Repeated plays come from losses,
+resumes and the equipment test. The capture option produces 175 frames per
+run, including all 27 deployments. The movie and portrait plays and the
+cards together take 1,220,297 ms of simulated time. These results cover
+the mixer and selected rendered frames. They do not measure speaker output,
+real-time pacing or a human playthrough.

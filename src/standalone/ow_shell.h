@@ -29,6 +29,7 @@ extern "C" {
 #endif
 
 struct ow_game;
+struct ow_audio_ctx;
 
 #define OW_SHELL_MAX_CHAT_LINES 16u
 
@@ -102,6 +103,22 @@ void            ow_shell_shutdown(ow_shell *shell);
 int             ow_shell_is_active(const ow_shell *shell);
 
 ow_shell_screen ow_shell_get_screen(const ow_shell *shell);
+
+/* Read-only presentation state for the front end and automation. A zero
+ * stage identifies an embedded portrait. Frames are one-based. */
+typedef struct ow_shell_presentation {
+    char     name[96];
+    unsigned stage;
+    unsigned frame, frames;
+    uint64_t elapsed_ms;
+    int      audio;
+    int      finished;
+} ow_shell_presentation;
+
+int  ow_shell_get_presentation(const ow_shell *shell, ow_shell_presentation *out);
+/* Start a new soundtrack once the mission voices have been silenced. */
+void ow_shell_sync_audio(ow_shell *shell, struct ow_audio_ctx *audio);
+
 /* Override the campaign profile directory from the main menu, before
  * entering Solo Campaign. Otherwise use the platform's user save folder. */
 int             ow_shell_set_save_directory(ow_shell *shell, const char *directory);

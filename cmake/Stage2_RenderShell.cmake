@@ -6,6 +6,7 @@ list(APPEND OW_STAGE2_STANDALONE_SOURCES
     src/standalone/ow_render_scene.c
     src/standalone/ow_spt_runtime.c
     src/standalone/ow_hud.c
+    src/standalone/ow_cinema.c
     src/standalone/ow_shell.c
     src/standalone/ow_audio_bridge.c
 )
@@ -15,6 +16,7 @@ list(APPEND OW_STAGE2_WASM_SOURCES
     src/standalone/ow_render_scene.c
     src/standalone/ow_spt_runtime.c
     src/standalone/ow_hud.c
+    src/standalone/ow_cinema.c
     src/standalone/ow_shell.c
     src/standalone/ow_audio_bridge.c
 )

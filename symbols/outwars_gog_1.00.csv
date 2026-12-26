@@ -164,6 +164,7 @@ address,name,kind,confidence,comment
 0041E368,rule_master_freeze_run,func,confirmed,"run of the ""freeze"" rule of the master (1000) (+0x178): the targeting, the steering and the cliff rule off; stands for 32 * (1 + r%5) frames (state 1), or for r%0x400 below 0x80 turns by up to 89 degrees (state 7); ported src/standalone/ow_hy_boss_rules.c, checked by tools/emulate_hydrans.py"
 0041E59C,proj_linear_step,func,confirmed,"EAX proj, stack0 dt_sec, stack1 gravity (ret 8): snapshots pos to prev (+0x0C..+0x14), applies optional gravity (u8[m+0x14]!=0) to vz, and integrates pos += trunc(v*dt_sec); reimplemented src/hook/mission.c"
 0041E6EC,campaign_load,func,confirmed,"EAX is the campaign buffer. Read outwars.cmp into +0x40, divide the byte count by 416 and store count, first and last at +0x3100, +0x3104 and +0x3108"
+0041E747,,comment,confirmed,"First campaign index is zero (+0x3104). Last index at +0x3108 is count minus one."
 0041EF00,input_tree_init,func,confirmed,"Register the 320-byte sequence table with 0x41EFD4 and initialize flags at 0x647418 and 0x64750C; reimplemented src/hook/mission.c"
 0041EFD4,action_cheat_dispatch,func,confirmed,"EAX action_id (0..32): gated by 0x4D94F8()==0 && [0x527B34]==0; plays snd_req 0x68 via 0x4AE6B4, caches 0x472714 into [0x647524], locates local slot (+0x10!=0 && +0x00==0), gates SP via 0x455578 into F[0], and switches on 33 cheat/debug actions (toggling 0x647418[0..65], weapons/gliders/invulnerability/stealth/teleport/triggers/BIGBROTHER/DEREK7, HUD 0x4740E4, audio 0x487A10, returning 0x4D94F8()); reimplemented src/hook/mission.c"
 0042018C,action_flags_reset,func,confirmed,"Clear 28 action dwords beginning at 0x647418 and return 0x70; reimplemented src/hook/mission.c"
@@ -749,6 +750,7 @@ address,name,kind,confidence,comment
 0048B4A8,mission_path_dbfg,func,confirmed,EAX name: sprintf into 0xA042A0 MISN\ or NETMISN\ + <name>d.BFG; reimplemented src/hook/mission.c
 0048B4EC,mission_path_fbfg,func,confirmed,EAX name: sprintf into 0xA04320 MISN\ or NETMISN\ + <name>f.BFG; reimplemented src/hook/mission.c
 0048B728,mission_start,func,confirmed,"EAX setup struct (0xA045C8: mission path at +0x40, detail level at +0x60, mission result byte stored at +0x5D): subsystem resets, set_startup_callback(0x44425C), mission_alloc_buffer + mission_read_file(path, net?1:0) + mission_load_entities + mission_free_buffer, fog from world+0x3BAA.. (floats at +0x3BB4/B8/BC bit-clamped to 1.0; factors ((2*fb)/fa)/fc with double 2.0 at 0x52331D), detail_level_0/1/2 switch, ddraw_init + display field +0x6C, settings_load, mission_load_assets, units_load, g_world=0x64B5FC + world_clear_ramps, STRUCTS\\<env>.RPC/.GPC into 0xA04120/0xA040A0 + world_load_ramps, oasis05->oasis04 / oasis04->oasis07 name remap for the sound load, sound setup calls, mission_run (AL stored at 0x48B9B9), textures_clear, second ddraw_init (ECX 0x10) + display_set_mode 640x480x16, net field +0x5C 3 then 1 with net_session_update twice; reimplemented src/hook/mission.c"
+0048BA44,shell_wait_for_input,func,likely,"Poll time and input. World and mission titles pass 0 and 4.0f seconds."
 0048BAF0,mission_loading_screen,func,confirmed,"EAX argc, EDX argv (sole caller the CRT glue at 0x4D981E): the WinMain body - .mml/.cmp init (0xA045A4 takes 0xA045A8 through EDX-preserving calls), file_set_buffer from 47AE10/47AE18 via EAX/EDX at 48BBB8, display bring-up, mouse init at 0x4CDA34 (replacement clears stale interfaces after failed initialization to avoid second release at 0x50FD14), GDI font build (Verdana/Arial fallbacks, handles 0xA04720..), command-line switch scan (-/G/g/N/n to 0xF84731/0xF84730), intro movies + SHELLDB\OUTLOGO.pcx tail when the 0x52334D name still equals 0x52334E, else the direct mission load with fog setup and the oasis04/05/07 remap; reimplemented src/hook/mission.c"
 0048C6A8,units_load,func,confirmed,"AL flag (use EDX name, drop prefixes), EDX name: loads environment .tpc (tpc_load append 0) + .dpc into cursors 0xB8472C/0xA0472C (current tracked at 0x12B3970), 4F31E8(EAX from 47ADC0 / EDX 4096), 4E1444 with six stack words (48C864..89), environment_dpc_setup, then all model files ([world+0x13C] at +0x144) and unit files ([world+0x140] at +0xAA4) with tpc append counter from 1 and model_dpc_setup each; opens units.ff via 4CD344 (EDX filename, EBX 1) on a stack archive between the loops; registers the four name fields at world+0x3BD8 stride 0x12C (MISN\\ prefix via 0x450E78/0x450DB8 or 0x450E28 slots 1-4), textures_fit_memory, close; reimplemented src/hook/mission.c"
 0048CFB0,mission_load_assets,func,confirmed,"EAX world (0x9FF620), EDX empty string at 0x5232F9 (unused): builds the unit-model filename list at world+0xAA4 (0x12C stride, count world+0x140) from the 0x1C-stride setup records at 0xA04630 - name index (int8)rec[5] + 2*(int8)rec[6] (gender + 2*class, unaligned sar-0x18 loads at +2/+3) into the 10-entry pointer table selected by world+0x138 (0 -> 0x529D88 mj names, 1 -> 0x529DB0 md, else 0x529D60 ma; entries inf/scout/combat/assault/dread x _ma/_fa-style suffixes at 0x523464..), sprintf ""%s.dpc"" (format 0x523423) appended only when no existing entry matches under strnicmp 0x500AE9 over the shorter string; solo path (net_game_active low byte zero) visits [0xA0462C]+1 records and zeroes rec[6] first when byte [0xA045C4] is set, net path visits 8 records gated by net_player_present_455704; consumed by the unit-file loop over world+0x140/+0xAA4; reimplemented src/hook/mission.c"
@@ -971,8 +973,17 @@ address,name,kind,confidence,comment
 004B98BF,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
 004BAD31,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
 004BBD8C,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
+004BEE08,campaign_title_cards,func,confirmed,"Stage 1, optional world card, stage 2, optional mission card."
+004BEEED,,comment,confirmed,"4.0f before world card wait at 0x4BEEF4."
+004BEF98,,comment,confirmed,"4.0f before mission card wait at 0x4BEF9F."
 004BF960,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
+004BFAC2,,comment,confirmed,"Build movies/<mission>b.avi for the briefing portrait (control 700)."
+004C025C,,comment,confirmed,"Debrief input 0x3C (F2) sets the retry flag at 0x4C0272."
+004C11BE,,comment,confirmed,"Only result 4 substitutes movies/<mission>d.avi in control 700. Other results disable playback."
+004C1274,,comment,confirmed,"A zero CMP debrief gate bypasses both the screen and the stage 7/9 checks."
+004C12E6,,comment,confirmed,"F2 returns deployment function 0x4C4D34."
 004C138B,,comment,confirmed,"Only result 4 advances the campaign. At the last index clear 0xA04604 and return 0x4B7048, otherwise select the next 416-byte record"
+004C1444,,comment,confirmed,"On failure compare first and current mission indices, return 0x4BF978 for briefing or 0x4B7CC4 for Solo."
 004C161C,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
 004C16E0,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
 004C2680,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
@@ -1972,6 +1983,7 @@ address,name,kind,confidence,comment
 0053985C,g_motionPool,data,likely,"every loaded motion frame: vectors of 3 x i16 and 2 padding bytes, up to 136,000"
 0064325C,g_motionPoolUsed,data,likely,vectors used in g_motionPool
 006434CC,g_campaignRecords,data,confirmed,"outwars.cmp records, 416 bytes each. The first 64 bytes hold the mission stem. See 0x4B6DA8 and 0x4C13E8"
+00646590,g_campaignFirst,data,confirmed,"First mission index, inclusive. Set to 0 at 0x41E747."
 00646594,g_campaignLast,data,confirmed,"Last campaign index, inclusive. Compared to the current index at 0x4C13A3"
 0064752C,g_environmentDpc,data,likely,the loaded environment .dpc
 006488E8,g_viewOutside,data,confirmed,"byte; the view to come back to from the close one (places 0x1645)"
@@ -2082,6 +2094,7 @@ address,name,kind,confidence,comment
 00F8C1DC,g_music_enemies,data,confirmed,"4 x i32: how many are near, nearer and very near, and how many see their target, since the last frame (0x4B5FCC to 0x4B60F0)"
 00F8C2B8,g_listener,data,confirmed,"3 x i32: where the camera was when the last frame was drawn (sound_frame, 0x4AE960), by which the actors decide who hears them"
 00F8C2D8,g_music_wish,data,confirmed,"i32: the piece that the menu wants (row 0x1A)"
+00F8D2C8,g_debriefRetry,data,confirmed,"Cleared at 0x4C0E89, set by code 0x3C and checked by 0x4C12D3."
 00F8FFF0,g_frameCount,data,confirmed,"the frame counter: zeroed by 0x4CC210 at the loading screen, one more each frame_clock_update (0x4CC38C), read by frame_count_get (0x4CC55C); in the recordings it agrees with the tick index modulo 5"
 00FA2B45,g_mouseThere,data,confirmed,"byte: 1 there is a mouse, 2 there is none; kept in the registry as InputMouseStatus"
 00FA2B6C,g_searchPathCount,data,confirmed,number of alternate data directories ff_open walks when the direct CreateFileA fails (re-read after each attempt)
