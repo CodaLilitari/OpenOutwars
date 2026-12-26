@@ -3,10 +3,13 @@
 
     python tools/emulate_picture.py GAME_DIR > picture_golden.h
     python tools/emulate_picture.py GAME_DIR --cockpit > cockpit_golden.h
-    python tools/emulate_picture.py GAME_DIR --only Jug01_fight6 --detail low
+    python tools/emulate_picture.py GAME_DIR --pair --detail low > picture_low_golden.h
+    python tools/emulate_picture.py GAME_DIR --pair --detail medium > picture_medium_golden.h
 
 Uses the existing fight and wild recordings. Counts updates from one and
 records the clock used for water. Print only numbers, names and checksums.
+At low or medium detail the first update alone is seeded. With --pair a
+checksum covers every update and its random draws through each picture.
 The game files are read-only. No framebuffer or snapshot is saved.
 """
 from __future__ import annotations
@@ -118,37 +121,84 @@ class Picture(eg.Game):
         self.when = None
 
 
-def measure(path: Path, sample: eg.Small, frames: list[int], cockpit: bool = False,
-            detail: str | None = None) -> list[str]:
+def detail_states(run: eg.Run, lines: list[str], frames: list[int]) -> dict[int, str]:
+    """Cumulative SHA-256 of OWTR gameplay, camera and RNG through each requested picture.
+
+    Lower detail can change what moves in the picture and hence the next RNG
+    state. Check the replay inputs and hash the actual stream at this setting.
+    Audio events have separate comparisons in the source recordings.
+    """
+    if not run.states or len(lines) != max(frames):
+        raise ValueError("missing initial state or updates")
+    h = hashlib.sha256()
+    results = {}
+    for i, line in enumerate(lines):
+        update = eg.Update.parse(line)
+        if not all(k in update.more for k in ("r", "c", "e", "p", "v")):
+            raise ValueError(f"{run.mission} incomplete picture at tick {i}")
+        keys = tuple(int(x, 0) for x in update.head[2:5])
+        if (update.tick != i or keys != run.keys[i] or int(update.head[1]) != run.steps[i]
+                or int(update.more["c"]) != run.clocks[i]
+                or (i == 0 and int(update.more["r"], 16) != run.states[0])):
+            raise ValueError(f"{run.mission} different input at tick {i}")
+        state = line.rsplit(" | ", 1)[0]
+        values = " ".join(f"{k}={update.more[k]}" for k in ("r", "c", "e", "p", "v"))
+        h.update(f"{state} | {values}\n".encode("ascii"))
+        if i + 1 in frames:
+            results[i + 1] = h.hexdigest()
+    return results
+
+
+def reference(path: Path, sample: eg.Small, frames: list[int], cockpit: bool,
+              detail: str | None) -> tuple[dict[int, tuple[int, str]], dict[int, str]]:
+    reduced = detail in ("low", "medium")
+    if reduced:
+        sample = replace(sample, run=replace(sample.run, states=sample.run.states[:1]))
     game = Picture(path, sample, frames, cockpit, detail)
     why = game.play()
     if why or game.elsewhere or list(game.results) != frames:
         raise ValueError(f"{sample.name} frames {list(game.results)}, RNG resets {game.elsewhere}, {why or ''}")
-    # Reject a picture from a different play, even with the same mission name.
     lines = [line for line in game.recording("test", sample.driver, 0).splitlines() if line.startswith("T ")]
-    if [eg.line_hash(line) for line in lines] != sample.hashes[:max(frames)]:
+    # The supplied recordings use high detail. Keep their per-update check.
+    if not reduced and [eg.line_hash(line) for line in lines] != sample.hashes[:max(frames)]:
         raise ValueError(f"{sample.name} differs from the recording")
+    return game.results, detail_states(sample.run, lines, frames)
+
+
+def measure(path: Path, sample: eg.Small, frames: list[int], cockpit: bool = False,
+            detail: str | None = None, pair: bool = False) -> list[str]:
+    pictures, states = reference(path, sample, frames, cockpit, detail)
+    if pair:
+        panels, other = reference(path, sample, frames, True, detail)
+        if states != other or any(panels[n][0] != pictures[n][0] for n in frames):
+            raise ValueError(f"{sample.name} different play or water time for the cockpit")
+        return [f'{{{{"{sample.name}", {n}u, {when}u, "{digest}"}}, "{panels[n][1]}", "{states[n]}"}},'
+                for n, (when, digest) in pictures.items()]
     return [f'{{"{sample.name}", {n}u, {when}u, "{digest}"}},'
-            for n, (when, digest) in game.results.items()]
+            for n, (when, digest) in pictures.items()]
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("game_dir", type=Path)
     parser.add_argument("--only", help="exact name of one recording")
-    parser.add_argument("--cockpit", action="store_true", help="include the instrument panel and sights")
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--pair", action="store_true", help="measure both views and their shared update stream")
+    output.add_argument("--cockpit", action="store_true", help="include the instrument panel and sights")
     parser.add_argument("--detail", choices=DETAIL, help="press a detail key once at mission start")
     args = parser.parse_args()
-    mode = " --cockpit" if args.cockpit else ""
+    mode = " --cockpit" if args.cockpit else " --pair" if args.pair else ""
     if args.detail:
         mode += " --detail " + args.detail
-    print("/* tools/emulate_picture.py" + mode + ", GOG 1.0. Recording, updates, water time (us), SHA-256 of RGB565LE. */")
+    hashes = "scene and cockpit RGB565LE and all updates so far" if args.pair else "RGB565LE"
+    print(f"/* tools/emulate_picture.py{mode}, GOG 1.0. Recording, updates, water time (us), "
+          f"SHA-256 of {hashes}. */")
     count = 0
     for sample, frames in cases():
         if args.only and args.only != sample.name:
             continue
         print(sample.name, file=sys.stderr, flush=True)
-        print("\n".join(measure(args.game_dir, sample, frames, args.cockpit, args.detail)), flush=True)
+        print("\n".join(measure(args.game_dir, sample, frames, args.cockpit, args.detail, args.pair)), flush=True)
         count += len(frames)
     if not count:
         parser.error("no matching recordings")

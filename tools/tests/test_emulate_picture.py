@@ -43,6 +43,40 @@ class PictureTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "detail"):
             frame.check_detail()
 
+    def test_reduced_detail_keeps_inputs_and_hashes_the_stream(self):
+        import hashlib
+        from dataclasses import replace
+
+        sample, _ = next(picture.cases())
+        run = replace(sample.run, keys=[(0, 0, 0), (32, -2, 0)], steps=[0, 32259],
+                      clocks=[0, 32259], states=[23, 41])
+        a = "T 0 0 0 0x0 0 0 | - | - | r=0x17 c=0 e=0x12 p=0x13 v=0,0,0@0,0,0"
+        b = "T 1 2 32259 0x20 -2 0 | - | - | r=0x13 c=32259 e=0x29 p=0x30 v=0,0,0@0,0,0"
+        # The next state is allowed to differ from the high-detail run.
+        states = picture.detail_states(run, [a + " s=5", b + " m=7"], [1, 2])
+        self.assertEqual(states[1], hashlib.sha256((a + "\n").encode()).hexdigest())
+        self.assertEqual(states[2], hashlib.sha256((a + "\n" + b + "\n").encode()).hexdigest())
+        for lines in ([a], [a.replace("0x17", "0x2"), b], [a, b.replace("-2", "2")],
+                      [a, b.replace("c=32259", "c=32260")], [a, b.split(" v=")[0]]):
+            with self.assertRaises(ValueError):
+                picture.detail_states(run, lines, [1, 2])
+        moved = picture.detail_states(run, [a.replace("p=0x13", "p=0x14"), b], [1, 2])
+        self.assertNotEqual(states[2], moved[2])
+
+    def test_pair_requires_one_play_and_clock(self):
+        from unittest.mock import patch
+
+        sample, _ = next(picture.cases())
+        scene = ({1: (100, "sky")}, {1: "same"})
+        cockpit = ({1: (100, "hud")}, {1: "same"})
+        with patch.object(picture, "reference", side_effect=[scene, cockpit]):
+            self.assertEqual(picture.measure(GAME, sample, [1], detail="low", pair=True),
+                             ['{{"' + sample.name + '", 1u, 100u, "sky"}, "hud", "same"},'])
+        for other in (({1: (200, "hud")}, {1: "same"}), ({1: (100, "hud")}, {1: "other"})):
+            with patch.object(picture, "reference", side_effect=[scene, other]):
+                with self.assertRaisesRegex(ValueError, "different"):
+                    picture.measure(GAME, sample, [1], detail="medium", pair=True)
+
     def test_panel_keeps_the_software_layer(self):
         import hashlib
         import struct
