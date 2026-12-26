@@ -1973,12 +1973,15 @@ static void verify_one_real_mission(ow_game *game, const char *name,
         OW_ASSERT(sim->player.vel[2] > -1500.0f);
 
         if (sim->mission.mission_start == 2) {
-            /* He comes in on his wings (0x482FA4, 0x42EB52, 0x42EDAC). In ANUB03 and
-             * DEAD03 he is still in the air now. Elsewhere he comes to the ground, and
-             * lands, or glances off and flies on, as his squadmates have pushed him. */
-            OW_ASSERT(sim->player.combat.glider_active || sim->player.grounded);
-            if (str_eq_ci(name, "ANUB03") || str_eq_ci(name, "DEAD03"))
+            /* Glider start (0x482FA4, 0x42EB52, 0x42EDAC). At seed 42 only
+             * three of the six glider starts are still in flight at 900. */
+            if (str_eq_ci(name, "ANUB03") || str_eq_ci(name, "DEAD03") || str_eq_ci(name, "rag05")) {
                 OW_ASSERT_EQ_INT(sim->player.combat.glider_active, 1);
+                OW_ASSERT_EQ_INT(sim->player.grounded, 0);
+            } else {
+                OW_ASSERT_EQ_INT(sim->player.combat.glider_active, 0);
+                OW_ASSERT_EQ_INT(sim->player.grounded, 1);
+            }
             OW_ASSERT(sim->player.hp > 0);
             OW_ASSERT_EQ_INT(sim->mission_result, OW_MISSION_RUNNING);
         } else if (str_eq_ci(name, "Dead04")) {
@@ -1989,12 +1992,11 @@ static void verify_one_real_mission(ow_game *game, const char *name,
             /* "3 npc free-for-all": three marines who shoot at whomever they
              * see, and a player who stands still does not last. */
             OW_ASSERT(sim->player.hp <= 0);
-            OW_ASSERT(sim->mission_result != OW_MISSION_RUNNING);
+            OW_ASSERT_EQ_INT(sim->player.grounded, 1);
+            OW_ASSERT_EQ_INT(sim->mission_result, OW_MISSION_PLAYER_DEAD);
         } else {
-            /* All other 33 retail missions (including Jug01, oasis6, rag02, ANUB05 —
-             * verified alive & running at 900f against real outwars.exe Item 4 traces —
-             * plus Dead01, Dead02, JUG02, jug03, OASIS2, oasis7, RAG04, rag05, Rag06,
-             * and all 11 MP maps) must be grounded, alive, and running at frame 900! */
+            /* The remaining retail starts, including Jug01, oasis6, rag02
+             * and ANUB05, must be grounded, alive and still running. */
             OW_ASSERT_EQ_INT(sim->player.grounded, 1);
             OW_ASSERT(sim->player.hp > 0);
             OW_ASSERT_EQ_INT(sim->mission_result, OW_MISSION_RUNNING);
