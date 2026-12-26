@@ -340,7 +340,17 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
         add_executable(test_classic tests/phase4/test_classic.c)
         target_link_libraries(test_classic PRIVATE ow_standalone_core ow_warnings)
         add_test(NAME phase4_classic COMMAND test_classic)
-        set_tests_properties(phase4_classic PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy")
+
+        add_executable(test_polygons tests/phase4/test_polygons.c)
+        target_link_libraries(test_polygons PRIVATE ow_standalone_core ow_warnings)
+        add_test(NAME phase4_polygons COMMAND test_polygons)
+        set_tests_properties(phase4_polygons PROPERTIES SKIP_RETURN_CODE 77)
+        set_tests_properties(phase4_classic phase4_polygons PROPERTIES
+            ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
+        if(OW_TEST_GAME_DIR)
+            set_property(TEST phase4_classic phase4_polygons APPEND PROPERTY
+                ENVIRONMENT "OW_TEST_GAME_DIR=${OW_TEST_GAME_DIR}")
+        endif()
 
         add_executable(test_picture_parts tests/phase4/test_picture_parts.c)
         target_link_libraries(test_picture_parts PRIVATE ow_standalone_core ow_warnings)
