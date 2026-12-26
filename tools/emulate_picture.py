@@ -3,7 +3,7 @@
 
     python tools/emulate_picture.py GAME_DIR > picture_golden.h
     python tools/emulate_picture.py GAME_DIR --cockpit > cockpit_golden.h
-    python tools/emulate_picture.py GAME_DIR --only Jug01_fight6
+    python tools/emulate_picture.py GAME_DIR --only Jug01_fight6 --detail low
 
 Uses the existing fight and wild recordings. Counts updates from one and
 records the clock used for water. Print only numbers, names and checksums.
@@ -25,6 +25,8 @@ TRACES = Path(__file__).resolve().parents[1] / "traces" / "emulated"
 WIDTH, HEIGHT, FULL = 640, 404, 480
 TILES, TILE_BYTES = 0x13A6DC8, 84 * 64 * 64
 SURFACE, PITCH = 0x1329B14, 0x13FAE50
+# Return from each detail key test, the setting it selects and its LOD divisor.
+DETAIL = {"low": (0x46D0CE, 0, 2248), "medium": (0x46D0E3, 1, 2248), "high": (0x46D0F8, 2, 4095)}
 
 
 def cases() -> Iterator[tuple[eg.Small, list[int]]]:
@@ -43,10 +45,14 @@ class Picture(eg.Game):
     here. Read before the separate GDI pass.
     """
 
-    def __init__(self, path: Path, sample: eg.Small, frames: list[int], cockpit: bool = False):
+    def __init__(self, path: Path, sample: eg.Small, frames: list[int], cockpit: bool = False,
+                 detail: str | None = None):
         super().__init__(path, replace(sample.run, keys=sample.run.keys[:max(frames)]))
         self.wanted = frames
         self.cockpit = cockpit
+        self.detail, self.pressed = detail, False
+        if detail is not None:
+            self.watch(DETAIL[detail][0], self.detail_key)
         self.water_frame = -1
         self.results: dict[int, tuple[int, str]] = {}
         self.when: int | None = None
@@ -57,6 +63,17 @@ class Picture(eg.Game):
         self.watch(0x4F9FBA, self.empty)    # return from sw_tiles_begin
         self.watch(0x4F3300, self.begin)    # after locking the software surface
         self.watch(0x4F332A, self.end)      # before unlocking it
+
+    def detail_key(self) -> None:
+        # Let the original handle a single press before the first picture.
+        if self.in_mission and not self.pressed:
+            self.pressed = True
+            self.set_reg("eax", 1)
+
+    def check_detail(self) -> None:
+        if self.detail is not None and (not self.pressed or
+                (self.r32(0x52D1D4), self.r32(0x52D21C)) != DETAIL[self.detail][1:]):
+            raise ValueError(f"could not verify {self.detail} detail")
 
     def water(self) -> None:
         self.water_frame = len(self.lines)
@@ -78,6 +95,7 @@ class Picture(eg.Game):
     def begin(self) -> None:
         if len(self.lines) not in self.wanted:
             return
+        self.check_detail()
         self.pixels = self.r32(SURFACE)
         if not self.pixels or self.r32(PITCH) != WIDTH * 2 or not self.fill or self.fill[0] != self.pixels:
             raise ValueError("missing software surface or clear")
@@ -100,8 +118,9 @@ class Picture(eg.Game):
         self.when = None
 
 
-def measure(path: Path, sample: eg.Small, frames: list[int], cockpit: bool = False) -> list[str]:
-    game = Picture(path, sample, frames, cockpit)
+def measure(path: Path, sample: eg.Small, frames: list[int], cockpit: bool = False,
+            detail: str | None = None) -> list[str]:
+    game = Picture(path, sample, frames, cockpit, detail)
     why = game.play()
     if why or game.elsewhere or list(game.results) != frames:
         raise ValueError(f"{sample.name} frames {list(game.results)}, RNG resets {game.elsewhere}, {why or ''}")
@@ -118,15 +137,18 @@ def main() -> None:
     parser.add_argument("game_dir", type=Path)
     parser.add_argument("--only", help="exact name of one recording")
     parser.add_argument("--cockpit", action="store_true", help="include the instrument panel and sights")
+    parser.add_argument("--detail", choices=DETAIL, help="press a detail key once at mission start")
     args = parser.parse_args()
     mode = " --cockpit" if args.cockpit else ""
+    if args.detail:
+        mode += " --detail " + args.detail
     print("/* tools/emulate_picture.py" + mode + ", GOG 1.0. Recording, updates, water time (us), SHA-256 of RGB565LE. */")
     count = 0
     for sample, frames in cases():
         if args.only and args.only != sample.name:
             continue
         print(sample.name, file=sys.stderr, flush=True)
-        print("\n".join(measure(args.game_dir, sample, frames, args.cockpit)), flush=True)
+        print("\n".join(measure(args.game_dir, sample, frames, args.cockpit, args.detail)), flush=True)
         count += len(frames)
     if not count:
         parser.error("no matching recordings")

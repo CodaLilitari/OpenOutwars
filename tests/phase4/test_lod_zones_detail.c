@@ -10,7 +10,7 @@
  *      flattening), scale + translation + 3-band LOD + 6-plane Zone volume
  *      exact boundary switching, and cyclic .DPC rejection.
  *   3. Detail-level fog & clip scaling across Low (0.5x) / Medium (0.75x) /
- *      High (1.0x), exact 0x4CDF84 ties-to-even clip rounding, per-channel
+ *      High (1.0x), 0x4CDF84 clip truncation, per-channel
  *      SW fog factors & D3D mean fog end, and mis_fog_on & user_fog_enabled.
  *   4. Real GOG .DPC verification on mik01.dpc (92 LODs), anub01.dpc (33 zones,
  *      exact 58 meshes when all zones outside matching docs/data-files.md), and
@@ -501,10 +501,11 @@ static void test_detail_fog_clip_scaling(void)
     ow_p3_atmosphere a_low, a_low2, a_med, a_high, a_off;
     int32_t parsed = -1;
 
-    /* Exact 0x4CDF84 ties-to-even rounding tests */
-    OW_ASSERT_EQ_INT(ow_detail_iround_even(500.5f), 500);
-    OW_ASSERT_EQ_INT(ow_detail_iround_even(501.5f), 502);
-    OW_ASSERT_EQ_INT(ow_detail_iround_even(750.75f), 751);
+    /* 0x46D820 and 0x46D8B6, checked by test_gog_detail_ranges against GOG 1.0 */
+    OW_ASSERT_EQ_INT(ow_detail_truncate(500.5f), 500);
+    OW_ASSERT_EQ_INT(ow_detail_truncate(501.5f), 501);
+    OW_ASSERT_EQ_INT(ow_detail_truncate(750.75f), 750);
+    OW_ASSERT_EQ_INT(ow_detail_truncate(-2.25f), -2);
 
     /* .MIS file units: fog_range=800, clip_range=1001, root_shift=5 (* 32) */
     ow_atmosphere_build_mis(&a_low,  1u, 1u, OW_DETAIL_LOW,    fog_rgb, bg_rgb, 800u, 1001u, fp, 5u);
@@ -512,14 +513,14 @@ static void test_detail_fog_clip_scaling(void)
     ow_atmosphere_build_mis(&a_med,  1u, 1u, OW_DETAIL_MEDIUM, fog_rgb, bg_rgb, 800u, 1001u, fp, 5u);
     ow_atmosphere_build_mis(&a_high, 1u, 1u, OW_DETAIL_HIGH,   fog_rgb, bg_rgb, 800u, 1001u, fp, 5u);
 
-    /* Low: fog = 400*32 = 12800, clip = iround_even(500.5)*32 = 500*32 = 16000 */
+    /* Low: fog = 400*32 = 12800, clip = trunc(500.5)*32 = 500*32 = 16000 */
     OW_ASSERT(fabsf(a_low.fog_range  - 12800.0f) < 0.01f);
     OW_ASSERT(fabsf(a_low.clip_range - 16000.0f) < 0.01f);
-    /* Low with 1003: clip = iround_even(501.5)*32 = 502*32 = 16064 */
-    OW_ASSERT(fabsf(a_low2.clip_range - 16064.0f) < 0.01f);
-    /* Medium: fog = 600*32 = 19200, clip = iround_even(750.75)*32 = 751*32 = 24032 */
+    /* Low with 1003: clip = trunc(501.5)*32 = 501*32 = 16032 */
+    OW_ASSERT(fabsf(a_low2.clip_range - 16032.0f) < 0.01f);
+    /* Medium: fog = 600*32 = 19200, clip = trunc(750.75)*32 = 750*32 = 24000 */
     OW_ASSERT(fabsf(a_med.fog_range  - 19200.0f) < 0.01f);
-    OW_ASSERT(fabsf(a_med.clip_range - 24032.0f) < 0.01f);
+    OW_ASSERT(fabsf(a_med.clip_range - 24000.0f) < 0.01f);
     /* High: fog = 800*32 = 25600, clip = 1001*32 = 32032 */
     OW_ASSERT(fabsf(a_high.fog_range  - 25600.0f) < 0.01f);
     OW_ASSERT(fabsf(a_high.clip_range - 32032.0f) < 0.01f);
@@ -557,7 +558,7 @@ static void test_detail_fog_clip_scaling(void)
     OW_ASSERT_EQ_INT(ow_parse_visual_mode_str("enhanced", &parsed), 0);
     OW_ASSERT_EQ_INT(parsed, OW_VMODE_ENHANCED);
 
-    printf("  PASS detail-level fog/clip scaling (Low/Medium/High + ties-to-even + CLI aliases)\n");
+    printf("  PASS detail-level fog/clip scaling (Low/Medium/High + truncation + CLI aliases)\n");
 }
 
 /* ---------------------------------------------------------------------------

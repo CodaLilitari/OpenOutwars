@@ -555,24 +555,12 @@ static int fog_d3d(const ow_fog_ops *ops)
     return ops->render_mode() != 0;
 }
 
-/* the 0x4CDF84 rounding: nearest, ties to even */
-static int32_t fog_iround(float f)
+/* 0x4E7EC6 and 0x4E7F05 call 0x4CDF84 with the x87 rounding mode
+ * temporarily set to chop. An invalid FISTP stores integer indefinite. */
+static int32_t fog_f2i(double value)
 {
-    double d = (double)f;
-    int64_t whole = (int64_t)d; /* truncates toward zero */
-    double fl = d < 0 && (double)whole != d ? (double)(whole - 1)
-                                             : (double)whole;
-    double frac = d - fl;
-    if (frac > 0.5)
-        fl += 1;
-    else if (frac == 0.5 && ((int64_t)fl & 1) != 0)
-        fl += 1;
-    return (int32_t)fl;
-}
-
-static int32_t fog_f2i(float f)
-{
-    return fog_iround(f);
+    return value >= -2147483648.0 && value < 2147483648.0
+         ? (int32_t)value : INT32_MIN;
 }
 
 void ow_fog_set_enabled(int32_t on, const ow_fog_globals *g,
@@ -717,7 +705,7 @@ static void detail_apply(int32_t store, int32_t a80, int32_t a78,
         memcpy(&clip_i, world + 0x3BC4, 4);
         ops->fog_set_range((float)((double)range_i * scale));
         set_call(ops, 0x4D4DEC,
-                 fog_iround((float)((double)clip_i * scale)), 0, 0, 0,
+                 fog_f2i((double)clip_i * scale), 0, 0, 0,
                  0);
     } else {
         int32_t range_i;

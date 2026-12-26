@@ -1,4 +1,5 @@
 """The picture list is numeric. Running the original also needs Unicorn and game data."""
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -6,6 +7,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 import emulate_picture as picture  # noqa: E402
+import win32_emulator as w32  # noqa: E402
+
+GAME = Path(os.environ.get("OW_TEST_GAME_DIR", ""))
 
 
 class PictureTests(unittest.TestCase):
@@ -19,12 +23,33 @@ class PictureTests(unittest.TestCase):
             self.assertTrue(all(sample.moves[n - 1] >= 0 for n in wanted))
         self.assertEqual(len({sample.run.mission for sample, _ in runs}), 27)
 
+    def test_detail_key_once_then_read_back(self):
+        from unittest.mock import Mock
+
+        frame = object.__new__(picture.Picture)
+        frame.set_reg = Mock()
+        frame.detail = "medium"
+        frame.pressed = False
+        frame.in_mission = False
+        frame.detail_key()
+        frame.set_reg.assert_not_called()
+        frame.in_mission = True
+        frame.detail_key()
+        frame.detail_key()
+        frame.set_reg.assert_called_once_with("eax", 1)
+        frame.r32 = {0x52D1D4: 1, 0x52D21C: 2248}.__getitem__
+        frame.check_detail()
+        frame.detail = "high"
+        with self.assertRaisesRegex(ValueError, "detail"):
+            frame.check_detail()
+
     def test_panel_keeps_the_software_layer(self):
         import hashlib
         import struct
         from unittest.mock import Mock
 
         frame = object.__new__(picture.Picture)
+        frame.detail = None
         frame.cockpit = True
         frame.in_mission = True
         frame.surfaces = {9: (640, 480, 0x10000)}
@@ -50,6 +75,26 @@ class PictureTests(unittest.TestCase):
         frame.end()
         frame.mu.mem_read.assert_called_once_with(0x10000, len(data))
         self.assertEqual(frame.results, {1: (73500, hashlib.sha256(data).hexdigest())})
+
+    @unittest.skipUnless(w32.uc is not None and (GAME / "outwars.exe").is_file(),
+                         "needs Unicorn and OW_TEST_GAME_DIR with the game")
+    def test_gog_detail_ranges(self):
+        # The actual clip conversions and software fog conversion, stopping
+        # at each setter. The 0x4CDF84 helper saves and restores the x87 mode.
+        exe = w32.Windows(GAME / "outwars.exe")
+        stack = w32.STACK_TOP - 64
+        exe.set_reg("esp", stack)
+        exe.set_reg("edx", exe.HEAP)
+        control = exe.mu.reg_read(w32.x86.UC_X86_REG_FPCW)
+        for raw, low, medium in ((1001, 500, 750), (1003, 501, 752), (-3, -1, -2)):
+            exe.w32(exe.HEAP + 0x3BC4, raw)
+            exe.put(stack + 8, "f", raw * .75)
+            for start, stop, expected in ((0x46D820, 0x46D837, low), (0x46D8B6, 0x46D8CD, medium),
+                                          (0x4E7EC2, 0x4E7ED1, medium)):
+                exe.mu.emu_start(start, stop, count=60)
+                self.assertEqual(exe.reg("eip"), stop)
+                self.assertEqual(exe.i32(stack), expected)
+                self.assertEqual(exe.mu.reg_read(w32.x86.UC_X86_REG_FPCW), control)
 
     def test_reference(self):
         expected = [(sample.name, n) for sample, wanted in picture.cases() for n in wanted]
