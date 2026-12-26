@@ -703,6 +703,279 @@ static void anub05(void)
     if (!sim->trigger_fire_count[9] || sim->units[2].alive) fail("queen encounter");
 }
 
+static void rag01(void)
+{
+    /* Reach LaDiabla and collect the charges. */
+    fly_to(522, -308, 130, 5, 74, 292);
+    rest(271);
+    walk(452, -152, 6, 128, 0);
+    for (int i = 0; i < 2; ++i) engage(5, i, FIRE(3) | OW_SIM_ACT_LOCK, 96, 6);
+    engage(5, 1, FIRE(2), 90, 3);
+    fly_to(407, -23, 145, 5, 11, 246);
+    walk(313, 71, 6, 256, 0);
+    walk(150, 174, 6, 256, 0);
+    for (int i = 0; i < 2; ++i) engage(19, i, FIRE(2), 80, 3);
+    for (int i = 0; i < 2; ++i) engage(20, i, FIRE(2), 61, 4);
+    fly_to(-7, 305, 138, 5, 19, 198);
+    walk(10, 350, 6, 157, 0);
+    walk(-26, 474, 6, 157, 0);
+    fly_to(-24, 474, 150, 5, 26, 116);
+    rest(181);
+
+    /* Lead her back to the patrol route. */
+    walk(31, 429, 6, 58, 0);
+    fly_to(156, 458, 126, 5, 18, 207);
+    walk(10, 350, 6, 103, 0);
+    walk(2, 286, 6, 103, 0);
+    fly_to(124, 420, 115, 5, 23, 179);
+    walk(168, 514, 5, 205, 0);
+    walk(229, 640, 5, 205, 0);
+    walk(326, 738, 5, 205, 0);
+    fly_to(417, 559, 120, 5, 23, 172);
+    rest(218);
+    fly_to(373, 749, 136, 5, 6, 262);
+    rest(49);
+    walk(366, 804, 6, 174, 0);
+    walk(441, 931, 6, 71, 0);
+    engage(6, 1, FIRE(2), 42, 4);
+    for (int i = 0; i < 4; ++i) engage(6, i, PRIMARY, 54, 4);
+
+    /* Stay on the inside of the curved path across the ice. */
+    fly_to(646, 1025, 111, 5, 28, 252);
+    walk(674, 1074, 6, 158, 0);
+    walk(713, 1133, 6, 158, 0);
+    walk(761, 1195, 6, 158, 0);
+    walk(793, 1284, 5, 229, 0);
+    walk(956, 1268, 5, 229, 0);
+    walk(1103, 1152, 5, 229, 0);
+    walk(1241, 1078, 5, 229, 0);
+    walk(1412, 995, 5, 229, 0);
+    walk(1614, 997, 5, 229, 0);
+    for (int i = 0; i < 2; ++i) engage(13, i, PRIMARY, 65, 3);
+    walk(1746, 1027, 6, 237, 0);
+    fly_to(1944, 1147, 134, 5, 7, 259);
+    rest(219);
+    fly_to(2050, 1292, 137, 5, 19, 226);
+    rest(122);
+    walk(2142, 1378, 6, 164, 0);
+    rest(106);
+    fly_to(2212, 1482, 171, 5, 83, 192);
+    walk(2231, 1629, 6, 284, 0);
+    walk(2259, 1752, 5, 205, 0);
+    walk(2298, 1890, 5, 205, 0);
+    walk(2323, 1944, 6, 98, 1);
+    rest(44);
+
+    /* Defend the last crossing. */
+    fly_to(2275, 2167, 135, 5, 11, 241);
+    for (int i = 0; i < 4; ++i) engage(17, i, FIRE(1), 82, 3);
+    rest(248);
+    fly_to(2175, 2337, 132, 3, 18, 224);
+    rest(246);
+
+    /* Set two timed charges at the tunnel and retreat to the previous floe. */
+    fly_to(2084, 2495, 143, 3, 25, 236);
+    rest(227);
+    hold(FIRE(4), 1);
+    rest(93);
+    hold(FIRE(4), 1);
+    fly_to(2175, 2337, 133, 5, 21, 218);
+    rest(185);
+    if (!sim->trigger_fire_count[5] || !sim->trigger_fire_count[15] || !sim->units[3].alive)
+        fail("rescue or demolition incomplete");
+}
+
+static void rag02(void)
+{
+    /* Cross the broken platforms to the shielded gun. */
+    fly_to(361, 346, 1113, 5, 38, 216);
+    rest(172);
+    engage(3, 0, PRIMARY, 87, 4);
+    engage(12, 0, FIRE(3) | OW_SIM_ACT_LOCK, 103, 2);
+    fly_to(135, 392, 1048, 4, 19, 256);
+    rest(252);
+    fly_to(119, 622, 1100, 3, 4, 266);
+    rest(181);
+    engage(27, 0, PRIMARY, 73, 0);
+    for (int i = 0; i < 2; ++i) engage(10, i, FIRE(2), 61, 0);
+    fly_to(312, 800, 1101, 3, 15, 266);
+    rest(287);
+    fly_to(420, 1065, 1097, 5, 4, 262);
+    rest(302);
+    fly_to(419, 1219, 1129, 3, 4, 232);
+    rest(292);
+    fly_to(219, 1356, 1012, 4, 6, 249);
+    rest(268);
+
+    /* Find health and armor before the ambush. */
+    fly_to(98, 1386, 1104, 4, 6, 249);
+    rest(83);
+    walk(-29, 1402, 1.3, 216, 1);
+    walk(-29, 1402, 0.75, 6, 0);
+    fly_to(-29, 1402, 1105, 1.6, 36, 174);
+    walk(-29, 1402, 1.3, 35, 1);
+    walk(-29, 1402, 0.75, 6, 0);
+    walk(-18, 1392, 1.3, 56, 1);
+    walk(-18, 1392, 0.75, 6, 0);
+    engage(20, 0, FIRE(2), 79, 4);
+    rest(166);
+
+    /* Fight toward the vertical shaft. */
+    fly_to(-186, 1484, 1254, 4, 2, 249);
+    rest(83);
+    engage(39, 0, PRIMARY, 78, 2);
+    for (int i = 0; i < 2; ++i) engage(28, i, FIRE(2), 76, 4);
+    rest(51);
+    fly_to(-391, 1516, 1256, 4, 5, 249);
+    rest(204);
+    fly_to(-496, 1524, 1258, 4, 17, 249);
+    rest(199);
+    fly_to(-556, 1612, 1258, 4, 6, 249);
+    rest(285);
+    fly_to(-779, 1624, 1306, 4, 3, 249);
+    rest(220);
+
+    /* Brake the descent. Drop a timed mine and break for the east wall. */
+    fly_to(-866, 1595, 940, 5, 6, 219);
+    fly_to(-868, 1626, 925, 5, 1, 160);
+    hold(FIRE(5), 1);
+    walk(-790, 1570, 1.3, 146, 1);
+    walk(-790, 1570, 0.75, 6, 0);
+    rest(234);
+    walk(-790, 1570, 1.3, 73, 1);
+    walk(-790, 1570, 0.75, 6, 0);
+    engage(30, 0, FIRE(2), 93, 3);
+    engage(36, 0, FIRE(1), 98, 3);
+    engage(36, 0, PRIMARY, 96, 3);
+    engage(36, 0, FIRE(1), 95, 3);
+
+    /* Recover health. Cover the tunnel entrance with proximity mines. */
+    walk(-960, 1634, 1.3, 260, 1);
+    walk(-960, 1634, 0.75, 6, 0);
+    rest(53);
+    walk(-922, 1590, 6, 266, 0);
+    walk(-922, 1580, 6, 266, 0);
+    hold(FIRE(4), 1);
+    walk(-979, 1556, 6, 138, 1);
+    hold(FIRE(4), 1);
+    for (int i = 0; i < 6; ++i) engage(38, i, PRIMARY, 62, 1);
+
+    /* Follow the tunnel to the generator and destroy it with guided missiles. */
+    walk(-1178, 1474, 6, 250, 0);
+    walk(-1318, 1411, 6, 250, 0);
+    walk(-1445, 1363, 6, 250, 0);
+    walk(-1564, 1315, 6, 250, 0);
+    fire_at(STRUCTURE, 1, 0, FIRE(3) | OW_SIM_ACT_LOCK, 184, 0, 0, 0, 0);
+
+    /* Retrace the tunnel and climb the platforms, refueling on each landing. */
+    walk(-1445, 1363, 6, 333, 0);
+    walk(-1318, 1411, 6, 333, 0);
+    walk(-1178, 1474, 6, 333, 0);
+    walk(-944, 1573, 6, 333, 0);
+    walk(-887, 1614, 6, 333, 0);
+    rest(53);
+    hold(JETS, 104);
+    move_to(-859, 1592, 0, 1.4, 0, 85, 1, 0, JETS);
+    rest(290);
+    hold(JETS, 89);
+    fly_to(-884, 1562, 1162, 3, 4, 106);
+    rest(303);
+    hold(JETS, 118);
+    move_to(-888, 1535, 0, 1.4, 0, 85, 1, 0, JETS);
+    rest(290);
+    walk(-829, 1543, 6, 135, 1);
+    walk(-786, 1609, 6, 135, 1);
+    walk(-786, 1633, 3, 85, 1);
+    rest(43);
+
+    /* Return to the gun and fire the remaining missiles. */
+    fly_to(-556, 1612, 1258, 5, 58, 268);
+    rest(204);
+    fly_to(-496, 1524, 1257, 5, 20, 242);
+    rest(202);
+    fly_to(-391, 1516, 1257, 5, 20, 242);
+    rest(202);
+    fly_to(-186, 1484, 1257, 5, 20, 242);
+    rest(202);
+    fire_at(STRUCTURE, 0, 0, FIRE(3) | OW_SIM_ACT_LOCK, 243, 0, 0, 0, 0);
+    if (!sim->trigger_fire_count[0] || !sim->trigger_fire_count[1])
+        fail("shaft ambush or generator skipped");
+}
+
+static void rag03(void)
+{
+    /* Let the three strike craft bomb the approach, then engage the flyers. */
+    rest(650);
+    for (int i = 0; i < 2; ++i) engage(18, i, FIRE(1), 60, 6);
+    for (int i = 0; i < 3; ++i) engage(6, i, FIRE(1), 66, 4);
+    fly_to(196, -170, 191, 5, 21, 381);
+    rest(307);
+
+    /* Get a clear angle on the guards and the defenders on the ship. */
+    fly_to(436, 38, 168, 5, 44, 339);
+    rest(204);
+    fly_to(642, 50, 276, 5, 8, 261);
+    rest(282);
+    fly_to(701, 141, 210, 5, 69, 180);
+    rest(18);
+    for (int i = 0; i < 3; ++i) engage(17, i, FIRE(2) | OW_SIM_ACT_LOCK, 60, 0);
+    engage(7, 1, FIRE(3), 70, 0);
+    engage(7, 2, FIRE(3), 85, 0);
+    for (int i = 0; i < 3; ++i) engage(7, i, FIRE(1), 87, 0);
+    for (int i = 0; i < 2; ++i) engage(16, i, FIRE(2) | OW_SIM_ACT_LOCK, 92, 0);
+
+    /* Climb the eastern ridge to the health pickup. */
+    fly_to(975, 335, 166, 5, 21, 302);
+    rest(265);
+    fly_to(973, 398, 244, 5, 10, 178);
+    rest(220);
+    fly_to(940, 552, 341, 2, 13, 206);
+    walk(940, 552, 1.3, 92, 1);
+    walk(940, 552, 0.75, 6, 0);
+    rest(205);
+    hold(JETS, 66);
+    fly_to(944, 557, 342, 3, 8, 180);
+    walk(940, 552, 1.3, 48, 1);
+    walk(940, 552, 0.75, 6, 0);
+    rest(193);
+
+    /* Engage Guard D and wait out the delayed flyer attack. */
+    fly_to(842, 713, 379, 5, 5, 218);
+    rest(160);
+    fly_to(816, 810, 356, 5, 6, 132);
+    for (int i = 0; i < 2; ++i) engage(21, i, FIRE(3), 94, 2);
+    for (int i = 0; i < 2; ++i) engage(21, i, FIRE(2) | OW_SIM_ACT_LOCK, 108, 1);
+    for (int i = 0; i < 2; ++i) engage(21, i, FIRE(1), 90, 2);
+    rest(946);
+
+    /* Cross the ravine. Fire at the patrols between pulse rifle recharges. */
+    fly_to(527, 861, 268, 5, 66, 306);
+    rest(157);
+    fly_to(492, 820, 229, 5, 27, 106);
+    for (int i = 0; i < 4; ++i) {
+        engage(20, i, PRIMARY, 100, 0);
+        rest(97);
+    }
+    for (int i = 0; i < 3; ++i) {
+        engage(5, i, PRIMARY, 133, 2);
+        rest(97);
+    }
+    for (int i = 0; i < 4; ++i) {
+        engage(20, i, PRIMARY, 158, 0);
+        rest(97);
+    }
+    for (int i = 0; i < 3; ++i) {
+        engage(5, i, PRIMARY, 140, 1);
+        rest(97);
+    }
+
+    /* Descend to engage Guard A and bring the mission counter to zero. */
+    fly_to(420, 836, 167, 5, 42, 120);
+    for (int i = 0; i < 3; ++i) engage(15, i, FIRE(1), 128, 0);
+    if (!sim->trigger_fire_count[9] || !sim->trigger_fire_count[16] || sim->counters[0])
+        fail("late wave or remaining enemy counter");
+}
+
 static const route routes[] = {
     {"mik01", 0, mik01},
     {"oasis1", 21, oasis1},
@@ -716,5 +989,8 @@ static const route routes[] = {
     {"anub02", 0, anub02},
     {"anub03", 12, anub03},
     {"anub04", 29, anub04},
-    {"anub05", 1, anub05}
+    {"anub05", 1, anub05},
+    {"rag01", 14, rag01},
+    {"rag02", 2, rag02},
+    {"rag03", 25, rag03}
 };
