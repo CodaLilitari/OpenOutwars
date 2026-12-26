@@ -15,7 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { STEP_MS = 33, SEED = 42, MAX_STEPS = 120000 };
+enum { SEED = 42, MAX_STEPS = 120000 };
 
 typedef struct controls {
     uint64_t keys;
@@ -25,6 +25,7 @@ typedef struct controls {
 typedef struct route {
     const char *stem;
     unsigned trigger;
+    unsigned step_ms; /* Fixed for the whole run, including replay. */
     void (*play)(void);
 } route;
 
@@ -53,7 +54,7 @@ static void apply(controls in)
     input.mouse_dy = in.dy;
     input.scripted = 1;
     ow_game_set_input(game, &input);
-    if (ow_game_step(game, STEP_MS) != 0) fail("game step");
+    if (ow_game_step(game, current->step_ms) != 0) fail("game step");
 }
 
 static int running(void)

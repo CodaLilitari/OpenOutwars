@@ -976,21 +976,265 @@ static void rag03(void)
         fail("late wave or remaining enemy counter");
 }
 
+static void rag04(void)
+{
+    /* Descend to the ventilation duct. Break the intake grate. */
+    fly_to(13, 169, 1218, 2, 1, 561);
+    engage(4, 0, FIRE(1), 63, 0);
+    rest(262);
+    fire_at(PLACE, 0, 0, FIRE(1), 32, 0, 13, 207, 1226);
+    fly_to(13, 293, 1226, 4, 1, 154);
+    rest(222);
+    fly_to(13, 330, 1302, 4, 1, 131);
+    fly_to(-55, 330, 1301, 4, 1, 98);
+    rest(192);
+
+    /* Take the western shaft and break through the service passages. */
+    walk(-191, 330, 2, 193, 1);
+    fly_to(-191, 330, 1227, 3, 1, 76);
+    fly_to(-191, 434, 1227, 2, 1, 148);
+    rest(129);
+    fire_at(PLACE, 0, 0, FIRE(1), 46, 0, -185, 433, 1220);
+    fly_to(-145, 433, 1221, 2.8, 1, 103);
+    fly_to(-145, 520, 1221, 2.8, 1, 103);
+    fly_to(-191, 522, 1221, 2.8, 1, 103);
+    fire_at(PLACE, 0, 0, FIRE(1), 37, 0, -191, 539, 1227);
+    rest(231);
+    fly_to(-191, 584, 1226, 2, 1, 115);
+    rest(78);
+    fire_at(PLACE, 0, 0, FIRE(1), 48, 0, -191, 585, 1181);
+    fly_to(-191, 585, 1122, 2, 1, 151);
+    rest(163);
+
+    /* Cross to the fan and climb down to the captain. */
+    fly_to(-113, 581, 1119, 3, 1, 131);
+    fly_to(-108, 552, 1007, 4, 1, 112);
+    rest(185);
+    fly_to(-161, 551, 1007, 4, 1, 89);
+    engage(14, 0, FIRE(1), 71, 2);
+    rest(145);
+    fly_to(-211, 528, 931, 4, 1, 119);
+    fly_to(-245, 671, 836, 6, 1, 186);
+    fly_to(-229, 696, 808, 3, 1, 71);
+    rest(252);
+    move_to(-241, 719, 788, 4, 0, 41, 0, 1, 0);
+    move_to(-228, 811, 756, 4, 1, 143, 0, 1, 0);
+    walk(-203, 859, 6, 105, 1);
+
+    /* Retrieve the key and shoot the fan control. */
+    fire_at(PLACE, 0, 0, FIRE(1), 34, 0, -225, 799, 749);
+    walk(-228, 811, 3, 49, 1);
+    walk(-203, 859, 2, 108, 1);
+    hold(JETS, 46);
+    fly_to(-228, 846, 776, 2, 1, 102);
+    rest(112);
+    fly_to(-186, 815, 785, 5, 6, 96);
+    fire_at(STRUCTURE, 0, 0, FIRE(3) | OW_SIM_ACT_LOCK, 66, 0, 0, 0, 0);
+    rest(283);
+
+    /* Break through the vent. Refuel on the fan before the climb. */
+    walk(-228, 810, 3, 137, 1);
+    walk(-228, 760, 3, 137, 1);
+    fire_at(PLACE, 0, 0, FIRE(1), 31, 0, -228, 760, 750);
+    fly_to(-247, 715, 830, 4, 1, 128);
+    fly_to(-228, 695, 809, 4, 1, 98);
+    rest(296);
+    fly_to(-211, 716, 984, 2, 1, 129);
+    fly_to(-188, 708, 980, 3, 1, 54);
+    rest(289);
+
+    /* Cross the upper duct and descend through the central grating. */
+    fly_to(-60, 695, 1009, 3, 2, 187);
+    rest(225);
+    fly_to(-10, 681, 1017, 3, 1, 94);
+    fly_to(3, 676, 1017, 3, 1, 72);
+    fly_to(3, 678, 765, 3, 1, 186);
+    rest(183);
+    walk(2, 427, 4, 335, 1);
+    fly_to(3, 418, 575, 3, 1, 156);
+    rest(123);
+    walk(2, 246, 5, 244, 1);
+
+    /* Enter the lab with the key and retrieve the data. */
+    fire_at(PLACE, 0, 0, PRIMARY, 26, 0, 2, 287, 578);
+    walk(2, 251, 5, 99, 1);
+    fly_to(-139, 165, 316, 4, 1, 277);
+    fly_to(-83, 181, 85, 4, 1, 189);
+    fly_to(-185, 197, 87, 3, 1, 143);
+    fly_to(-192, 241, 87, 4, 1, 64);
+    hold(FIRE(5), 1);
+    engage(12, 0, FIRE(1), 133, 3);
+    engage(12, 0, PRIMARY, 105, 2);
+    walk(-192, 430, 2, 239, 1);
+    fly_to(-194, 435, 140, 2, 1, 111);
+    fly_to(-192, 295, 83, 3, 1, 192);
+    rest(260);
+
+    /* Double back and engage the berserker. */
+    fly_to(-173, 150, 79, 4, 1, 151);
+    engage(9, 0, FIRE(3) | OW_SIM_ACT_LOCK, 420, 3);
+    engage(9, 0, FIRE(2), 233, 2);
+    if (!sim->doors.has_key[0] || sim->counters[0] != 2 || !sim->trigger_fire_count[5] ||
+        !sim->trigger_fire_count[6] || !sim->trigger_fire_count[11] ||
+        !sim->trigger_fire_count[15]) fail("rescue, fan or lab data missing");
+}
+
+static void rag05(void)
+{
+    /* Fold the glider and defend the first approach. */
+    rest(191);
+    hold(OW_SIM_ACT_GLIDER, 1);
+    fly_to(340, -214, 158, 5, 3, 430);
+    rest(2070);
+
+    /* Engage the defenders on the truck route. Cover both evacuations. */
+    walk(-90, -233, 6, 485, 1);
+    for (int i = 0; i < 3; ++i) engage(6, i, FIRE(2), 71, 2);
+    for (int i = 0; i < 3; ++i) engage(6, i, PRIMARY, 91, 2);
+    rest(15220);
+
+    /* Glide east to the second drop zone and draw the last squad into combat. */
+    move_to(1202, 295, 0, 6, 0, 139, 0, 0, JETS);
+    hold(OW_SIM_ACT_GLIDER, 1);
+    rest(404);
+    send_controls(0, 0, 227);
+    rest(390);
+    hold(OW_SIM_ACT_GLIDER, 1);
+    fly_to(1007, 430, 310, 5, 36, 335);
+    rest(197);
+    if (!sim->trigger_fire_count[5] || !sim->trigger_fire_count[6] ||
+        !sim->units[1].alive || !sim->units[2].alive || sim->trigger_fire_count[11] ||
+        sim->counters[0] < 7) fail("evacuation or SAM defense incomplete");
+}
+
+static void rag06(void)
+{
+    /* Brake both long falls with the jets. Take the eastern route to the engine. */
+    walk(12, 186, 4, 124, 1);
+    rest(62);
+    hold(JETS, 29);
+    rest(41);
+    fly_to(13, 169, 1219, 4, 1, 232);
+    rest(128);
+    fire_at(PLACE, 0, 0, FIRE(1), 32, 0, 13, 207, 1226);
+    fly_to(13, 295, 1226, 3, 1, 182);
+    rest(174);
+    fly_to(13, 330, 1226, 3, 1, 134);
+    fly_to(109, 330, 1226, 4, 1, 175);
+    rest(179);
+    fly_to(159, 330, 1145, 3, 1, 165);
+    rest(75);
+    fly_to(159, 134, 1143, 3, 1, 254);
+    rest(64);
+    hold(JETS, 27);
+    rest(114);
+
+    /* Descend around the core to the demolition point and start the countdown. */
+    fly_to(15, 17, 611, 8, 1, 215);
+    rest(93);
+    fly_to(0, 151, 575, 5, 1, 198);
+    rest(99);
+    fly_to(0, 54, 612, 6, 1, 178);
+    fly_to(0, 159, 576, 5, 1, 151);
+    rest(186);
+
+    /* Recharge on the rim before climbing to the central platform. */
+    fly_to(0, 145, 747, 3, 1, 104);
+    fly_to(0, 101, 749, 4, 2, 57);
+    rest(306);
+    fly_to(4, 85, 829, 4, 1, 123);
+    fly_to(4, 35, 826, 4, 3, 96);
+    rest(217);
+    fly_to(24, 39, 930, 3, 1, 98);
+    fly_to(64, 175, 900, 4, 3, 167);
+    rest(215);
+
+    /* Clear the snipers, then fight through the ambush on the east gallery. */
+    engage(7, 1, FIRE(3) | OW_SIM_ACT_LOCK, 36, 0);
+    engage(7, 2, FIRE(3) | OW_SIM_ACT_LOCK, 31, 0);
+    rest(65);
+    fly_to(65, 172, 1065, 3, 1, 101);
+    fly_to(98, 112, 1059, 4, 3, 83);
+    rest(10);
+    engage(5, 1, FIRE(3) | OW_SIM_ACT_LOCK, 106, 0);
+    walk(29, 42, 6, 57, 1);
+    engage(6, 1, FIRE(3) | OW_SIM_ACT_LOCK, 91, 1);
+    engage(6, 0, FIRE(2), 62, 3);
+    walk(145, 159, 6, 142, 1);
+    rest(31);
+
+    /* Return via the eastern vent. */
+    fly_to(159, 189, 1149, 3, 1, 109);
+    fly_to(159, 297, 1144, 4, 3, 129);
+    rest(248);
+    fly_to(159, 330, 1238, 3, 1, 126);
+    fly_to(67, 330, 1231, 4, 3, 134);
+    rest(255);
+    fly_to(13, 330, 1228, 3, 1, 118);
+    fly_to(13, 210, 1225, 4, 3, 148);
+    rest(98);
+    fly_to(13, 169, 1221, 3, 1, 87);
+    rest(98);
+
+    /* Land beside the retracting hatch to refuel before the last shaft. */
+    hold(JETS, 104);
+    fly_to(13, 156, 1387, 1.1, 1, 48);
+    rest(280);
+    fly_to(13, 169, 1461, 3, 1, 91);
+    fly_to(30, 185, 1455, 4, 3, 89);
+    rest(256);
+
+    /* Clear both ends of the pit and climb to the catwalk. */
+    hold(JETS, 69);
+    fly_to(94, 160, 1551, 5, 1, 135);
+    engage(1, 2, FIRE(3) | OW_SIM_ACT_LOCK, 17, 0);
+    engage(1, 1, FIRE(2), 49, 0);
+    engage(2, 0, FIRE(3) | OW_SIM_ACT_LOCK, 17, 0);
+    engage(2, 1, FIRE(2), 49, 0);
+    rest(117);
+    hold(JETS, 58);
+    fly_to(0, 102, 1746, 2, 1, 107);
+    rest(2);
+    engage(3, 1, FIRE(1), 86, 2);
+    engage(3, 0, FIRE(2), 107, 1);
+    engage(3, 1, PRIMARY, 75, 1);
+    engage(3, 1, FIRE(1), 69, 1);
+    rest(33);
+
+    /* Fire from above the catwalk, then use the sniper ledge to reach the exit. */
+    hold(JETS, 81);
+    engage(8, 0, FIRE(3) | OW_SIM_ACT_LOCK, 17, 0);
+    engage(8, 0, FIRE(2), 34, 0);
+    hold(JETS, 21);
+    rest(251);
+    hold(JETS, 88);
+    fly_to(-44, 66, 1824, 2, 2, 113);
+    rest(304);
+    fly_to(0, 128, 2020, 5, 2, 158);
+    if (!sim->trigger_fire_count[0] || !sim->trigger_fire_count[3] ||
+        !sim->trigger_fire_count[13] || sim->trigger_fire_count[10] ||
+        sim->counters[1] != 11 || sim->countdown_remaining_us <= 0)
+        fail("demolition or timed escape incomplete");
+}
+
 static const route routes[] = {
-    {"mik01", 0, mik01},
-    {"oasis1", 21, oasis1},
-    {"oasis2", 8, oasis2},
-    {"oasis3", 6, oasis3},
-    {"oasis4", 5, oasis4},
-    {"oasis5", 32, oasis5},
-    {"oasis6", 15, oasis6},
-    {"oasis7", 5, oasis7},
-    {"anub01", 5, anub01},
-    {"anub02", 0, anub02},
-    {"anub03", 12, anub03},
-    {"anub04", 29, anub04},
-    {"anub05", 1, anub05},
-    {"rag01", 14, rag01},
-    {"rag02", 2, rag02},
-    {"rag03", 25, rag03}
+    {"mik01", 0, 33, mik01},
+    {"oasis1", 21, 33, oasis1},
+    {"oasis2", 8, 33, oasis2},
+    {"oasis3", 6, 33, oasis3},
+    {"oasis4", 5, 33, oasis4},
+    {"oasis5", 32, 33, oasis5},
+    {"oasis6", 15, 33, oasis6},
+    {"oasis7", 5, 33, oasis7},
+    {"anub01", 5, 33, anub01},
+    {"anub02", 0, 33, anub02},
+    {"anub03", 12, 33, anub03},
+    {"anub04", 29, 33, anub04},
+    {"anub05", 1, 33, anub05},
+    {"rag01", 14, 33, rag01},
+    {"rag02", 2, 33, rag02},
+    {"rag03", 25, 33, rag03},
+    {"rag04", 7, 40, rag04},
+    {"rag05", 20, 33, rag05},
+    {"rag06", 14, 40, rag06}
 };
