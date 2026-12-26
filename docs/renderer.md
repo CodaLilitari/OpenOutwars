@@ -663,11 +663,11 @@ When a mission starts (`0x48B728`), the game hands the `.MIS` atmosphere block (
 | `0x52D2A4` | 0 | 0 | 1 | `0x4E6E88` |
 | `0x52D42C` | 1 | 1 | 0 | the software rasteriser (`0x4FBF38` and three others) |
 
-The last six rows switch these. Below 2, a polygon that is farther away than the float says has no texture. At 0 there is no sky and no shadow. Lights near by count only at 2 (`0x4E6E88` looks for them). And below 2 the software renderer lays its textures on in a simpler way. The port has all of that only as it is at 2.
+Classic Software uses all three settings. Below high detail, a polygon beyond the distance at `0x52D1E0` loses its texture. Nearby lights count only at high detail. Low detail omits the sky and shadows. The low-detail unmasked perspective path at `0x4FC9EC` keeps extra precision in its horizontal coordinate step. Rounding that step to a float too soon can change a sampled texel. See `ow_tiles.c` and the synthetic cases in `test_picture_parts.c`.
 
 ### The same picture without a graphics card
 
-`src/standalone/ow_classic.c` makes the software renderer's picture dot by dot, at the high detail level. **No mode shows it yet**: the classic modes below still draw with the graphics card, in the standalone's own way. Five parts make it, and each header names the original's routines that it follows:
+In **Classic: Software**, a loaded mission at 640 × 480 uses `ow_classic.c` for both the game camera and captures. The software rasteriser produces RGB565 pixels on the CPU. In play `game_render_frame` uploads them through the active backend. A headless `capture_frame` needs no graphics device for this mode. The general renderer still handles custom cameras, other sizes, menus and scenes without the required model data. The table names the files in `src/standalone/`.
 
 | Part | What it does |
 | --- | --- |
@@ -675,18 +675,66 @@ The last six rows switch these. Below 2, a polygon that is farther away than the
 | `ow_scene.c` | keeps the meshes in view: no more than 1,000, with no more than 400 matrices |
 | `ow_mesh.c` | makes polygons of them, cuts them off at the edges of the picture, and sorts them by distance into 4,096 steps |
 | `ow_textures.c` | has every palette 32 times, in every light and fog |
-| `ow_tiles.c` | draws the nearest polygon first, in tiles of 8 × 8 dots. Each tile remembers which of its dots are still free, so no dot gets a colour twice |
+| `ow_tiles.c` | fills the free pixels of each 8 × 8 tile, nearest polygon first |
+| `ow_panel.c` | collects contacts and recent hits and advances the radar, lock brackets and five gauges once per update |
+| `ow_cockpit.c` | draws the panel, damage and weapon icons, radar, sights, gauges and recent target health bars |
 
 What hangs in the air is there with them:
 
 - **Clouds and lights** (`ow_effects.c`). There are 100 clouds (`0x6488F8`) and 16 lights (`0x1329050`), and who finds no free place gets none. Their pictures are the level's own: some of its models have numbers that say what they are for (`0x420B00`). Four more models are put somewhere when something happens (`0x433DC0`): two where a Hydran has burst, one where a tower falls, and what flies off a dying player.
 - **What a shot looks like** (`ow_looks.c`), by its weapon: a streak, a model of the level's file or a glow, and behind it smoke, a ribbon or lightning. Most give light. The original makes no shot for which there is no free streak, model, glow or lightning.
 - **Pieces.** What breaks flies apart in eight of them (`0x4E427C`). Which one a polygon goes with is a number that the game writes into it when it loads the files (`0x4E59C8`), counting from 0 to 7 again and again: through the level first, and then through the units' files in the order of the mission's list (`ow_dpc_walk_numbers`).
-- **Random numbers.** Smoke, glows and lightning take some with every picture, whether anybody looks at them or not. The panel takes 5 to 14 more after that (`0x4725CC`), which the port does not do yet.
+- **Random numbers.** Smoke, glows and lightning draw from the gameplay stream. At `0x4725CC` the panel follows. The gauges use one draw each, and a marker uses three even when its jitter mask is zero. The number of visible markers matters. `ow_panel_finish` runs on the simulation side, even in headless playback. Repainting an update consumes no random numbers. See [the separate checks of replay and stream continuity](traces.md#current-measurements).
 
-**How it was compared** (23 December). The original plays under emulation in its software renderer, with made-up keys ([Whole missions](reverse-engineering.md#whole-missions)): all 27 missions of the campaign, two ways to play in each, 221 or 241 updates long. After every update the clouds, lights, streaks, models, glows, smokes, ribbons, impacts, pieces and what lies about were read from its memory. In all 54 plays the port has the same, update by update. From 183 frames of these plays the polygons that the original gives to its rasteriser were kept as well. Drawn by the same `ow_tiles.c`, the port's own polygons make the same picture in all 183, dot for dot. In 14 of them a few polygons still differ that are not to be seen. `ow_tiles.c` itself was checked in five frames of Mik01 and OASIS1: from the original's polygons it makes the original's picture, with no dot that is not the same.
+#### Checking the ordered polygons
 
-The programs for that are on the branch `red/picture-programs`. They are rough, they read the original's memory, and what they write holds the game's pictures, so none of it may be committed. A tool, and tests that need no game files, are still to come.
+Red's 23 December comparison checked clouds, lights, projectiles, fragments and other effects during 54 plays. She reported 183 matching images and 14 cases of different polygons. Her working tools are on `red/picture-programs`. Their memory dumps contain game art and stay outside the repository.
+
+The 26 December repeat uses the same schedules in all 27 missions. The `fight` run uses seed 5 and updates 20, 90, 170 and 240. The `wild` run uses seed 9 and updates 60, 140 and 220. Five plays ended early. We keep every sample they reached, including the prefixes of those plays. Across 12,263 updates the new check covers **43,873 ordered polygons and all 183 software scenes**.
+
+- **Nine frames had missing pickups.** The scene needs the magnitudes of the visibility and collision ranges in world units, 32 per metre (`0x46DDA8`, `0x46E184`). Only the drawing code converts the two values. Substituting the earlier `picture_items` from `7ab42fc` in an isolated build removed three polygons on Anub02 and seven on Oasis3. All nine pictures still matched. `test_pickup_view` in `test_classic.c` checks the exact distance, one unit beyond it and the hidden flag.
+- **Five frames had duplicate textures.** The old comparison assigned each texture to the first identical entry. On OASIS1 both renderers drew slot 34 at updates 90 and 170 and slot 59 at update 240. The first matches were 10 and 13. On OASIS5 both used slot 60 at updates 90 and 170, with another copy at 31. This accounts for 122 false differences. Both cases are in the `fight` play.
+
+`tools/emulate_polygons.py` reads the original's 4,095 depth buckets at `0x47AAA8` before the call to `0x4F32EC`. The test hashes depth, order, corners, colours and the drawing fields of each packet, including UVs, perspective planes, fog and lamp data when used. A texture contributes its dimensions, transparency and lighting flags, texel digest and palette digest. This makes duplicate textures unambiguous and permits different archive loading orders. A separate hash covers RGB565 pixels. A third covers every gameplay update including the camera and the random stream. The native test supplies only the load and spawn seeds and the original input and clock schedule.
+
+```sh
+OW_TEST_GAME_DIR="$GAME_DIR" ./test_polygons
+OW_TEST_GAME_DIR="$GAME_DIR" OW_POLYGONS=Oasis3 ./test_polygons
+python3 tools/emulate_polygons.py "$GAME_DIR" --only Anub02_fight5
+```
+
+#### Network pilots
+
+The GOG receiver at `0x467504` copies the incoming slot record. A transition from positive health to zero starts sound `0x4F` and a blast cloud of size `0x80` at the **previous** position (`0x46754C`–`0x4675B8`). The first new coordinate is written at `0x467635`. `tools/tests/test_network_picture.py` checks this branch against the supplied executable. OpenOutwars handles either the kill notification or the snapshot first, deduplicates the effect by health, and keeps the host in charge of respawns. A client predicts only its own live pilot.
+
+`game_load_suits` loads both variants of the five suits on multiplayer maps. `picture_pilots` gives each slot its own pose and motion time. The host uses its simulated body. A client uses the interpolated position and the host's common motion clip. The original changes clips at `0x46773D` and poses the joints at `0x474640`. The OpenOutwars protocol uses the previously unused high half of `state_bits` without changing the packet length. Values 1 through 14 carry clips 0 through 13. Value 15 means clip 11 with jets burning. Zero selects the velocity and glider fallback for older senders and unrepresented idle or death clips.
+
+The loopback checks in `test_mp_sync.c` include motion, duplicate death reports and a predicted death corrected by the host. `test_classic.c` checks the software view on rag2m, including two pilots sharing a suit, motion, removal and first-person visibility. A separate local two-pass check on all 11 installed network maps found 13 visible meshes in each of 110 suit and gender cases. Removing the pilot and its shadow reproduced the corresponding empty frame in all 110. These are controlled camera and loopback checks. Network packets still omit fine aim, the precise wing opening, water state, airborne ground height and the original animation time. Live peer and stock DirectPlay interoperability need separate checks.
+
+#### The two queens
+
+The model keeps a matrix for each joint. Types 1170 and 1270 select part 3 at 30 HP or above, then part 8 below 30 HP (`0x476616` and `0x44771D`). The pointer at actor offset `+0x198` remembers the last selection. Closing and aiming write the matrix into the selected part. The other part keeps its previous orientation. After the burst the same pointer selects part 6. Its height decreases by 160 units per update. Reapplying the pose uses the model file's original height plus the cumulative displacement.
+
+`python3 tools/emulate_hydrans.py "$GAME_DIR/outwars.exe" --queen-poses` runs 96 synthetic encounters of 320 updates for each type. `test_hydran_squads.c` checks the three local matrices and translations on every update, with a separate checksum from the existing actor checks.
+
+#### Drawing the cockpit
+
+1. Between projectile impacts and door movement, `0x433FAC` calls `target_overlay_tick` (`0x438B88`). It samples the position and health of the eight recently hit actors and structures. A new hit refreshes the same target for 120 ticks or uses the last free slot (`0x438B00`). The target health bar at Anub01 fight update 90 tests the sampling order.
+2. The colour fill at `0x47A9CB` clears the first 404 rows. The lower 76 rows persist. The fixed panel is repainted for four pictures at the start and when the counter passes 300 (`0x47A9D5` through `0x47AA5E`). When a music switch at the end of a frame writes four to the same counter (`0x4B3AAA`), repaint the next four pictures. In `ANUB05_wild7` the switches at updates 1, 79 and 104 renew this count. Without those repaints the samples at updates 60, 140 and 220 keep 5, 28 and 28 stray pixels from earlier frames. OpenOutwars also refreshes the base on the first capture after a gap in drawing. Such a capture cannot show residue from intervening pictures that were never drawn.
+3. Slot 2 holds the active instruments. The last x coordinate in the clip is the width itself (`0x4F9B24`). At width 640 this admits an extra tile column with surface offset zero. Its visible texels can appear in the top left corner. In `OASIS2_fight6` at update 170, 48 such pixels survive the scene. `ow_tiles_begin_panel` and `tl_dots` model this with a bounded destination in the first tile and separate coverage for the extra column.
+4. Switching to slot 0 at `0x47AA8B` keeps the coverage bits. The sight strokes must have both ends inside the vertical bounds (`0x4AD9E0`). The recent health bars follow (`0x438D54`). The world then fills the remaining pixels (`0x4F32EC`). The last scene tile includes rows 404–407, which is why a pixel of the scene can remain on the panel in later frames. `test_classic.c` exercises this boundary and the extra column with synthetic data.
+
+The public C function `ow_game_software_view` returns the 640 × 404 scene alone or the full 640 × 480 frame before text. It accepts the water clock in microseconds. The live path uses simulation time. The reference test supplies the value read at `0x4D4F11` on each sampled update. In play and in PNG captures the standalone HUD can add text and shell overlays. Windows GDI glyphs, display scaling and hardware rendering are outside the pixel checks.
+
+`tools/emulate_picture.py` runs the supplied GOG 1.0 program under Unicorn. It verifies the play against the recorded update hashes and prints only names, update numbers, water times and checksums. The scene pass restores the empty tile masks just before the world is drawn. With `--cockpit` the original keeps the panel and its masks. Use `--only Anub01_fight6` to run one recording.
+
+```sh
+python3 tools/emulate_picture.py "$GAME_DIR"
+python3 tools/emulate_picture.py "$GAME_DIR" --cockpit
+python3 tools/emulate_picture_parts.py "$GAME_DIR"
+```
+
+`test_picture_parts.c` checks synthetic examples without game files. It compares all 32 colour lists of a shared palette, cycling clouds and their lights, and the coordinates, phase and random stream of three lightning bolts. Fourteen mesh cases check clipped coordinates, depth order, texture planes, fog and two water modes before rasterization. An additional pair checks an absent or out-of-range texture. The reference generator needs the GOG executable, sine table and Unicorn 2.x. See also `test_panel.c` for the contacts, gauges and timers.
 
 Model decoding can be checked before any renderer exists: `tools/dpc_tool.py --obj` exports a model or level with its textures, and `tools/obj_preview.py` draws the export to a PNG.
 
@@ -701,12 +749,12 @@ Game code talks only to our renderer interface, never to a backend, so the secon
 
 ## Classic modes (parity)
 
-The original has two renderers, a software one and a Direct3D one, and they don't draw the same picture. So classic mode comes in two versions, one for each (decided with Andrei, 9 December). They are settings of our one renderer, not two renderers: each way the original's two paths differ becomes a switch, traced to its address.
+The original software and Direct3D paths have different rendering rules. OpenOutwars exposes two classic settings (decided with Andrei, 9 December). Both present through the renderer interface.
 
 - **Classic: Direct3D** follows the hardware path: one fog rate, the mean over the three colour channels, and filtered textures except those flagged 0x80. In 1998 this path's look also depended on each player's card and driver, so this version means the path's rules on today's hardware, not one exact picture.
-- **Classic: Software** follows the software rasteriser (`0x4FBF38` and the functions around it): a fog rate for each colour channel, and whatever else it does differently. All of that [is ported](#the-same-picture-without-a-graphics-card) and is to be shown in this mode next. A software renderer draws the same pixels on every machine, so this version is the better target for automated screenshot comparisons with the original.
+- **Classic: Software** uses the [software picture](#the-same-picture-without-a-graphics-card) above, including per-channel fog and the original front-to-back tile coverage.
 
-Both versions share the rest:
+Shared presentation goals for the two classic modes include
 
 - The original resolution, scaled up by whole multiples, at the original 4:3 aspect.
 - The original's 30 fps cap, which PCGamingWiki reports.
