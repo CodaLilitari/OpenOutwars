@@ -201,6 +201,9 @@ typedef struct ow_combat_state {
 
 /* Lookup static specs (clamped / NULL if out of range). */
 const ow_weapon_spec *ow_weapon_get(int id);
+/* Translate one .MIS weapon mount and its local index to the installed weapon.
+ * The two shoulders are 0/1, hips 2/3, rifle 4. -1 for absent or invalid. */
+int32_t ow_combat_mount_weapon(int suit, int mount, int32_t index);
 /* Three selectable escort slots, in order of preference (0x412BAB). */
 void ow_combat_escort_loadout(int suit, const int32_t weapons[5], int32_t slots[3]);
 const ow_suit_spec   *ow_suit_get(int cls);

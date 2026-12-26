@@ -623,6 +623,97 @@ static void shows(const ow_shell *sh, ow_shell_screen screen, int music)
     OW_ASSERT_EQ_INT(ow_shell_music(sh), music);
 }
 
+static void shell_click(ow_shell *sh, ow_game *game, int x, int y)
+{
+    ow_shell_event event = {0};
+    event.x = x;
+    event.y = y;
+    event.type = OW_SHELL_EVT_MOUSE_DOWN;
+    OW_ASSERT_EQ_INT(ow_shell_handle_event(sh, game, &event), 1);
+    /* game_menu_mouse delivers the release only while in a menu. */
+    if (ow_game_in_menu(game)) {
+        event.type = OW_SHELL_EVT_MOUSE_UP;
+        OW_ASSERT_EQ_INT(ow_shell_handle_event(sh, game, &event), 1);
+    } else {
+        OW_ASSERT_EQ_INT(ow_shell_get_screen(sh), OW_SHELL_IN_GAME);
+    }
+}
+
+static void test_single_mission_armory(void)
+{
+    const char *dir = getenv("OW_TEST_GAME_DIR");
+    const int32_t weapons[5] = {2, 5, 2, 1, 3};
+    const int32_t slots[6] = {OW_WEAP_PULSE_RIFLE, OW_WEAP_PLASMA_CANNON, OW_WEAP_GUIDED_MISSILE,
+                              OW_WEAP_SWARM_MISSILE, OW_WEAP_REMOTE_MINE, OW_WEAP_PROX_MINE};
+    if (!dir || !*dir) {
+        puts("  SKIP armory test (OW_TEST_GAME_DIR unset)");
+        return;
+    }
+    for (int enhanced = 0; enhanced < 2; ++enhanced) {
+        ow_game_config cfg;
+        ow_game *game = NULL;
+        ow_shell *sh;
+        const ow_sim *sim;
+        ow_game_config_defaults(&cfg);
+        cfg.game_dir = dir;
+        cfg.offline = cfg.enable_shell = cfg.offscreen = 1;
+        cfg.enable_audio = cfg.enable_input = 0;
+        cfg.renderer_name = "none";
+        cfg.visual_mode = enhanced ? OW_VMODE_ENHANCED : OW_VMODE_CLASSIC_SW;
+        OW_ASSERT_EQ_INT(ow_game_create(&cfg, &game), 0);
+        sh = ow_game_shell(game);
+        send_shell_key(sh, game, OW_DIK_DOWN);
+        send_shell_key(sh, game, OW_DIK_RETURN);
+        send_shell_key(sh, game, OW_DIK_RETURN);
+        shows(sh, OW_SHELL_BRIEFING, OW_MUSIC_BRIEFING);
+        send_shell_key(sh, game, OW_DIK_RETURN);
+        shows(sh, OW_SHELL_LOADOUT, OW_MUSIC_SHIP);
+        if (enhanced) {
+            /* Default focus is Deploy. Pass Back, then use the selectors. */
+            static const int delta[] = {1, 0, -1, 3, -1, 1, -1, 1, 2};
+            send_shell_key(sh, game, OW_DIK_DOWN);
+            for (int i = 0; i < 9; ++i) {
+                send_shell_key(sh, game, OW_DIK_DOWN);
+                for (int k = 0; k < abs(delta[i]); ++k)
+                    send_shell_key(sh, game, delta[i] < 0 ? OW_DIK_LEFT : OW_DIK_RIGHT);
+            }
+            send_shell_key(sh, game, OW_DIK_DOWN);
+            send_shell_key(sh, game, OW_DIK_RETURN);
+        } else {
+            /* Real armor.spt, weapons.spt and team.spt hotspot coordinates. */
+            shell_click(sh, game, 500, 146);
+            shell_click(sh, game, 156, 87);
+            shell_click(sh, game, 289, 92);
+            shell_click(sh, game, 490, 131);
+            shell_click(sh, game, 371, 92);
+            shell_click(sh, game, 490, 173);
+            shell_click(sh, game, 289, 202);
+            shell_click(sh, game, 490, 131);
+            shell_click(sh, game, 371, 202);
+            shell_click(sh, game, 490, 117);
+            shell_click(sh, game, 330, 373);
+            shell_click(sh, game, 490, 145);
+            shell_click(sh, game, 171, 253);
+            shell_click(sh, game, 340, 325);
+            shell_click(sh, game, 464, 132);
+            shell_click(sh, game, 340, 375);
+            shell_click(sh, game, 464, 84);
+            shell_click(sh, game, 154, 321);
+        }
+        shows(sh, OW_SHELL_IN_GAME, OW_MUSIC_NOT_YET);
+        sim = ow_game_sim_const(game);
+        OW_ASSERT(sim->loaded && !sim->mission.multiplayer && !strcmp(sim->mission_name, "ia01"));
+        OW_ASSERT_EQ_INT(sim->player.combat.suit_class, OW_SUIT_ASSAULT);
+        OW_ASSERT_EQ_INT(sim->player.combat.gender, 0);
+        OW_ASSERT_EQ_INT(sim->mission.squadmates[0], 4);
+        OW_ASSERT_EQ_INT(sim->mission.squadmates[1], 0);
+        OW_ASSERT_EQ_INT(sim->mission.squadmates[2], -1);
+        for (int i = 0; i < 5; ++i) OW_ASSERT_EQ_INT(sim->mission.weapons[i], weapons[i]);
+        for (int i = 0; i < 6; ++i) OW_ASSERT_EQ_INT(sim->player.combat.weapon_ids[i], slots[i]);
+        ow_game_destroy(game);
+    }
+}
+
 static void test_shell_all_11_screens(void)
 {
     ow_game_config cfg;
@@ -1305,6 +1396,7 @@ int main(void)
     OW_RUN_TEST(test_real_gog_scout_skeleton);
     OW_RUN_TEST(test_the_keys_that_a_menu_takes);
     OW_RUN_TEST(test_shell_all_11_screens);
+    OW_RUN_TEST(test_single_mission_armory);
     OW_RUN_TEST(test_audio_bridge_and_web_json);
     OW_RUN_TEST(test_offscreen_gl3_mik01_all_modes);
     OW_RUN_TEST(test_verifier_regressions);

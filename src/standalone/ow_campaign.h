@@ -85,6 +85,27 @@ static inline ow_cmp_stage ow_cmp_movie_stage(const ow_cmp_record *record, uint3
     return stage <= OW_CMP_AFTER_LOSS ? (ow_cmp_stage)stage : OW_CMP_NO_MOVIE;
 }
 
+/* Resource ranges used by the armor and weapon lists in the GOG shell.
+ * The campaign's technology field is separate from the .MIS default kit.
+ * An assignment in the mission file can lie outside the choices offered. */
+typedef struct ow_cmp_armory {
+    int32_t top_suit, shoulders, mines, rifles, wingmen;
+} ow_cmp_armory;
+
+static inline ow_cmp_armory ow_cmp_armory_limits(const ow_cmp_record *record)
+{
+    /* 0x4C2EA7, 0x4C3C1E, 0x4C3CB3, 0x4C3D54 and 0x4BFB78.
+     * Single Mission offers the full catalog. IA01 starts with two mates. */
+    static const ow_cmp_armory levels[] = {
+        {2, 3, 2, 1, 0}, {2, 4, 2, 2, 0}, {3, 6, 3, 3, 0}, {4, 7, 3, 4, 0}
+    };
+    int tier = record ? record->params[4] : 4;
+    int mates = record ? record->params[5] : 2;
+    ow_cmp_armory result = levels[tier >= 1 && tier <= 4 ? tier - 1 : 3];
+    result.wingmen = mates < 0 ? 0 : mates > 2 ? 2 : mates;
+    return result;
+}
+
 typedef struct ow_cmp_campaign {
     uint32_t      count;
     ow_cmp_record records[OW_CMP_MAX_MISSIONS];

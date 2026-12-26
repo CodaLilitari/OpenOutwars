@@ -173,3 +173,41 @@ disabled. [The GL3 test](../tests/phase4/test_render_shell.c) separately
 captures pre-mission screens, selects the sixth slot with the mouse,
 edits a name, cancels, and switches IA01 from Overview to Objectives.
 Neither test attests to real-time human play or movie playback.
+
+### Choosing equipment
+
+The retail shell fills its lists with consecutive strings from
+`owres.dll`. The last ID depends on `outwars.cmp` parameter 4.
+The [limits](../src/standalone/ow_campaign.h) below are counts of
+selectable options in each list, independent of the number of mounts
+on the selected suit.
+
+| Campaign tier | Suits | Shoulder weapons | Mines | Rifle attachments |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 2 | 3 | 2 | 1 |
+| 2 | 2 | 4 | 2 | 2 |
+| 3 | 3 | 6 | 3 | 3 |
+| 4 or IA01 | 4 | 7 | 3 | 4 |
+
+* The list builders start at IDs 11, 100, 110 and 120 respectively.
+  See `0x4C2EA7`, `0x4C3C1E`, `0x4C3CB3` and `0x4C3D54`. The mission's
+  preset can differ from these choices. Use **R** in Classic or
+  **Restore Defaults** in Enhanced to recover the preset.
+* Select the suit, then a bay and an item in Classic. Enhanced has a
+  selector per mount. [The combat code](../src/standalone/ow_combat.c)
+  maps the five relative indices to weapon IDs and checks the suit
+  before installation. The pulse rifle occupies a separate fixed slot.
+* On the Classic Team page, pick a wing slot and then a name. `0x4C2704`
+  adds resource 52 (empty slot) and `0x4C272F` through `0x4C275E` add
+  IDs 200 through 208. `0x4C1F90` and `0x4C2011` gate the two slots on
+  the mission allowance. `0x4C2857` moves the second marine up if needed.
+  The UI here swaps the slots if the same marine is selected twice.
+
+[The armory regression](../tests/phase4/test_render_shell.c) uses
+Classic mouse hotspots and Enhanced keyboard input to equip the same
+non-default IA01 kit. It checks the player, two wingmen, five indices and
+six live weapon slots after launch. The campaign test changes the suit on
+Oasis1, checks the technology limit, deploys and leaves through Pause,
+recreates the game, resumes with the changed kit, then restores the
+original suit before the verified victory. These extra deployments
+are separate from the mission counts in the table.

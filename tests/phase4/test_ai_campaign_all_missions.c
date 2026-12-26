@@ -2083,7 +2083,19 @@ static void test_real_gog_campaign_and_all_40_missions(void)
             {5}, {0}, {7, 8}, {2, 8}, {0}, {0}, {6, 8}
         };
         for (i = 0u; i < cmp.count; i++) {
+            static const uint8_t mates[26] = {
+                0,0,0,0,1,1,1,0,1,2,1,1,0,0,1,2,0,1,0,0,1,1,0,0,0,0
+            };
             const ow_cmp_record *rec = &cmp.records[i];
+            ow_cmp_armory armory = ow_cmp_armory_limits(rec);
+            OW_ASSERT_EQ_INT(armory.wingmen, mates[i]);
+            OW_ASSERT_EQ_INT(rec->params[2] != 0, i != 0 && i != 14 && i != 21 && i != 25);
+            if (rec->params[2]) {
+                OW_ASSERT_EQ_INT(armory.top_suit, i < 13 ? 2 : i < 19 ? 3 : 4);
+                OW_ASSERT_EQ_INT(armory.shoulders, i < 8 ? 3 : i < 13 ? 4 : i < 19 ? 6 : 7);
+                OW_ASSERT_EQ_INT(armory.mines, i < 13 ? 2 : 3);
+                OW_ASSERT_EQ_INT(armory.rifles, i < 8 ? 1 : i < 13 ? 2 : i < 19 ? 3 : 4);
+            }
             for (uint32_t m = 0u; m < OW_CMP_MOVIE_SLOTS; ++m) {
                 OW_ASSERT_EQ_INT(rec->movies[m][64], stages[i][m]);
                 OW_ASSERT_EQ_INT(ow_cmp_movie_stage(rec, m), stages[i][m]);

@@ -252,6 +252,19 @@ static int32_t combat_map_mine_weapon(int32_t idx)
     }
 }
 
+int32_t ow_combat_mount_weapon(int suit, int mount, int32_t index)
+{
+    if (suit < OW_SUIT_INFANTRY || suit > OW_SUIT_DREADNAUT) return -1;
+    switch (mount) {
+    case 0: return suit >= OW_SUIT_COMBAT  ? combat_map_heavy_weapon(index) : -1;
+    case 1: return suit >= OW_SUIT_ASSAULT ? combat_map_heavy_weapon(index) : -1;
+    case 2: return combat_map_mine_weapon(index);
+    case 3: return suit >= OW_SUIT_ASSAULT ? combat_map_mine_weapon(index) : -1;
+    case 4: return combat_map_rifle_weapon(index);
+    default: return -1;
+    }
+}
+
 static int combat_in_volume(const ow_sim *sim, uint16_t special_id, const int32_t pos[3])
 {
     uint32_t vi;
@@ -919,11 +932,9 @@ void ow_combat_apply_suit_loadout(ow_sim *sim, int player_slot, int suit_cls,
 
     /* Exact retail per-suit slot population (0x47351B..0x4736C4) */
     slots[0] = OW_WEAP_PULSE_RIFLE;
-    slots[1] = combat_map_rifle_weapon(w[4]);
-    slots[2] = (suit_cls >= OW_SUIT_COMBAT)  ? combat_map_heavy_weapon(w[0]) : -1;
-    slots[3] = (suit_cls >= OW_SUIT_ASSAULT) ? combat_map_heavy_weapon(w[1]) : -1;
-    slots[4] = combat_map_mine_weapon(w[2]);
-    slots[5] = (suit_cls >= OW_SUIT_ASSAULT) ? combat_map_mine_weapon(w[3])  : -1;
+    slots[1] = ow_combat_mount_weapon(suit_cls, 4, w[4]);
+    for (int mount = 0; mount < 4; ++mount)
+        slots[mount + 2] = ow_combat_mount_weapon(suit_cls, mount, w[mount]);
 
     for (s = 0u; s < OW_SIM_MAX_WEAPON_SLOTS; s++) {
         const ow_weapon_spec *ws = (slots[s] >= 0) ? ow_weapon_get(slots[s]) : NULL;

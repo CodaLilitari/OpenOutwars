@@ -9,6 +9,7 @@
 #include "platform/ow_dik_map.h"
 #include "standalone/ow_ai.h"
 #include "standalone/ow_campaign.h"
+#include "standalone/ow_combat.h"
 #include "standalone/ow_shell.h"
 #include "standalone/ow_game.h"
 

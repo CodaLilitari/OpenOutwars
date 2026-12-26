@@ -116,6 +116,89 @@ static void deploy(int briefing, int loadout)
         fail("wrong deployment");
 }
 
+static void quit_sortie(void)
+{
+    key(OW_DIK_ESCAPE);
+    expect_screen(OW_SHELL_PAUSE);
+    key(OW_DIK_5);
+    expect_screen(OW_SHELL_MAIN_MENU);
+}
+
+static void resume_to_armory(void)
+{
+    accept();
+    expect_screen(OW_SHELL_CAMPAIGN);
+    accept();
+    presentations();
+    expect_screen(OW_SHELL_BRIEFING);
+    accept();
+    presentations();
+    expect_screen(OW_SHELL_LOADOUT);
+}
+
+static void expect_suit(int suit)
+{
+    char buf[1024], field[40];
+    snprintf(field, sizeof field, "\"suit_class\":%d,", suit);
+    if (ow_shell_serialize_state_json(shell, buf, sizeof buf) < 0 || !strstr(buf, field))
+        fail("unexpected armory suit");
+}
+
+static void check_saved_kit(const ow_game_config *config, int enhanced)
+{
+    ow_campaign_save on_disk;
+    presentations();
+    expect_screen(OW_SHELL_BRIEFING);
+    accept();
+    presentations();
+    expect_screen(OW_SHELL_LOADOUT);
+    expect_suit(OW_SUIT_SCOUT);
+    key(enhanced ? OW_DIK_DOWN : OW_DIK_TAB);
+    key(enhanced ? OW_DIK_DOWN : OW_DIK_TAB);
+    key(OW_DIK_RIGHT);
+    expect_suit(OW_SUIT_COMBAT);
+    key(OW_DIK_RIGHT);
+    expect_suit(OW_SUIT_SCOUT); /* Tech 1 has no Assault or Dreadnaut. */
+    key(OW_DIK_LEFT);
+    expect_suit(OW_SUIT_COMBAT);
+    if (enhanced) {
+        key(OW_DIK_UP);
+        key(OW_DIK_UP);
+    } else key(OW_DIK_TAB);
+    accept();
+    deploy(0, 0);
+    if (sim->player.combat.suit_class != OW_SUIT_COMBAT ||
+        sim->player.combat.weapon_ids[2] != OW_WEAP_ROCKET_POD)
+        fail("selected Combat suit not equipped");
+    quit_sortie();
+    read_profile(1, 1);
+    if (ow_campaign_save_load(save_path, &on_disk) || !on_disk.custom_loadout ||
+        on_disk.suit_class != OW_SUIT_COMBAT) fail("equipment not saved");
+    ow_game_destroy(game);
+    game = NULL;
+    sim = NULL;
+    start_shell(config, enhanced);
+    resume_to_armory();
+    expect_suit(OW_SUIT_COMBAT);
+    accept();
+    deploy(0, 0);
+    if (sim->player.combat.suit_class != OW_SUIT_COMBAT) fail("equipment lost on resume");
+    quit_sortie();
+    resume_to_armory();
+    if (enhanced) {
+        key(OW_DIK_2);
+        key(OW_DIK_UP);
+        key(OW_DIK_UP);
+        key(OW_DIK_UP);
+    } else key(OW_DIK_R);
+    expect_suit(OW_SUIT_SCOUT);
+    accept();
+    deploy(0, 0);
+    if (sim->player.combat.suit_class != OW_SUIT_SCOUT || sim->player.combat.weapon_ids[2] != -1)
+        fail("failed to restore the original equipment");
+    read_profile(1, 1);
+}
+
 static void settle_result(void)
 {
     const uint64_t tick = sim->tick;
@@ -160,6 +243,8 @@ static int play_story(const ow_game_config *config, const char *base, int enhanc
         memcpy(plan[i].inputs, tape, length * sizeof *tape);
     }
     ow_game_destroy(game);
+    game = NULL;
+    sim = NULL;
     current = &routes[0];
     start_shell(config, enhanced);
     accept();
@@ -181,7 +266,8 @@ static int play_story(const ow_game_config *config, const char *base, int enhanc
             expect_screen(OW_SHELL_SKIRMISH);
             accept();
         }
-        deploy(i != 0, i != 0 && i != 14 && i != 21 && i != 25);
+        if (i == 1) check_saved_kit(config, enhanced);
+        else deploy(i != 0, i != 0 && i != 14 && i != 21 && i != 25);
         if (i == 0) {
             for (int frame = 0; frame < 43; ++frame) apply(plan[i].inputs[frame]);
             key(OW_DIK_ESCAPE);
@@ -226,6 +312,8 @@ static int play_story(const ow_game_config *config, const char *base, int enhanc
             key(OW_DIK_ESCAPE);
             expect_screen(OW_SHELL_CAMPAIGN);
             ow_game_destroy(game);
+            game = NULL;
+            sim = NULL;
             start_shell(config, enhanced);
             accept();
             expect_screen(OW_SHELL_CAMPAIGN);
@@ -242,6 +330,8 @@ static int play_story(const ow_game_config *config, const char *base, int enhanc
     }
     expect_screen(OW_SHELL_MAIN_MENU);
     ow_game_destroy(game);
+    game = NULL;
+    sim = NULL;
     if (remove(save_path) || story_rmdir(save_directory)) fail("unexpected files in isolated profile");
     puts("Verified New Game, restart, campaign victories, disk resumes, failure, retry, finale return and separate IA01.");
     return 0;

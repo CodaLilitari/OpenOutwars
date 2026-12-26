@@ -99,14 +99,6 @@ static const char *const k_mp_mode_names[6] = {
     "Battlesuit Rugby"
 };
 
-static const char *const k_suit_names[5] = {
-    "IA-4 Infantry  (AR 20 | NO JETS | RUN 1040)",
-    "PA-9 Scout     (AR 25 | FUEL 340 | RUN 1040)",
-    "PA-11 Combat   (AR 40 | FUEL 300 | RUN 864)",
-    "PAX-15 Assault (AR 35 | FUEL 280 | RUN 672)",
-    "PAX-21 Dread   (AR 20 | FUEL 250 | RUN 784)"
-};
-
 /* Fallback labels for weapon IDs 0..19, shown only when owres.dll is not
  * loaded; with it, sh_resolve_weapon_name shows the game's own names. These are
  * OpenOutwars' labels (see ow_weapons_table.c), never the game's text. */
@@ -240,6 +232,9 @@ struct ow_shell {
     char              save_directory[OW_PHASE3_PATH_CAP];
     ow_campaign_save  save;
     ow_campaign_save  kit;
+    ow_campaign_save  defaults;
+    int32_t           climate;
+    int               mount, mate;
     ow_campaign_save  slots[OW_CMP_SAVE_SLOTS];
     int               slot_status[OW_CMP_SAVE_SLOTS]; /* 0 empty, 1 usable, -1 unreadable */
     uint32_t          slot;
@@ -302,7 +297,7 @@ struct ow_shell {
     ow_spt_runtime    spt;
     int               spt_loaded_screen;
     const ow_vfs     *spt_loaded_vfs;
-    int               spt_loadout_tab; /* 0 = armor.spt, 1 = weapons.spt */
+    int               spt_loadout_tab; /* SH_ARMOR, SH_WEAPONS or SH_TEAM */
     ow_pcx_image      brief_map_img;
     int               has_brief_map;
     char              brief_map_stem[64];
@@ -656,7 +651,7 @@ static int sh_loadout_available(const ow_shell *sh)
     return !record || record->params[2];
 }
 
-static int sh_default_kit(ow_game *game, const char *stem, ow_campaign_save *kit)
+static int sh_default_kit(ow_game *game, const char *stem, ow_campaign_save *kit, int32_t *climate)
 {
     char path[128];
     ow_mis_mission *mis = calloc(1, sizeof *mis);
@@ -666,6 +661,7 @@ static int sh_default_kit(ow_game *game, const char *stem, ow_campaign_save *kit
         free(mis);
         return -1;
     }
+    if (climate) *climate = mis->climate;
     kit->suit_class = mis->suit;
     memcpy(kit->weapons, mis->weapons, sizeof kit->weapons);
     memcpy(kit->squadmates, mis->squadmates, sizeof kit->squadmates);
@@ -712,15 +708,93 @@ static void sh_retry(ow_shell *sh, ow_game *game)
     }
 }
 
+enum { SH_ARMOR, SH_WEAPONS, SH_TEAM };
+enum { SH_SUIT, SH_DEFAULTS, SH_MOUNT, SH_MATE = SH_MOUNT + 5, SH_ACCEPT = SH_MATE + 2, SH_BACK };
+
+static int sh_mounted(const ow_shell *sh, int mount)
+{
+    return ow_combat_mount_weapon(sh->kit.suit_class, mount, 0) >= 0;
+}
+
+static int sh_mount_choices(const ow_shell *sh, int mount)
+{
+    ow_cmp_armory limits = ow_cmp_armory_limits(sh_record(sh));
+    return mount < 2 ? limits.shoulders : mount < 4 ? limits.mines : limits.rifles;
+}
+
+static int sh_next_choice(int value, int count, int dir)
+{
+    if (value < 0 || value >= count) return dir < 0 ? count - 1 : 0;
+    return (value + (dir < 0 ? count - 1 : 1)) % count;
+}
+
+static int sh_kit_valid(const ow_shell *sh)
+{
+    ow_cmp_armory limits = ow_cmp_armory_limits(sh_record(sh));
+    const ow_campaign_save *kit = &sh->kit;
+    if (kit->suit_class < 1 || kit->suit_class > limits.top_suit) return 0;
+    for (int i = 0; i < 5; ++i) {
+        int idx = kit->weapons[i];
+        if (idx != sh->defaults.weapons[i] && (idx < 0 || idx >= sh_mount_choices(sh, i))) return 0;
+    }
+    for (int i = 0; i < 3; ++i) {
+        int mate = kit->squadmates[i];
+        if (mate < -1 || mate > 8 || (i >= limits.wingmen && mate != -1)) return 0;
+    }
+    return 1;
+}
+
+static void sh_choose_mate(ow_shell *sh, int slot, int id)
+{
+    int32_t *mates = sh->kit.squadmates;
+    int count = ow_cmp_armory_limits(sh_record(sh)).wingmen;
+    if (slot < 0 || slot >= count || id < -1 || id > 8) return;
+    if (id != -1 && count == 2 && mates[1 - slot] == id) mates[1 - slot] = mates[slot];
+    mates[slot] = id;
+}
+
+static void sh_armory_cycle(ow_shell *sh, int idx, int dir)
+{
+    ow_cmp_armory limits = ow_cmp_armory_limits(sh_record(sh));
+    sh->status_msg[0] = 0;
+    if (idx == SH_SUIT) {
+        sh->kit.suit_class = 1 + sh_next_choice(sh->kit.suit_class - 1, limits.top_suit, dir);
+    } else if (idx == SH_DEFAULTS) {
+        sh->kit = sh->defaults;
+    } else if (idx >= SH_MOUNT && idx < SH_MATE) {
+        int slot = idx - SH_MOUNT;
+        int value = sh->kit.weapons[slot];
+        if (sh_mounted(sh, slot))
+            sh->kit.weapons[slot] = sh_next_choice(value, sh_mount_choices(sh, slot), dir);
+    } else if (idx >= SH_MATE && idx < SH_MATE + limits.wingmen) {
+        int slot = idx - SH_MATE;
+        int id = sh->kit.squadmates[slot];
+        sh_choose_mate(sh, slot, sh_next_choice(id + 1, 10, dir) - 1);
+    }
+}
+
 static void sh_open_armory(ow_shell *sh)
 {
-    sh->spt_loadout_tab = 0;
+    if (sh->sortie == SH_DIRECT) {
+        ow_campaign_save_defaults(&sh->defaults, "Pilot");
+        sh->kit = sh->defaults;
+        sh->climate = 0;
+    }
+    sh->spt_loadout_tab = SH_ARMOR;
+    sh->mount = 4;
+    sh->mate = 0;
+    sh->status_msg[0] = 0;
     ow_shell_set_screen(sh, OW_SHELL_LOADOUT);
-    sh->selected_idx = 7; /* Accept the current kit. */
+    sh->selected_idx = SH_ACCEPT;
 }
 
 static void sh_before_play(ow_shell *sh, ow_game *game)
 {
+    /* 0x4C2857: move the second marine up if the first slot is vacant. */
+    if (sh->kit.squadmates[0] < 0 && sh->kit.squadmates[1] >= 0) {
+        sh->kit.squadmates[0] = sh->kit.squadmates[1];
+        sh->kit.squadmates[1] = -1;
+    }
     if (sh->sortie == SH_CAMPAIGN && (sh->save.suit_class != sh->kit.suit_class ||
         sh->save.gender != sh->kit.gender ||
         memcmp(sh->save.weapons, sh->kit.weapons, sizeof sh->kit.weapons) ||
@@ -757,12 +831,14 @@ static void sh_begin_campaign_mission(ow_shell *sh, ow_game *game)
 {
     sh->sortie = SH_CAMPAIGN;
     sh->campaign_idx = sh->save.current_mission;
-    sh->kit = sh->save;
-    if ((!sh_loadout_available(sh) || !sh->save.custom_loadout) &&
-        sh_default_kit(game, sh_solo_stem(sh), &sh->kit) != 0) {
+    sh->defaults = sh->save;
+    if (sh_default_kit(game, sh_solo_stem(sh), &sh->defaults, &sh->climate) != 0) {
         sh_copy_str(sh->status_msg, sizeof sh->status_msg, "Cannot load mission equipment.");
         return;
     }
+    sh->kit = sh->save;
+    if (!sh_loadout_available(sh) || !sh->save.custom_loadout || !sh_kit_valid(sh))
+        sh->kit = sh->defaults;
     sh->status_msg[0] = 0;
     sh_brief_or_play(sh, game);
 }
@@ -806,7 +882,7 @@ static void sh_enlist(ow_shell *sh, ow_game *game)
     }
     ow_campaign_save_defaults(&sh->save, sh->new_name);
     sh->save.gender = sh->new_gender;
-    if (sh_default_kit(game, sh_campaign_stem(sh, 0), &sh->save) != 0) {
+    if (sh_default_kit(game, sh_campaign_stem(sh, 0), &sh->save, NULL) != 0) {
         sh_copy_str(sh->status_msg, sizeof sh->status_msg, "Unable to read the first mission.");
         return;
     }
@@ -826,10 +902,11 @@ static void sh_start_skirmish(ow_shell *sh, ow_game *game)
     }
     ow_campaign_save_defaults(&sh->kit, sh->save.profile_name);
     sh->kit.gender = sh->save.gender;
-    if (sh_default_kit(game, stem, &sh->kit) != 0) {
+    if (sh_default_kit(game, stem, &sh->kit, &sh->climate) != 0) {
         sh_copy_str(sh->status_msg, sizeof sh->status_msg, "Unable to read the exercise.");
         return;
     }
+    sh->defaults = sh->kit;
     sh->sortie = SH_EXERCISE;
     sh_brief_or_play(sh, game);
 }
@@ -849,7 +926,7 @@ static void sh_record_result(ow_shell *sh, ow_game *game, const ow_sim *sim)
     if (sh->save.current_mission != idx) {
         /* Keep the victory even when the next mission is missing. On resume
          * only a kit edited for that mission can override its defaults. */
-        (void)sh_default_kit(game, sh_campaign_stem(sh, sh->save.current_mission), &sh->save);
+        (void)sh_default_kit(game, sh_campaign_stem(sh, sh->save.current_mission), &sh->save, NULL);
     }
     (void)sh_checkpoint(sh);
 }
@@ -932,7 +1009,7 @@ static int32_t sh_screen_item_count(const ow_shell *sh)
         return 6;
     case OW_SHELL_ENLIST:           return 4;
     case OW_SHELL_CAMPAIGN:         return 5;
-    case OW_SHELL_LOADOUT:          return 9;
+    case OW_SHELL_LOADOUT:          return SH_BACK + 1;
     case OW_SHELL_BRIEFING:         return 3;
     case OW_SHELL_PAUSE:            return 6;
     case OW_SHELL_DEBRIEF:          return 3;
@@ -1075,21 +1152,11 @@ static void sh_execute_item(ow_shell *sh, ow_game *game, int32_t idx, int dir)
         break;
 
     case OW_SHELL_LOADOUT:
-        if (idx == 0) {
-            sh->kit.suit_class = (sh->kit.suit_class + (dir >= 0 ? 1 : 4)) % 5;
-        } else if (idx == 1) {
-            sh->kit.gender ^= 1;
-        } else if (idx >= 2 && idx <= 6) {
-            int slot = idx - 2;
-            int count = slot < 2 ? 9 : slot < 4 ? 3 : 4;
-            sh->kit.weapons[slot] = (sh->kit.weapons[slot] + (dir >= 0 ? 1 : count - 1)) % count;
-        } else if (idx == 7) {
+        if (idx == SH_ACCEPT || idx == SH_BACK) {
             if (sh->sortie == SH_DIRECT) ow_shell_set_screen(sh, OW_SHELL_MAIN_MENU);
-            else sh_before_play(sh, game);
-        } else if (idx == 8) {
-            if (sh->sortie == SH_DIRECT) ow_shell_set_screen(sh, OW_SHELL_MAIN_MENU);
+            else if (idx == SH_ACCEPT) sh_before_play(sh, game);
             else sh_brief_or_play(sh, game);
-        }
+        } else sh_armory_cycle(sh, idx, dir);
         break;
 
     case OW_SHELL_BRIEFING:
@@ -1411,7 +1478,7 @@ static int sh_item_is_selector(ow_shell_screen screen, int32_t idx)
     case OW_SHELL_CAMPAIGN: return idx == 3;
     case OW_SHELL_ENLIST: return idx == 1;
     case OW_SHELL_LOADOUT:
-        return (idx >= 0 && idx <= 6);
+        return idx == SH_SUIT || (idx >= SH_MOUNT && idx < SH_ACCEPT);
     case OW_SHELL_PAUSE:
         return (idx == 1);
     case OW_SHELL_SKIRMISH:
@@ -1448,6 +1515,38 @@ static const char *sh_resolve_weapon_name(const ow_game *game, int wid)
     return sh_resolve_weapon_name(game, 0); /* out of range: slot 0's name, as before */
 }
 
+static const char *const k_mount_names[5] = {
+    "R Shoulder", "L Shoulder", "R Hip", "L Hip", "Rifle"
+};
+
+static const char *sh_suit_name(const ow_game *game, int suit)
+{
+    const char *name;
+    const ow_suit_spec *spec = ow_suit_get(suit);
+    if (!spec) return "-";
+    name = game ? ow_game_get_res_string(game, 10u + (unsigned)suit) : NULL;
+    return name && *name ? name : spec->name;
+}
+
+static const char *sh_weapon_at(const ow_shell *sh, const ow_game *game, int mount, int index)
+{
+    int id = ow_combat_mount_weapon(sh->kit.suit_class, mount, index);
+    return id < 0 ? "-" : sh_resolve_weapon_name(game, id);
+}
+
+static const char *sh_mate_name(const ow_game *game, int id)
+{
+    const char *name;
+    if (id < 0 || id >= 9) return "None";
+    name = game ? ow_game_get_res_string(game, 200u + (unsigned)id) : NULL;
+    if (name && *name) return name;
+    static const char *const fallback[] = {
+        "Marine 1", "Marine 2", "Marine 3", "Marine 4", "Marine 5",
+        "Marine 6", "Marine 7", "Marine 8", "Marine 9"
+    };
+    return fallback[id];
+}
+
 static int sh_is_classic_visual_mode(const ow_game *game)
 {
     if (game == NULL) return 0;
@@ -1475,7 +1574,10 @@ static int sh_screen_spt_paths(const ow_shell *sh, ow_shell_screen scr,
         *out_ff  = "shelldb/netmain.ff";
         return 1;
     case OW_SHELL_LOADOUT:
-        if (sh != NULL && sh->spt_loadout_tab != 0) {
+        if (sh && sh->spt_loadout_tab == SH_TEAM) {
+            *out_spt = "shelldb/team.spt";
+            *out_ff  = "shelldb/team.ff";
+        } else if (sh && sh->spt_loadout_tab == SH_WEAPONS) {
             *out_spt = "shelldb/weapons.spt";
             *out_ff  = "shelldb/weapons.ff";
         } else {
@@ -1499,6 +1601,79 @@ static int sh_screen_spt_paths(const ow_shell *sh, ow_shell_screen scr,
         *out_spt = NULL;
         *out_ff  = NULL;
         return 0;
+    }
+}
+
+/* Retail weapons.spt starts with three overlapping invisible lists.
+ * Activate only the list for the chosen hardpoint. */
+static int sh_armory_list(const ow_shell *sh)
+{
+    return sh->spt_loadout_tab == SH_WEAPONS ? 200 + sh->mount / 2 : 200;
+}
+
+static int sh_armory_row_height(const ow_shell *sh)
+{
+    return sh->spt_loadout_tab == SH_ARMOR ? 20 : sh->spt_loadout_tab == SH_TEAM ? 12 : 14;
+}
+
+static void sh_enable_armory_controls(ow_shell *sh)
+{
+    int mates = ow_cmp_armory_limits(sh_record(sh)).wingmen;
+    for (uint32_t i = 0; i < sh->spt.screen.control_count; ++i) {
+        ow_spt_control *c = &sh->spt.screen.controls[i];
+        if (sh->spt_loadout_tab == SH_WEAPONS) {
+            if (c->id >= 200 && c->id <= 202) c->invisible = c->id != sh_armory_list(sh);
+            if (c->id >= 100 && c->id <= 104) c->disabled = !sh_mounted(sh, c->id - 100);
+        } else if (sh->spt_loadout_tab == SH_TEAM) {
+            if (c->id >= 101 && c->id <= 102) c->disabled = c->id - 100 > mates;
+            if (c->id == 200) c->disabled = !mates;
+        }
+    }
+}
+
+static void sh_pick_equipment(ow_shell *sh, int y480)
+{
+    const ow_spt_control *lb = ow_spt_runtime_find_control(&sh->spt, sh_armory_list(sh));
+    int row;
+    if (!lb || y480 < lb->y || y480 >= lb->y + lb->h) return;
+    row = (y480 - lb->y) / sh_armory_row_height(sh);
+    if (sh->spt_loadout_tab == SH_ARMOR) {
+        if (row < ow_cmp_armory_limits(sh_record(sh)).top_suit) {
+            sh->kit.suit_class = 1 + row;
+            if (!sh_mounted(sh, sh->mount)) sh->mount = 4;
+        }
+    } else if (sh->spt_loadout_tab == SH_WEAPONS) {
+        if (row < sh_mount_choices(sh, sh->mount) && sh_mounted(sh, sh->mount))
+            sh->kit.weapons[sh->mount] = row;
+    } else sh_choose_mate(sh, sh->mate, row - 1);
+    sh->status_msg[0] = 0;
+}
+
+static void sh_armory_action(ow_shell *sh, ow_game *game, int id, int dir)
+{
+    if (id >= 1 && id <= 3) {
+        sh->spt_loadout_tab = id == 1 ? SH_WEAPONS : id == 2 ? SH_ARMOR : SH_TEAM;
+        if (!sh_mounted(sh, sh->mount)) sh->mount = 4;
+        sh->spt_loaded_screen = -1;
+        sh->status_msg[0] = 0;
+    } else if (id == 4) {
+        sh_armory_cycle(sh, SH_DEFAULTS, dir);
+        sh->mount = 4;
+        sh_enable_armory_controls(sh);
+        sh_copy_str(sh->status_msg, sizeof sh->status_msg, "Mission defaults restored.");
+    } else if (id == 301) {
+        sh_execute_item(sh, game, SH_ACCEPT, dir);
+    } else if (id == sh_armory_list(sh)) {
+        int idx = sh->spt_loadout_tab == SH_ARMOR ? SH_SUIT :
+                  sh->spt_loadout_tab == SH_TEAM ? SH_MATE + sh->mate : SH_MOUNT + sh->mount;
+        sh_armory_cycle(sh, idx, dir);
+    } else if (sh->spt_loadout_tab == SH_WEAPONS && id >= 100 && id <= 104) {
+        if (sh_mounted(sh, id - 100)) sh->mount = id - 100;
+        sh_enable_armory_controls(sh);
+        sh->spt.focus_id = sh_armory_list(sh);
+    } else if (sh->spt_loadout_tab == SH_TEAM && id >= 101 && id <= 102) {
+        sh->mate = id - 101;
+        sh->spt.focus_id = 200;
     }
 }
 
@@ -1529,6 +1704,7 @@ static int sh_sync_spt_screen(ow_shell *sh, ow_game *game)
         (sh->spt.has_bg || sh->spt.screen.control_count > 0u)) {
         sh->spt_loaded_screen = (int)sh->screen;
         sh->spt_loaded_vfs    = vfs;
+        if (sh->screen == OW_SHELL_LOADOUT) sh_enable_armory_controls(sh);
         if (sh->screen == OW_SHELL_LOADOUT &&
             ow_spt_runtime_is_focusable(ow_spt_runtime_find_control(&sh->spt, 301)))
             sh->spt.focus_id = 301; /* The accept button. Control 4 is the dial. */
@@ -1550,9 +1726,11 @@ static int sh_spt_toggle_query(int32_t ctrl_id, void *ctx)
         if (ctrl_id == 11) return sh->brief_loaded_kind == OW_BRIEF_ACCEPT;
     }
     if (sh->screen == OW_SHELL_LOADOUT) {
-        if (ctrl_id == 1) return sh->spt_loadout_tab ? 1 : 0;
-        if (ctrl_id == 2) return sh->spt_loadout_tab ? 0 : 1;
-        if (ctrl_id == 3) return sh->save.gender ? 1 : 0;
+        if (ctrl_id == 1) return sh->spt_loadout_tab == SH_WEAPONS;
+        if (ctrl_id == 2) return sh->spt_loadout_tab == SH_ARMOR;
+        if (ctrl_id == 3) return sh->spt_loadout_tab == SH_TEAM;
+        if (ctrl_id >= 100 && ctrl_id <= 104 && sh->spt_loadout_tab == SH_WEAPONS)
+            return ctrl_id == 100 + sh->mount;
     }
     return 0;
 }
@@ -1614,16 +1792,7 @@ static void sh_execute_spt_control(ow_shell *sh, ow_game *game, int32_t ctrl_id,
         break;
 
     case OW_SHELL_LOADOUT:
-        if (ctrl_id == 1 || ctrl_id == 2) {
-            sh->spt_loadout_tab = ctrl_id == 1;
-            sh->spt_loaded_screen = -1;
-        } else if (ctrl_id == 3) sh_execute_item(sh, game, 1, dir);
-        else if (ctrl_id == 4) {
-            sh->spt_loadout_tab ^= 1;
-            sh->spt_loaded_screen = -1;
-        } else if (ctrl_id == 301) sh_execute_item(sh, game, 7, dir);
-        else if (ctrl_id == 200) sh_execute_item(sh, game, 0, dir);
-        else if (ctrl_id >= 100 && ctrl_id <= 104) sh_execute_item(sh, game, ctrl_id - 98, dir);
+        sh_armory_action(sh, game, ctrl_id, dir);
         break;
 
     case OW_SHELL_BRIEFING:
@@ -1741,6 +1910,126 @@ static void sh_result_text(const ow_shell *sh, const ow_sim *sim, char *buf, siz
              (int)sim->player.combat.kills, (int)sim->player.combat.score, sh->report_buf);
 }
 
+static void sh_armory_text(const ow_shell *sh, const uint8_t *font, int x, int y, int w,
+                           uint16_t color, const char *text)
+{
+    sh_fb_text(font, sh->fb, sh->fb_w, sh->fb_h, x * sh->fb_w / 640, y * sh->fb_h / 480,
+               text, color, (w * sh->fb_w / 640) / 8);
+}
+
+static void sh_armory_highlight(ow_shell *sh, int x, int y, int w, int h, uint16_t color)
+{
+    sh_fb_bevel(sh->fb, sh->fb_w, sh->fb_h, x * sh->fb_w / 640, y * sh->fb_h / 480,
+                w * sh->fb_w / 640, h * sh->fb_h / 480, 0, color, color);
+}
+
+static void sh_armory_model(ow_shell *sh, const ow_game *game)
+{
+    /* Both retail scripts identify the image by suit, gender and climate.
+     * Its position and filename differ between the two screens. */
+    int id = 1000 + 100 * sh->kit.suit_class + (sh->kit.gender ? 20 : 10) +
+             (sh->climate >= 0 && sh->climate < 3 ? sh->climate : 0) + 1;
+    int key = id + 10000 * sh->spt_loadout_tab;
+    const ow_spt_control *label = ow_spt_runtime_find_control(&sh->spt, id);
+    if (!label || !*label->pic_file || !game) return;
+    if (sh->loadout_suit_key != key) {
+        ow_pcx_free(&sh->loadout_suit_img);
+        sh->loadout_suit_key = key;
+        sh->has_loadout_suit = ow_pcx_load_shell(ow_game_vfs(game), sh->spt.screen_ff,
+                                                label->pic_file, &sh->loadout_suit_img) == 0;
+    }
+    if (sh->has_loadout_suit)
+        ow_spt_blit_pcx_scaled(sh->fb, sh->fb_w, sh->fb_h, &sh->loadout_suit_img,
+                               label->x, label->y, 0, 0, 1);
+}
+
+static void sh_render_armory(ow_shell *sh, const ow_game *game, const uint8_t *font)
+{
+    const ow_spt_control *lb = ow_spt_runtime_find_control(&sh->spt, sh_armory_list(sh));
+    ow_cmp_armory limits = ow_cmp_armory_limits(sh_record(sh));
+    const int suit = sh->kit.suit_class;
+    const int height = sh_armory_row_height(sh);
+    const uint16_t text = sh_rgb565(222, 240, 228), bright = sh_rgb565(255, 228, 88);
+    const uint16_t muted = sh_rgb565(134, 195, 224);
+    const int tab = sh->spt_loadout_tab;
+    int rows, current;
+    char line[120];
+    if (!lb) return;
+    if (tab != SH_TEAM) sh_armory_model(sh, game);
+    if (tab == SH_ARMOR) {
+        const ow_suit_spec *spec = ow_suit_get(suit);
+        rows = limits.top_suit;
+        current = suit - 1;
+        if (spec) {
+            sh_armory_text(sh, font, 440, 222, 151, bright, spec->name);
+            snprintf(line, sizeof line, "Armor     %d", spec->max_armor);
+            sh_armory_text(sh, font, 440, 244, 151, text, line);
+            snprintf(line, sizeof line, "Fuel      %d", spec->max_fuel);
+            sh_armory_text(sh, font, 440, 260, 151, text, line);
+            snprintf(line, sizeof line, "Run speed %d", spec->run_speed);
+            sh_armory_text(sh, font, 440, 276, 151, text, line);
+            snprintf(line, sizeof line, "Shoulders %d", sh_mounted(sh, 0) + sh_mounted(sh, 1));
+            sh_armory_text(sh, font, 440, 292, 151, text, line);
+            snprintf(line, sizeof line, "Hips      %d", sh_mounted(sh, 2) + sh_mounted(sh, 3));
+            sh_armory_text(sh, font, 440, 308, 151, text, line);
+        }
+    } else if (tab == SH_WEAPONS) {
+        rows = sh_mount_choices(sh, sh->mount);
+        current = sh->kit.weapons[sh->mount];
+        for (int i = 0; i < 5; ++i) {
+            int bay = i == 4 ? 2 : i + 3;
+            const ow_spt_control *part = ow_spt_runtime_find_control(&sh->spt, 100 + i);
+            uint16_t ink = i == sh->mount ? bright : text;
+            if (!sh_mounted(sh, i)) continue;
+            if (part && (i == sh->mount || part->id == sh->spt.focus_id))
+                sh_armory_highlight(sh, part->hx, part->hy, part->hw, part->hh, ink);
+            snprintf(line, sizeof line, "Bay %d  %s", bay, k_mount_names[i]);
+            sh_armory_text(sh, font, 440, 242 + i * 36, 155, i == sh->mount ? bright : muted, line);
+            sh_armory_text(sh, font, 440, 254 + i * 36, 155, ink,
+                           sh_weapon_at(sh, game, i, sh->kit.weapons[i]));
+        }
+    } else {
+        rows = limits.wingmen ? 10 : 0;
+        current = sh->kit.squadmates[sh->mate] + 1;
+        sh_armory_text(sh, font, 271, 68, 140, bright, "FIRE TEAM");
+        snprintf(line, sizeof line, "Wingmen  %d", limits.wingmen);
+        sh_armory_text(sh, font, 271, 93, 140, text, line);
+        sh_armory_text(sh, font, 271, 111, 140, text, sh_suit_name(game, suit));
+        if (limits.wingmen) {
+            sh_armory_text(sh, font, 271, 202, 310, muted, "Select a slot, then a marine.");
+        } else {
+            sh_armory_text(sh, font, 271, 202, 310, muted, "Solo deployment");
+        }
+        snprintf(line, sizeof line, "Pilot    %.20s", sh->kit.profile_name);
+        sh_armory_text(sh, font, 280, 272, 305, text, line);
+        for (int i = 0; i < limits.wingmen; ++i) {
+            const ow_spt_control *slot = ow_spt_runtime_find_control(&sh->spt, 101 + i);
+            int sel = sh->mate == i;
+            if (!slot) continue;
+            if (sel || sh->spt.focus_id == slot->id)
+                sh_armory_highlight(sh, slot->hx, slot->hy, slot->hw, slot->hh, sel ? bright : text);
+            snprintf(line, sizeof line, "Wing %d   %s", i + 1, sh_mate_name(game, sh->kit.squadmates[i]));
+            sh_armory_text(sh, font, slot->hx + 11, slot->hy + 10, 305, sel ? bright : text, line);
+        }
+    }
+    if (sh->spt.focus_id == lb->id && rows)
+        sh_armory_highlight(sh, lb->x - 2, lb->y - 2, lb->w + 4, rows * height + 4, muted);
+    for (int row = 0; row < rows; ++row) {
+        const char *name = tab == SH_ARMOR ? sh_suit_name(game, row + 1)
+                         : tab == SH_TEAM ? sh_mate_name(game, row - 1)
+                         : sh_weapon_at(sh, game, sh->mount, row);
+        int y = lb->y + row * height;
+        if (row == current) {
+            sh_fb_rect(sh->fb, sh->fb_w, sh->fb_h, lb->x * sh->fb_w / 640, y * sh->fb_h / 480,
+                       lb->w * sh->fb_w / 640, height * sh->fb_h / 480, sh_rgb565(22, 60, 48));
+        }
+        sh_armory_text(sh, font, lb->x + 3, y + (height - 8) / 2, lb->w - 4,
+                       row == current ? bright : text, name);
+    }
+    if (!*sh->status_msg)
+        sh_armory_text(sh, font, 256, 462, 368, muted, "R  Reset kit     Esc  Back");
+}
+
 static void sh_render_spt_overlays(ow_shell *sh, ow_game *game, const uint8_t *font)
 {
     const ow_vfs *vfs = (game != NULL) ? ow_game_vfs(game) : NULL;
@@ -1846,48 +2135,7 @@ static void sh_render_spt_overlays(ow_shell *sh, ow_game *game, const uint8_t *f
         }
         sh->brief_scroll = used;
     } else if (sh->screen == OW_SHELL_LOADOUT) {
-        const ow_spt_control *lb = ow_spt_runtime_find_control(&sh->spt, 200);
-        int32_t suit_key = (sh->kit.suit_class & 7) | ((sh->kit.gender ? 1 : 0) << 4) |
-                           ((sh->spt_loadout_tab ? 1 : 0) << 5);
-        if (vfs != NULL && (!sh->has_loadout_suit || sh->loadout_suit_key != suit_key)) {
-            static const char k_suit_ch[5] = { 's', 's', 'c', 'a', 'd' };
-            char spath[64];
-            int sc = (sh->kit.suit_class >= 0 && sh->kit.suit_class < 5) ? sh->kit.suit_class : 1;
-            ow_pcx_free(&sh->loadout_suit_img);
-            sh->has_loadout_suit = 0;
-            sh->loadout_suit_key = suit_key;
-            snprintf(spath, sizeof(spath), "%c_%ca%s.pcx",
-                     k_suit_ch[sc], sh->kit.gender ? 'f' : 'm',
-                     sh->spt_loadout_tab ? "_ws" : "");
-            if (ow_pcx_load_shell(vfs, sh->spt.screen_ff, spath, &sh->loadout_suit_img) == 0) {
-                sh->has_loadout_suit = 1;
-            }
-        }
-        if (sh->has_loadout_suit) {
-            ow_spt_blit_pcx_scaled(sh->fb, sh->fb_w, sh->fb_h, &sh->loadout_suit_img,
-                                   416, 84, 0, 0, 1);
-        }
-        if (lb != NULL) {
-            int s;
-            int32_t bx = (lb->x * sh->fb_w) / 640;
-            int32_t by = (lb->y * sh->fb_h) / 480;
-            int32_t bw = ((lb->w > 0 ? lb->w : 180) * sh->fb_w) / 640;
-            if (!sh->spt_loadout_tab) {
-                for (s = 0; s < 5; s++) {
-                    int sel = (s == sh->kit.suit_class);
-                    sh_fb_text(font, sh->fb, sh->fb_w, sh->fb_h,
-                               bx + 4, by + 4 + s * 14, k_suit_names[s],
-                               sel ? c_hi : c_txt, (bw - 8) / 8);
-                }
-            } else {
-                for (s = 0; s < 5; s++) {
-                    snprintf(line, sizeof(line), "%d: %s", s + 1,
-                             sh_resolve_weapon_name(game, sh->kit.weapons[s]));
-                    sh_fb_text(font, sh->fb, sh->fb_w, sh->fb_h,
-                               bx + 4, by + 4 + s * 14, line, c_txt, (bw - 8) / 8);
-                }
-            }
-        }
+        sh_render_armory(sh, game, font);
     } else if (sh->screen == OW_SHELL_OPTIONS && game != NULL) {
         int32_t tx = (230 * sh->fb_w) / 640;
         snprintf(line, sizeof(line), "VISUAL: %s", ow_visual_mode_name(ow_game_get_visual_mode(game)));
@@ -2057,7 +2305,7 @@ static void sh_back(ow_shell *sh, ow_game *game)
     switch (sh->screen) {
     case OW_SHELL_ENLIST:     sh_open_solo(sh, game); return;
     case OW_SHELL_BRIEFING:   sh_execute_item(sh, game, 2, 1); return;
-    case OW_SHELL_LOADOUT:    sh_execute_item(sh, game, 8, 1); return;
+    case OW_SHELL_LOADOUT:    sh_execute_item(sh, game, SH_BACK, 1); return;
     case OW_SHELL_PAUSE:      ow_shell_set_screen(sh, OW_SHELL_IN_GAME); return;
     case OW_SHELL_OPTIONS:    ow_shell_set_screen(sh, sh->options_return_screen); return;
     case OW_SHELL_CONTROLS:   ow_shell_set_screen(sh, OW_SHELL_OPTIONS); return;
@@ -2211,6 +2459,10 @@ int ow_shell_handle_event(ow_shell *shell, struct ow_game *game,
             if (hid >= 0) {
                 shell->spt.focus_id   = hid;
                 shell->spt.pressed_id = hid;
+                if (shell->screen == OW_SHELL_LOADOUT && hid == sh_armory_list(shell)) {
+                    sh_pick_equipment(shell, y480);
+                    return 1;
+                }
                 if (hid == 200 && sh_pick_row(shell, ev->x, ev->y, fw, fh)) return 1;
                 sh_execute_spt_control(shell, game, hid, 1);
             }
@@ -2250,6 +2502,10 @@ int ow_shell_handle_event(ow_shell *shell, struct ow_game *game,
             if (ev->dik_code == OW_DIK_ESCAPE) {
                 sh_back(shell, game);
                 (void)sh_sync_spt_screen(shell, game);
+                return 1;
+            }
+            if (shell->screen == OW_SHELL_LOADOUT && ev->dik_code == OW_DIK_R) {
+                sh_armory_action(shell, game, 4, 1);
                 return 1;
             }
             if (shell->screen == OW_SHELL_CAMPAIGN &&
@@ -2760,21 +3016,38 @@ int ow_shell_render(ow_shell *shell, struct ow_game *game,
     }
 
     case OW_SHELL_LOADOUT: {
-        int s;
-        sh_fb_text(font, shell->fb, fb_w, fb_h, px + 14, py + 12,
-                   "ARMORY // BATTLESUIT & WEAPON LOADOUT", c_title, (pw - 24) / 8);
-        snprintf(line, sizeof(line), "< SUIT: %s >", k_suit_names[shell->kit.suit_class % 5]);
-        sh_add_button(shell, font, px + 20, row_y + 0, pw - 40, 26, 0, line);
-        snprintf(line, sizeof(line), "< MARINE: %s >", shell->kit.gender ? "FEMALE" : "MALE");
-        sh_add_button(shell, font, px + 20, row_y + 30, pw - 40, 26, 1, line);
-        for (s = 0; s < 5; s++) {
-            int wid = shell->kit.weapons[s];
-            const char *wn = sh_resolve_weapon_name(game, wid);
-            snprintf(line, sizeof(line), "< SLOT %d: %s >", s + 1, wn);
-            sh_add_button(shell, font, px + 20, row_y + 60 + s * 30, pw - 40, 26, 2 + s, line);
+        const int suit = shell->kit.suit_class;
+        const ow_suit_spec *spec = ow_suit_get(suit);
+        ow_cmp_armory limits = ow_cmp_armory_limits(sh_record(shell));
+        int32_t step = ph >= 400 ? 33 : (ph - 78) / 10;
+        if (step < 14) step = 14;
+        snprintf(line, sizeof line, "ARMORY    /    %s    /    %s", sh_suit_name(game, suit),
+                 shell->sortie == SH_DIRECT ? "PREVIEW" : sh_solo_stem(shell));
+        sh_fb_text(font, shell->fb, fb_w, fb_h, px + 14, py + 12, line, c_title, (pw - 24) / 8);
+        if (spec) snprintf(line, sizeof line, "< %s    Armor %d    Fuel %d    Speed %d >",
+                           spec->name, spec->max_armor, spec->max_fuel, spec->run_speed);
+        sh_add_button(shell, font, px + 20, row_y, pw - 40, step - 4, SH_SUIT, line);
+        sh_add_button(shell, font, px + 20, row_y + step, pw - 40, step - 4, SH_DEFAULTS, "RESTORE DEFAULTS");
+        for (int i = 0; i < 5; i++) {
+            int id = SH_MOUNT + i;
+            if (sh_mounted(shell, i))
+                snprintf(line, sizeof line, "< %s    %s >", k_mount_names[i],
+                         sh_weapon_at(shell, game, i, shell->kit.weapons[i]));
+            else snprintf(line, sizeof line, "%s    No mount", k_mount_names[i]);
+            sh_add_button(shell, font, px + 20, row_y + id * step, pw - 40, step - 4, id, line);
         }
-        sh_add_button(shell, font, px + 20, row_y + 216, (pw - 50) / 2, 30, 7, shell->sortie == SH_DIRECT ? "DONE" : "DEPLOY");
-        sh_add_button(shell, font, px + 30 + (pw - 50) / 2, row_y + 216, (pw - 50) / 2, 30, 8, "BACK");
+        for (int i = 0; i < 2; i++) {
+            int id = SH_MATE + i;
+            if (i < limits.wingmen)
+                snprintf(line, sizeof line, "< Wing %d    %s >", i + 1,
+                         sh_mate_name(game, shell->kit.squadmates[i]));
+            else snprintf(line, sizeof line, "Wing %d    Unavailable", i + 1);
+            sh_add_button(shell, font, px + 20, row_y + id * step, pw - 40, step - 4, id, line);
+        }
+        sh_add_button(shell, font, px + 20, row_y + step * 9, (pw - 50) / 2, step - 4,
+                      SH_ACCEPT, shell->sortie == SH_DIRECT ? "DONE" : "DEPLOY");
+        sh_add_button(shell, font, px + 30 + (pw - 50) / 2, row_y + step * 9, (pw - 50) / 2,
+                      step - 4, SH_BACK, "BACK");
         break;
     }
 

@@ -93,6 +93,12 @@ uint32_t ow_stage2_compiled_features_mask(void)
  * =========================================================================== */
 #if !defined(OW_STAGE2_HAVE_COMBAT) || !OW_STAGE2_HAVE_COMBAT
 
+int32_t ow_combat_mount_weapon(int suit, int mount, int32_t index)
+{
+    (void)suit; (void)mount; (void)index;
+    return -1;
+}
+
 const ow_weapon_spec *ow_weapon_get(int id)
 {
     (void)id;
