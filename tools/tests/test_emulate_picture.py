@@ -52,15 +52,23 @@ class PictureTests(unittest.TestCase):
         self.assertEqual(frame.results, {1: (73500, hashlib.sha256(data).hexdigest())})
 
     def test_reference(self):
-        rows = (ROOT / "tests/phase4/picture_golden.h").read_text(encoding="ascii").splitlines()
-        rows = [line for line in rows if line.startswith('{"')]
         expected = [(sample.name, n) for sample, wanted in picture.cases() for n in wanted]
-        got = []
-        for line in rows:
-            self.assertRegex(line, r'^\{"[\w]+", \d+u, \d+u, "[0-9a-f]{64}"\},$')
-            fields = line.split(", ")
-            got.append((fields[0][2:-1], int(fields[1][:-1])))
-        self.assertEqual(got, expected)
+        clocks = []
+        for name in ("picture_golden.h", "cockpit_golden.h"):
+            with self.subTest(name=name):
+                rows = (ROOT / "tests/phase4" / name).read_text(encoding="ascii").splitlines()
+                got, times = [], []
+                for line in rows:
+                    if line.startswith("/*"):
+                        continue
+                    self.assertRegex(line, r'^\{"[\w]+", \d+u, \d+u, "[0-9a-f]{64}"\},$')
+                    fields = line.split(", ")
+                    got.append((fields[0][2:-1], int(fields[1][:-1])))
+                    times.append(int(fields[2][:-1]))
+                self.assertEqual(got, expected)
+                clocks.append(times)
+        if len(clocks) == 2:
+            self.assertEqual(clocks[0], clocks[1])
 
 
 if __name__ == "__main__":

@@ -10,7 +10,9 @@
  * what they and their pictures asked of the sounds and did with the music, but
  * for one sound (LEFT_OUT, here and in the tool). Here the engine plays the same
  * missions, and each of its lines has to be the same, and so has what its own
- * picture draws and what is heard.
+ * picture draws and what is heard. For the fight and wild recordings
+ * compare both the scene on its own and the full software picture,
+ * including the panel and sights, before Windows draws text.
  *
  * That needs the game's files (OW_TEST_GAME_DIR). Without them only the files
  * themselves are looked at. OW_RECORDINGS=TEXT[,TEXT...] takes only those with
@@ -21,7 +23,7 @@
  *   python3 tools/emulate_game.py compare GAME_DIR BUILD/openoutwars DIR/NAME.owtr */
 #include "renderer/ow_sha256.h"
 #include "standalone/ow_game.h"
-#include "standalone/ow_scene.h"
+#include "standalone/ow_classic.h"
 #include "standalone/ow_trace_replay.h"
 
 #include <stdint.h>
@@ -216,31 +218,37 @@ static const picture_check PICTURES[] = {
 #include "picture_golden.h"
 };
 
-/* Compare the view above the panel. It is little endian in GOG 1.0.
+static const picture_check COCKPITS[] = {
+#include "cockpit_golden.h"
+};
+
+/* Compare the RGB565 dots. They are little endian in GOG 1.0.
  * Use the time of its water animation, sampled separately from the
  * frame and mission clocks. Reading a second time must not step it. */
-static void check_picture(ow_game *game, const picture_check *test)
+static void check_picture(ow_game *game, const picture_check *test, int cockpit)
 {
-    static uint8_t bytes[OW_SCENE_WIDTH * OW_SCENE_HEIGHT * 2];
+    static uint8_t bytes[OW_SCENE_WIDTH * OW_PANEL_HEIGHT * 2];
+    const size_t count = OW_SCENE_WIDTH * (cockpit ? OW_PANEL_HEIGHT : OW_SCENE_HEIGHT);
+    const char *kind = cockpit ? "cockpit" : "scene";
     char actual[OW_SHA256_HEX_SIZE];
     const ow_sim *sim = ow_game_sim_const(game);
     const uint32_t seed = sim->rng_state;
-    const uint16_t *view = ow_game_software_view(game, test->time_us, 0);
+    const uint16_t *view = ow_game_software_view(game, test->time_us, cockpit);
     size_t i;
-    CHECK(view != NULL, "%s: no picture at %u", test->name, (unsigned)test->update);
+    CHECK(view != NULL, "%s: no %s at %u", test->name, kind, (unsigned)test->update);
     if (!view) return;
-    for (i = 0u; i < sizeof bytes / 2; i++) {
+    for (i = 0u; i < count; i++) {
         bytes[2u * i] = (uint8_t)view[i];
         bytes[2u * i + 1u] = (uint8_t)(view[i] >> 8);
     }
-    ow_sha256_hex(bytes, sizeof bytes, actual);
-    CHECK(strcmp(test->sha256, actual) == 0, "%s: picture after %u is %s, expected %s",
-          test->name, (unsigned)test->update, actual, test->sha256);
+    ow_sha256_hex(bytes, 2u * count, actual);
+    CHECK(strcmp(test->sha256, actual) == 0, "%s: %s after %u is %s, expected %s",
+          test->name, kind, (unsigned)test->update, actual, test->sha256);
     if (test->update == 20u) {
-        view = ow_game_software_view(game, test->time_us, 0);
-        for (i = 0; view != NULL && i < sizeof bytes / 2; i++)
+        view = ow_game_software_view(game, test->time_us, cockpit);
+        for (i = 0; view != NULL && i < count; i++)
             if (view[i] != (uint16_t)(bytes[2u * i] | bytes[2u * i + 1u] << 8)) break;
-        CHECK(view != NULL && i == sizeof bytes / 2, "%s: repeated draw differs", test->name);
+        CHECK(view != NULL && i == count, "%s: repeated %s draw differs", test->name, kind);
     }
     CHECK(sim->rng_state == seed, "%s: drawing changed the random numbers", test->name);
 }
@@ -333,9 +341,17 @@ static void watch(void *user, const ow_trace_frame *fr)
     w->sum = fnv(fnv_sounds(fnv(w->sum, " "), fr->sounds[2]), "\n");
     w->at++;
     if (w->remaining != 0u && w->at == w->next->update) {
-        check_picture(w->game, w->next++);
+        check_picture(w->game, w->next, 0);
+        check_picture(w->game, &COCKPITS[w->next - PICTURES], 1);
+        w->next++;
         w->remaining--;
         checked_scenes++;
+    } else if (w->remaining != 0u && w->at <= w->r->count && w->r->moves[w->at - 1u][0] >= 0) {
+        /* The fixed panel persists between pictures. A span in the scene's
+         * last tile may still affect a later sample at rows 404 to 407. */
+        const ow_sim *sim = ow_game_sim_const(w->game);
+        CHECK(ow_game_software_view(w->game, sim->sim_time_us, 1) != NULL,
+              "%s: no intermediate picture at %u", w->r->name, (unsigned)w->at);
     }
     if ((w->at % HEARD == 0u || w->at == w->r->count) && w->r->heard_n > 0u &&
         (uint16_t)(w->sum ^ w->sum >> 16) != w->r->heard[(w->at - 1u) / HEARD] && w->unheard++ == 0u)
@@ -498,6 +514,13 @@ int main(void)
     const char *game_dir = getenv("OW_TEST_GAME_DIR"), *only = getenv("OW_RECORDINGS");
     unsigned played = 0u, updates = 0u;
     size_t f;
+    CHECK(sizeof COCKPITS == sizeof PICTURES, "different numbers of scenes and cockpits");
+    if (g_bad) return 1;
+    for (f = 0u; f < sizeof PICTURES / sizeof PICTURES[0]; f++) {
+        CHECK(strcmp(PICTURES[f].name, COCKPITS[f].name) == 0 &&
+              PICTURES[f].update == COCKPITS[f].update && PICTURES[f].time_us == COCKPITS[f].time_us,
+              "%s: different cockpit sample at %u", PICTURES[f].name, (unsigned)PICTURES[f].update);
+    }
     if (game_dir != NULL && game_dir[0] == '\0') game_dir = NULL;
     for (f = 0u; f < sizeof FILES / sizeof FILES[0]; f++) {
         char path[1024];
@@ -525,7 +548,7 @@ int main(void)
     if (game_dir != NULL && (!only || !*only)) {
         CHECK(checked_scenes == sizeof PICTURES / sizeof PICTURES[0], "some scenes have no recording");
     }
-    printf("recordings: %u missions, %u updates played, %u scenes, %d checks, %d failed\n",
+    printf("recordings: %u missions, %u updates played, %u scene and cockpit pairs, %d checks, %d failed\n",
            played, updates, (unsigned)checked_scenes, g_checks, g_bad);
     return g_bad != 0;
 }
