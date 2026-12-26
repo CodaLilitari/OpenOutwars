@@ -86,6 +86,10 @@ void ow_tiles_begin(ow_tiles *t, uint16_t *picture, int32_t pitch, int32_t width
 /* Full-width panel views, first the background and then the overlay. */
 void ow_tiles_begin_panel(ow_tiles *t, uint16_t *picture, int32_t width, int32_t height, int overlay);
 
+/* After the overlay, switch to the shorter scene without reopening any
+ * covered dots. bottom is the last row (inclusive), as in ow_tiles_begin. */
+void ow_tiles_scene(ow_tiles *t, int32_t bottom);
+
 /* What the numbers of textures and lights stand for */
 void ow_tiles_use(ow_tiles *t, const ow_tiles_texture *textures, int32_t texture_count,
                   const ow_tiles_lamp *lamps, int32_t lamp_count);

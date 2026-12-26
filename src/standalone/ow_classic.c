@@ -53,6 +53,7 @@ static void cl_files(ow_classic *c, ow_sim *sim)
         ow_textures_free(&c->textures);
         ow_textures_begin(&c->textures, cl_rgb(air->fog_rgb), air->sw_fog_factor);
         c->begun = sim->picture.missions;
+        c->panel_tick = 0u;
     }
     cl_model(c, &sim->picture.level);
     for (i = 0u; i < sim->picture.model_count; i++) cl_model(c, &sim->picture.models[i]);
@@ -96,6 +97,11 @@ int ow_classic_polygons(ow_classic *c, ow_sim *sim, uint64_t time)
 
 const uint16_t *ow_classic_draw(ow_classic *c, ow_sim *sim, uint64_t time)
 {
+    return ow_classic_draw_frame(c, sim, time, 0);
+}
+
+const uint16_t *ow_classic_draw_frame(ow_classic *c, ow_sim *sim, uint64_t time, int cockpit)
+{
     ow_tiles_lamp lamps[OW_MESH_LAMPS];
     const uint32_t under = cl_rgb(sim->mission.atmosphere.bg_rgb);
     const uint16_t empty = (uint16_t)((under >> 8 & 0xF800u) | (under >> 5 & 0x7E0u) | (under >> 3 & 31u));
@@ -105,8 +111,15 @@ const uint16_t *ow_classic_draw(ow_classic *c, ow_sim *sim, uint64_t time)
     if (c->tiles == NULL || c->picture == NULL || !ow_classic_polygons(c, sim, time)) return NULL;
     for (i = 0u; i < OW_MESH_LAMPS; i++) lamps[i] = c->scene.frame.lamps[i].shine;
     for (i = 0u; i < (uint32_t)OW_SCENE_WIDTH * OW_SCENE_HEIGHT; i++) c->picture[i] = empty;
-    ow_tiles_begin(c->tiles, c->picture, OW_SCENE_WIDTH, OW_SCENE_WIDTH, OW_SCENE_HEIGHT, 0, OW_SCENE_WIDTH - 1, 0,
-                   OW_SCENE_HEIGHT - 1);
+    if (cockpit) {
+        if (c->panel_tick == 0u)
+            memset(c->picture + OW_SCENE_WIDTH * OW_SCENE_HEIGHT, 0,
+                   (size_t)OW_SCENE_WIDTH * (OW_PANEL_HEIGHT - OW_SCENE_HEIGHT) * sizeof *c->picture);
+        ow_classic_cockpit(c, sim, c->picture);
+    } else {
+        ow_tiles_begin(c->tiles, c->picture, OW_SCENE_WIDTH, OW_SCENE_WIDTH, OW_SCENE_HEIGHT, 0, OW_SCENE_WIDTH - 1,
+                       0, OW_SCENE_HEIGHT - 1);
+    }
     ow_tiles_use(c->tiles, c->textures.pictures, c->textures.count, lamps, OW_MESH_LAMPS);
     for (i = 0u; i < c->list.count; i++) ow_tiles_draw(c->tiles, &c->list.polys[c->list.order[i]]);
     return c->picture;

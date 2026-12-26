@@ -672,6 +672,11 @@ void ow_tiles_free(ow_tiles *t) { free(t); }
 
 static int32_t tl_tile_of(int32_t dot) { return tl_sar((uint32_t)dot << 5, 8u) + 2; }
 
+static int tl_in_view(const ow_tiles *t, int32_t x, int32_t y)
+{
+    return y >= t->view[0] && y <= t->view[1] && x >= t->view[2] && x <= t->view[3];
+}
+
 void ow_tiles_begin(ow_tiles *t, uint16_t *picture, int32_t pitch, int32_t width, int32_t height,
                     int32_t left, int32_t right, int32_t top, int32_t bottom)
 {
@@ -692,7 +697,7 @@ void ow_tiles_begin(ow_tiles *t, uint16_t *picture, int32_t pitch, int32_t width
     for (y = 0; y < DOWN; y++)
         for (x = 0; x < ACROSS; x++) {
             tile *one   = &t->tiles[y * ACROSS + x];
-            const int in = y >= t->view[0] && y <= t->view[1] && x >= t->view[2] && x <= t->view[3];
+            const int in = tl_in_view(t, x, y);
             t->in_view[y * ACROSS + x] = (uint8_t)in;
             if (!in) continue;
             /* An edge can reach beyond the span that consumed its masks.
@@ -718,6 +723,19 @@ void ow_tiles_begin_panel(ow_tiles *t, uint16_t *picture, int32_t width, int32_t
     for (y = t->view[0]; y <= t->view[1]; y++)
         for (x = last + 1; x <= t->view[3]; x++)
             t->in_view[y * ACROSS + x] = 0;
+}
+
+/* 0x47AA8B selects slot zero while the 480-line buffer and existing
+ * coverage stay in force. Edge tests include the rightmost tile again.
+ * Lines stop at bottom, spans may still reach the end of its tile. */
+void ow_tiles_scene(ow_tiles *t, int32_t bottom)
+{
+    int32_t x, y;
+    if (bottom < t->dots[3]) t->dots[3] = bottom;
+    t->view[1] = tl_tile_of(t->dots[3]);
+    for (y = 0; y < DOWN; y++)
+        for (x = 0; x < ACROSS; x++)
+            t->in_view[y * ACROSS + x] = (uint8_t)tl_in_view(t, x, y);
 }
 
 void ow_tiles_use(ow_tiles *t, const ow_tiles_texture *textures, int32_t texture_count,

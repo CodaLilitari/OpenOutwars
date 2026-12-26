@@ -350,14 +350,7 @@ const uint16_t *ow_game_software_view(ow_game *g, uint64_t water_time_us, int co
     if (g == NULL || g->classic == NULL || g->sim.picture.scene != &g->classic->scene ||
         !g->sim.loaded || !g->sim.has_dpc || g->sim.tick == 0u ||
         g->sim.picture.level.raw == NULL || g->classic->scene.frame.turns == NULL) return NULL;
-    if (!ow_classic_draw(g->classic, &g->sim, water_time_us)) return NULL;
-    if (cockpit) {
-        uint16_t *fb = g->classic->picture;
-        memset(fb + OW_SCENE_WIDTH * OW_SCENE_HEIGHT, 0,
-               (size_t)OW_SCENE_WIDTH * (OW_PANEL_HEIGHT - OW_SCENE_HEIGHT) * sizeof *fb);
-        ow_classic_cockpit(g->classic, &g->sim, fb);
-    }
-    return g->classic->picture;
+    return ow_classic_draw_frame(g->classic, &g->sim, water_time_us, cockpit);
 }
 
 #if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER

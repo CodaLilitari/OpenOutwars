@@ -1,6 +1,6 @@
 /* The original's software panel, before the Windows text layer. The
- * frontmost packet wins. Start with a fresh coverage mask on top of the
- * scene so pixels behind the instrument cutouts are already in place. */
+ * frontmost packet wins. Keep its coverage when drawing the scene
+ * behind the instrument cutouts. */
 #include "standalone/ow_classic.h"
 
 #include "standalone/ow_collide.h"
@@ -172,6 +172,15 @@ static int clip_point(int *x, int *y)
     return 1;
 }
 
+/* 0x4AD9E0 rejects the whole sight stroke if either end is outside
+ * the horizontal bounds or on or beyond the top or bottom edge. */
+static void sight_line(ow_tiles *t, uint16_t colour, int x, int y, int u, int v)
+{
+    if (x >= 0 && x < OW_SCENE_WIDTH && u >= 0 && u < OW_SCENE_WIDTH &&
+        y > 0 && y < OW_SCENE_HEIGHT - 1 && v > 0 && v < OW_SCENE_HEIGHT - 1)
+        line(t, colour, x, y, u, v);
+}
+
 static void sights(const ow_classic *c, const ow_sim *sim)
 {
     const ow_sim_player *player = &sim->player;
@@ -185,20 +194,16 @@ static void sights(const ow_classic *c, const ow_sim *sim)
     if (project(f, player->pos, mat, 1, &x, &y)) {
         x = (int16_t)x;
         y = (int16_t)y;
-        for (i = -1; i <= 1; i += 2) {
-            for (j = -1; j <= 1; j += 2) {
-                const int x0 = x + i * 6, y0 = y + j * 6, x1 = x + i * 3, y1 = y + j * 3;
-                if (x0 >= 0 && x0 < 640 && y0 > 0 && y0 < 403 && x1 >= 0 && x1 < 640 && y1 > 0 && y1 < 403)
-                    line(c->tiles, colour, x0, y0, x1, y1);
-            }
-        }
+        for (i = -1; i <= 1; i += 2)
+            for (j = -1; j <= 1; j += 2)
+                sight_line(c->tiles, colour, x + i * 6, y + j * 6, x + i * 3, y + j * 3);
     }
     if (project(f, player->pos, body->obj_rot, 0, &x, &y)) {
         const uint16_t edge = clip_point(&x, &y) ? rgb(220, 220, 220) : rgb(200, 200, 0);
-        line(c->tiles, edge, x - 1, y - 3, x - 3, y - 1);
-        line(c->tiles, edge, x + 3, y - 1, x + 1, y - 3);
-        line(c->tiles, edge, x - 1, y + 3, x - 3, y + 1);
-        line(c->tiles, edge, x + 3, y + 1, x + 1, y + 3);
+        sight_line(c->tiles, edge, x - 1, y - 3, x - 3, y - 1);
+        sight_line(c->tiles, edge, x + 3, y - 1, x + 1, y - 3);
+        sight_line(c->tiles, edge, x - 1, y + 3, x - 3, y + 1);
+        sight_line(c->tiles, edge, x + 3, y + 1, x + 1, y + 3);
     }
 }
 
@@ -232,9 +237,10 @@ static void health(const ow_classic *c, const ow_panel *p)
     }
 }
 
-/* 0x4424E0 in software mode. Render the complete panel each time so
- * a first capture after many headless updates is self-contained. */
-void ow_classic_cockpit(const ow_classic *c, const ow_sim *sim, uint16_t *pixels)
+/* 0x4424E0 in software mode. At 0x47A9D5 the original refreshes the
+ * fixed panel for four frames at startup and at each wrap past 300.
+ * Refresh it also on the first capture after a gap in rendering. */
+void ow_classic_cockpit(ow_classic *c, const ow_sim *sim, uint16_t *pixels)
 {
     static const int pieces[OW_DPC_HUD_PANEL_COUNT][4] = {
         {0, 404, 199, 76}, {199, 404, 57, 76}, {256, 404, 176, 76},
@@ -250,10 +256,14 @@ void ow_classic_cockpit(const ow_classic *c, const ow_sim *sim, uint16_t *pixels
     const uint16_t green = rgb(23, 140, 21);
     ow_tiles *t = c->tiles;
     int i;
-    ow_tiles_begin_panel(t, pixels, 640, 480, 0);
     ow_tiles_use(t, c->textures.pictures, c->textures.count, NULL, 0);
-    for (i = 0; i < 5; i++)
-        sprite(t, &art->panels[i], offset, pieces[i][0], pieces[i][1], pieces[i][2], pieces[i][3]);
+    if (c->panel_tick == 0u || sim->tick <= 4u || sim->tick % 301u < 4u ||
+        (sim->tick != c->panel_tick && sim->tick != c->panel_tick + 1u)) {
+        ow_tiles_begin_panel(t, pixels, 640, 480, 0);
+        for (i = 0; i < 5; i++)
+            sprite(t, &art->panels[i], offset, pieces[i][0], pieces[i][1], pieces[i][2], pieces[i][3]);
+    }
+    c->panel_tick = sim->tick;
     /* 0x47AA5E starts fresh coverage after painting the fixed pieces.
      * Gauges and the radar may now draw in front of their backgrounds. */
     ow_tiles_begin_panel(t, pixels, 640, 480, 1);
@@ -275,6 +285,7 @@ void ow_classic_cockpit(const ow_classic *c, const ow_sim *sim, uint16_t *pixels
     }
     for (i = 5; i < (int)OW_DPC_HUD_PANEL_COUNT; i++)
         sprite(t, &art->panels[i], offset, pieces[i][0], pieces[i][1], pieces[i][2], pieces[i][3]);
+    ow_tiles_scene(t, OW_SCENE_HEIGHT - 1);
     sights(c, sim);
     health(c, p);
 }

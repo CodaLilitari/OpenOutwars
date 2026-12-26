@@ -50,6 +50,33 @@ static void test_tile_restart(void)
     OW_ASSERT_EQ_U32(i, 64 * 32);
 }
 
+/* The scene can reach the end of a tile that straddles the panel.
+ * It must not cover the instruments, or write into the next tile. */
+static void test_panel_coverage(void)
+{
+    ow_tiles *t = ow_tiles_new();
+    uint16_t fb[32 * 24] = {0};
+    ow_poly p = {0};
+    static const int32_t panel[4][2] = {{768, 832}, {1024, 832}, {1024, 960}, {768, 960}};
+    static const int32_t scene[4][2] = {{512, 768}, {1536, 768}, {1536, 1280}, {512, 1280}};
+    OW_ASSERT(t != NULL);
+    p.count = 4;
+    memcpy(p.corners, panel, sizeof panel);
+    p.colour = 0x1234;
+    ow_tiles_begin_panel(t, fb, 32, 24, 1);
+    ow_tiles_draw(t, &p);
+    ow_tiles_scene(t, 11);
+    memcpy(p.corners, scene, sizeof scene);
+    p.colour = 0x2345;
+    ow_tiles_draw(t, &p);
+    ow_tiles_free(t);
+    OW_ASSERT_EQ_U32(fb[10 * 32 + 8], 0x1234u);
+    OW_ASSERT_EQ_U32(fb[13 * 32 + 8], 0x1234u);
+    OW_ASSERT_EQ_U32(fb[13 * 32 + 7], 0x2345u);
+    OW_ASSERT_EQ_U32(fb[15 * 32 + 8], 0x2345u);
+    OW_ASSERT_EQ_U32(fb[16 * 32 + 8], 0u);
+}
+
 /* The mission stores ranges in metres. The scene uses 32 units per
  * metre. A negative visible range starts hidden, but after a reveal
  * its magnitude is still the viewing distance. */
@@ -147,6 +174,18 @@ static void test_cockpit(void)
         OW_ASSERT_EQ_U32(fb[201 * 640 + 327], 0xC800u);
         OW_ASSERT_EQ_U32(fb[202 * 640 + 327], 0x3333u);
     }
+    /* At the top edge the two strokes that cross row zero are
+     * rejected as whole packets. The other two remain visible. */
+    {
+        ow_body_state *b = &sim.player.combat.body;
+        b->initialized = 1;
+        b->obj_rot[4] = -4096;
+        b->obj_rot[5] = 4096;
+        ow_classic_cockpit(c, &sim, fb);
+        OW_ASSERT_EQ_U32(fb[1 * 640 + 317], 0x3333u);
+        OW_ASSERT_EQ_U32(fb[5 * 640 + 319], 0xDEFBu);
+        b->initialized = 0;
+    }
     /* Number every texel by its row. The moving layer can cover the base,
      * and the two shifted view flags leave the final tile without the
      * horizontal edge mask. Check both sides of the join. */
@@ -175,6 +214,21 @@ static void test_cockpit(void)
         OW_ASSERT_EQ_U32(fb[404 * 640 + 632], 50u);
         OW_ASSERT_EQ_U32(fb[407 * 640 + 639], 53u);
         OW_ASSERT_EQ_U32(fb[408 * 640 + 639], 55u);
+        /* 0x47A9FD repaints the fixed pieces in batches. Between
+         * them the last four rows of the scene's last tile persist. */
+        sim.tick = 12;
+        ow_classic_cockpit(c, &sim, fb);
+        fb[406 * 640 + 525] = 0x1245u;
+        sim.tick++;
+        ow_classic_cockpit(c, &sim, fb);
+        OW_ASSERT_EQ_U32(fb[406 * 640 + 525], 0x1245u);
+        sim.tick = 300;
+        ow_classic_cockpit(c, &sim, fb);
+        OW_ASSERT_EQ_U32(fb[406 * 640 + 525], 53u);
+        fb[406 * 640 + 525] = 0x1245u;
+        sim.tick++;
+        ow_classic_cockpit(c, &sim, fb);
+        OW_ASSERT_EQ_U32(fb[406 * 640 + 525], 53u);
         c->textures.count = 0;
     }
     OW_ASSERT_EQ_U32(sim.rng_state, rng);
@@ -254,6 +308,7 @@ int main(void)
 {
     OW_RUN_TEST(test_detach);
     OW_RUN_TEST(test_tile_restart);
+    OW_RUN_TEST(test_panel_coverage);
     OW_RUN_TEST(test_pickup_view);
     OW_RUN_TEST(test_cockpit);
 #if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER

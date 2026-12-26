@@ -33,6 +33,7 @@ typedef struct ow_classic {
     ow_mesh_list list;     /* the last picture's polygons */
     ow_tiles    *tiles;
     uint16_t    *picture;  /* RGB565, with room for the full-height panel */
+    uint64_t     panel_tick; /* last picture with the fixed instrument panel */
     uint32_t     begun;    /* the mission whose textures these are (ow_picture.h) */
 } ow_classic;
 
@@ -51,9 +52,13 @@ int ow_classic_polygons(ow_classic *c, struct ow_sim *sim, uint64_t time);
 /* The same as a picture, or NULL */
 const uint16_t *ow_classic_draw(ow_classic *c, struct ow_sim *sim, uint64_t time);
 
-/* The software panel before text. After ow_classic_draw, pass a 640 x 480
- * buffer with the scene on top and 76 empty rows below it. */
-void ow_classic_cockpit(const ow_classic *c, const struct ow_sim *sim, uint16_t *pixels);
+/* The same with an optional cockpit (640 x 480 before Windows text).
+ * Successive full pictures keep the lower instrument panel between updates. */
+const uint16_t *ow_classic_draw_frame(ow_classic *c, struct ow_sim *sim, uint64_t time, int cockpit);
+
+/* Paint the panel into the same 640 x 480 buffer each time. The scene
+ * follows, drawing just the dots that the instruments left open. */
+void ow_classic_cockpit(ow_classic *c, const struct ow_sim *sim, uint16_t *pixels);
 
 #ifdef __cplusplus
 }
