@@ -2,6 +2,7 @@
 #define OW_MOVIE_H
 
 #include "vfs/ow_vfs.h"
+#include "audio/ow_msadpcm.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -16,6 +17,7 @@ typedef struct ow_movie_info {
     int32_t width;
     int32_t height;
     double  fps;
+    uint32_t frame_count; /* 0 if not advertised by the container */
     char    codec_name[32];
 } ow_movie_info;
 
@@ -31,6 +33,11 @@ int  ow_movie_get_info(const ow_movie *m, ow_movie_info *out_info);
  * (size >= width * height * 3 bytes).
  * Returns: 1 = frame decoded, 0 = end-of-stream, <0 = error. */
 int  ow_movie_next_frame_rgb24(ow_movie *m, uint8_t *dst_rgb24, size_t dst_cap);
+
+/* Decode the soundtrack of a local movie independently from video playback.
+ * Supports the mono/stereo MS ADPCM and integer PCM used by the retail AVIs.
+ * The caller owns out->samples on success and can free it with free(). */
+int  ow_movie_read_pcm16(const ow_movie *m, ow_pcm16 *out);
 
 /* Returns 1 if compiled with FFmpeg IV50 decoding enabled, 0 otherwise. */
 int  ow_movie_is_supported(void);

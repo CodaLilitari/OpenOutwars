@@ -50,7 +50,31 @@ each named movie is due. Stages with empty slots have no movie in this CMP.
 The briefing portraits in `movies/` use separate files. The parser tests
 in [test_ai_campaign_all_missions.c](../tests/phase4/test_ai_campaign_all_missions.c)
 check all 78 slots, the last slot boundary, unterminated names and a nonzero
-pad byte. Decoding, sound and on-screen presentation require separate checks.
+pad byte.
+
+### Verifying the decoder
+
+Build with the renderer and an FFmpeg development installation with
+Indeo 5, MS ADPCM and integer PCM decoding. CMake detects libavformat,
+libavcodec, libswscale and libavutil via pkg-config. If your SDK has
+headers under `include/` and libraries under `lib/`, you can pass
+`-DOW_FFMPEG_ROOT=/path/to/sdk` instead. The corresponding runtime
+libraries must be available when you run the executables. No codec
+binaries, movies or extracted sounds are included in this project.
+
+Run `ctest -R '^phase3_movies$' --output-on-failure` with
+`OW_TEST_GAME_DIR` set. [test_movies](../tests/phase3/test_movies.c)
+checks the 15 campaign movies, the 52 briefing and debriefing clips, two
+stand-ins and two opening movies. With FFmpeg 7.1, the GOG set decoded
+to 14,463 picture intervals across 71 files and 21,257,854 PCM sample
+frames at 22,050 Hz. Each track had a nonzero peak and matched the video
+duration within one ADPCM block. Eight movies contain Indeo 5 type 4
+hold frames. Skipping those short packets would cut 32 intervals from
+the running time. Oasis01 also checks that the first picture is held
+when the decoder writes to a different destination buffer.
+
+A missing install or decoder is a test skip, never evidence of playback.
+This test measures decoding separately from menu sequencing and mixing.
 
 ## Mission verification
 
