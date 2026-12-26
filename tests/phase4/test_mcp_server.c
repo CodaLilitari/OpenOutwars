@@ -266,6 +266,12 @@ static void test_mcp_protocol_and_synthetic_tools(void)
             "{\"cmd\":\"send_input\",\"actions\":[\"glider\",\"aim_center\",\"weapon_next\","
             "\"weapon_prev\",\"remote_det\"]}", other, sizeof other), 1);
         OW_ASSERT_STREQ(resp, other);
+        OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv,
+            "{\"cmd\":\"send_input\",\"keys\":[\"L\"]}", resp, sizeof resp), 1);
+        OW_ASSERT(strstr(resp, "\"actions\":18014398509481984") != NULL);
+        OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv,
+            "{\"cmd\":\"send_input\",\"actions\":[\"light\"]}", other, sizeof other), 1);
+        OW_ASSERT_STREQ(resp, other);
         /* Each weapon by its number, and a key among the actions */
         for (k = 0; k < 12; k++) {
             char call[128], want[64];

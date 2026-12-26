@@ -213,6 +213,7 @@ The keys are the same on the desktop, in the browser and with a keyboard on Andr
 | Tab, Caps Lock | only aim with the mouse and do not turn: as long as Tab is held, or until Caps Lock is pressed again |
 | E | aim straight ahead again |
 | G | the wings, in the missions that begin on them |
+| L | toggle the lantern in Anub04 and ANUB05, once per press |
 | Enter, Backspace | lock on to whoever is nearest to the middle of the view, and let him go |
 | C | the menu of commands to the squad. Then A attack my target, E engage at will, R rejoin, H hold, W withdraw, F cease fire or fire at will |
 | X | set off the remote mine |
@@ -287,7 +288,7 @@ Use `openoutwars-mcp` as a local stdio server, with no required arguments. The s
 {"cmd":"read_state"}
 ```
 
-Physical key names in `keys` use the same controls as numeric DirectInput scan codes, and `actions` takes names (`forward`, `nose_up`, `aim_left`, `weapon_3`, `fire_weapon_2`, `quick_turn`), names of keys, or a number with the bits `OW_SIM_ACT_*`. The schema has all of them. `mouse_dx` and `mouse_dy` are counts of the mouse, to the right and towards the player: each turns him by 0.176°, or moves his aim by half of that. They count for one frame. `send_input` returns all bits together as `actions`, and under `unknown` each name that there is not. The snapshot includes the original `seed`, current `rng_state` and each unit's `type_id`, `active_order` index, `is_player` and `lod_materialized`.
+Physical key names in `keys` use the same controls as numeric DirectInput scan codes, and `actions` takes names (`forward`, `nose_up`, `aim_left`, `weapon_3`, `fire_weapon_2`, `quick_turn`), names of keys, or a number with the bits `OW_SIM_ACT_*`. The schema has all of them. To switch the lantern, send the action `light` or the key `L`, then release it before the next press. The name preserves bit 54 even in clients with limited JSON number precision. `mouse_dx` and `mouse_dy` are counts of the mouse, to the right and towards the player: each turns him by 0.176°, or moves his aim by half of that. They count for one frame. `send_input` returns all bits together as `actions`, and under `unknown` each name that there is not. The snapshot includes the original `seed`, current `rng_state` and each unit's `type_id`, `active_order` index, `is_player` and `lod_materialized`.
 
 `player.view` in the snapshot is the player's view: `first`, `near`, `far`, `helicopter`, `drop` or `close`. The action `camera` goes on to the next of the first five, and from the last to the first.
 

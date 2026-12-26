@@ -453,7 +453,7 @@ static const sim_key KEYS[] = {
     {OW_DIK_BACK, OW_SIM_ACT_UNLOCK},             {OW_DIK_MULTIPLY, OW_SIM_ACT_UNLOCK},
     {OW_DIK_E, OW_SIM_ACT_AIM_CENTER},            {OW_DIK_TAB, OW_SIM_ACT_AIM_ONLY},
     {OW_DIK_CAPITAL, OW_SIM_ACT_AIM_TOGGLE},      {OW_DIK_C, OW_SIM_ACT_SQUAD_MENU},
-    {OW_DIK_X, OW_SIM_ACT_REMOTE_DET} /* which is ours */
+    {OW_DIK_L, OW_SIM_ACT_LIGHT},                 {OW_DIK_X, OW_SIM_ACT_REMOTE_DET} /* which is ours */
 };
 
 /* W, A, S and D are the original's to aim. With a mouse nobody needs them for that, and he walks

@@ -464,6 +464,7 @@ static const struct {
     {"jump", OW_SIM_ACT_JUMP},
     {"crouch", OW_SIM_ACT_CROUCH},
     {"glider", OW_SIM_ACT_GLIDER},
+    {"light", OW_SIM_ACT_LIGHT},
     {"fire", OW_SIM_ACT_FIRE_PRIMARY},
     {"fire_primary", OW_SIM_ACT_FIRE_PRIMARY},
     {"CTRL", OW_SIM_ACT_FIRE_PRIMARY},
@@ -566,7 +567,7 @@ static const char *const k_mcp_tools_prefix =
     "\"keys\":{\"type\":\"array\",\"items\":{\"type\":[\"string\",\"integer\"]},\"description\":\"Held keys (e.g. ['W','SPACE'] or DIK scancodes)\"},"
     "\"mouse_dx\":{\"type\":\"number\",\"default\":0,\"description\":\"Counts of the mouse to the right in the next frame. On foot 5.7 of them turn the player one degree\"},"
     "\"mouse_dy\":{\"type\":\"number\",\"default\":0,\"description\":\"Counts towards the player. On foot 11.4 of them aim one degree lower; with the wings out they raise the nose\"},"
-    "\"actions\":{\"type\":[\"integer\",\"array\"],\"description\":\"Action bitmask or list of action names (forward, back, strafe_left, strafe_right, turn_left, turn_right, quick_turn, jump, crouch (he walks); aim_up, aim_down, aim_left, aim_right, aim_center, aim_only, aim_toggle; fire, fire_weapon_1 to fire_weapon_6, weapon_1 to weapon_6, weapon_next, weapon_prev, remote_det, lock_target, unlock_target; glider, nose_up, nose_down, bank_left, bank_right, roll_left, roll_right; camera (the next view), suit_next, and for the squad squad_attack (his target), squad_hunt, squad_rejoin, squad_hold, squad_withdraw, squad_fire (cease fire, then fire at will), squad_menu)\"}"
+    "\"actions\":{\"type\":[\"integer\",\"array\"],\"description\":\"Action bitmask or list of action names (forward, back, strafe_left, strafe_right, turn_left, turn_right, quick_turn, jump, crouch (he walks); aim_up, aim_down, aim_left, aim_right, aim_center, aim_only, aim_toggle; fire, fire_weapon_1 to fire_weapon_6, weapon_1 to weapon_6, weapon_next, weapon_prev, remote_det, lock_target, unlock_target; glider, light, nose_up, nose_down, bank_left, bank_right, roll_left, roll_right; camera (the next view), suit_next, and for the squad squad_attack (his target), squad_hunt, squad_rejoin, squad_hold, squad_withdraw, squad_fire (cease fire, then fire at will), squad_menu)\"}"
     "}}},"
 
     "{\"name\":\"read_state\","

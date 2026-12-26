@@ -1931,7 +1931,7 @@ address,name,kind,confidence,comment
 00527B40,g_aimToggleKeyUp,data,confirmed,"0 while the key to aim until the next press (action 0x48) is held, so that it counts once"
 00527C34,g_wingsKeyUp,data,confirmed,"i16; 0 while the key for the wings (action 0x30) is held, so that it counts once"
 00527C3C,g_viewKeysUp,data,confirmed,"byte; 0 while one of the seven keys for the views (actions 0x49 to 0x4F) is held, so that it counts once"
-00527CAC,g_defaultBindings,data,confirmed,"74 rows of 5 bytes: action, key, mouse (1 right, 2 left, 3 towards him, 4 away, 5 to 7 its buttons), stick, second key; ported src/standalone/ow_sim.c (KEYS)"
+00527CAC,g_defaultBindings,data,confirmed,"74 rows of 5 bytes: action, key, mouse (1 right, 2 left, 3 towards him, 4 away, 5 to 7 its buttons), stick, second key. L (0x26) is bound to 0x53 and the lantern 0x56. The latter is bit 54 in src/standalone/ow_sim.c (KEYS)"
 00527E48,g_queenJugCries,data,confirmed,"3 x i32: the sounds of type 1270, 0xA0, 0xA2 and 0xA3"
 005292C0,g_squadMenuKeyUp,data,confirmed,"int; 1 once the key of the menu of commands (action 0x5B) has been let go, so that holding it opens or closes the menu only once"
 00529364,g_playerFieldTable,data,confirmed,40-byte entries read by player_set_field per value/type index

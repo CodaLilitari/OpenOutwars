@@ -104,6 +104,7 @@ static void test_keys(void)
         {OW_DIK_6, OW_SIM_ACT_WEAPON(5), OW_SIM_ACT_WEAPON(5)},
         {OW_DIK_EQUALS, OW_SIM_ACT_FIRE_WEAPON(5), OW_SIM_ACT_FIRE_WEAPON(5)},
         {OW_DIK_X, OW_SIM_ACT_REMOTE_DET, OW_SIM_ACT_REMOTE_DET},
+        {OW_DIK_L, OW_SIM_ACT_LIGHT, OW_SIM_ACT_LIGHT},
         {OW_DIK_N, 0u, 0u}, {OW_DIK_ESCAPE, 0u, 0u}, {0u, 0u, 0u}
     };
     ow_sim_input in;
@@ -124,6 +125,41 @@ static void test_keys(void)
     OW_ASSERT(ow_sim_resolve_actions(NULL) == 0u);
 }
 
+/* 0x42B6E4: holding L does not retrigger it. No graphics card or
+ * installed files required. */
+static void test_lantern(void)
+{
+    static const uint8_t keys[] = {0u, 1u, 1u, 0u, 1u, 0u};
+    static const int expected[] = {5, 0, 0, 0, 5, 5}; /* 11 intensity, stored in pairs */
+    ow_game *game = bare();
+    ow_sim *sim;
+    stage *s = stage_new();
+    size_t i;
+    int lamp;
+    OW_ASSERT(game != NULL && s != NULL);
+    sim = ow_game_sim(game);
+    small_mission(s->mis, 0, 0, 340);
+    small_load(&s->level, &s->scene);
+    s->mis->atmo_raw.lantern_range = 100u;
+    s->mis->atmo_raw.lantern_intensity = 11u;
+    OW_ASSERT_EQ_INT(ow_sim_load(sim, "stage", s->mis, &s->scene, NULL, 5u), 0);
+    stage_free(s);
+    ow_shell_set_screen(ow_game_shell(game), OW_SHELL_IN_GAME);
+    lamp = sim->effects.lantern;
+    OW_ASSERT(lamp >= 0);
+    for (i = 0u; i < sizeof keys; i++) {
+        ow_sim_input in;
+        memset(&in, 0, sizeof in);
+        in.has_dik = 1;
+        in.dik_keys[OW_DIK_L] = keys[i] ? 0x80u : 0u;
+        ow_game_set_input(game, &in);
+        (void)ow_game_step_us(game, OW_FRAME_US);
+        OW_ASSERT_EQ_INT(sim->effects.lantern_off, expected[i] == 0);
+        OW_ASSERT_EQ_INT(sim->effects.lamps[lamp].level, expected[i]);
+    }
+    ow_game_destroy(game);
+}
+
 /* ---- the original's own table --------------------------------------------- */
 
 /* Its number of each of our actions */
@@ -141,6 +177,7 @@ static uint64_t ours(int action)
     if (action >= 0x34 && action < 0x3A) return OW_SIM_ACT_WEAPON(action - 0x34);
     if (action >= 0x3A && action < 0x40) return OW_SIM_ACT_FIRE_WEAPON(action - 0x3A);
     if (action >= 0x40 && action < 0x49) return FROM_40[action - 0x40];
+    if (action == 0x56) return OW_SIM_ACT_LIGHT;
     return action == 0x5B ? OW_SIM_ACT_SQUAD_MENU : action == 0x61 ? OW_SIM_ACT_QUICK_TURN : 0u;
 }
 
@@ -196,7 +233,7 @@ static void test_the_originals_table(void)
         by_mouse[r[2]] |= acts;
     }
     free(file);
-    OW_ASSERT_EQ_INT(known, 41);
+    OW_ASSERT_EQ_INT(known, 42);
     for (i = 1; i < 256; i++)
         if (i != OW_DIK_X) OW_ASSERT(acts_of((uint8_t)i, 1) == by_key[i]);
     OW_ASSERT(by_key[OW_DIK_X] == 0u); /* where ours is */
@@ -772,6 +809,7 @@ int main(void)
     OW_RUN_TEST(test_a_frame);
     OW_RUN_TEST(test_the_time);
     OW_RUN_TEST(test_keys);
+    OW_RUN_TEST(test_lantern);
     OW_RUN_TEST(test_the_originals_table);
     OW_RUN_TEST(test_the_mouse_moves);
     OW_RUN_TEST(test_the_buttons);

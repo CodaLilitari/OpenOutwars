@@ -56,6 +56,9 @@ def made_up(updates: int = 40, whole: str = "") -> eg.Trace:
 
 
 class PlanTests(unittest.TestCase):
+    def test_light(self):
+        self.assertEqual(eg.ACTIONS[54], (0x56,))
+
     def test_the_same_seed_gives_the_same_keys(self):
         for kind in eg.PLANS:
             self.assertEqual(eg.plan(kind, 300, 4), eg.plan(kind, 300, 4))
