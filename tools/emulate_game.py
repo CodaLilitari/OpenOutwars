@@ -9,6 +9,7 @@ Usage:
     emulate_game.py record GAME_DIR OUT_DIR [MISSION...] [--updates N]
                     [--keys PLAN] [--seed N] [--step US|vary] [--mouse]
                     [--man | --woman] [--no-keyboard] [--whole] [--jobs N]
+                    [--rng-at-load N] [--rng-at-spawn N]
                     [--mission-file FILE.mis --name NAME]
     emulate_game.py compare GAME_DIR ENGINE TRACE...
     emulate_game.py again GAME_DIR TRACE... [--only NAME] [--out DIR]
@@ -60,9 +61,9 @@ angle of a whole turn
 backwards makes it read the words beside its sine table (0x4C5440), which are
 addresses of the display's objects. Here, as in the engine, it is no turn.
 
-A PLAN is one of idle, ahead, back, walk, fight, lock, jets, wild and aim, or
+A PLAN is one of idle, ahead, back, walk, fight, lock, jets, wild, aim and light, or
 a list like 0x101*200,2*50 of keys held for so many updates (the bits
-OW_SIM_ACT_* of src/standalone/ow_sim.h, 0 to 16 and 27 to 53).
+OW_SIM_ACT_* of src/standalone/ow_sim.h, 0 to 16 and 27 to 54).
 """
 from __future__ import annotations
 
@@ -86,7 +87,7 @@ if str(TOOLS_DIR) not in sys.path:
 import win32_emulator  # noqa: E402
 
 STEP = 32259                            # microseconds between two frames, about 31 a second
-PLANS = ("idle", "ahead", "back", "walk", "fight", "lock", "jets", "wild", "aim")
+PLANS = ("idle", "ahead", "back", "walk", "fight", "lock", "jets", "wild", "aim", "light")
 LCG, ADD = 0x41C64E6D, 0x3039           # rand (0x4C65D9)
 HEAD = ("dt_ticks", "dt_us", "actions", "mouse_dx", "mouse_dy", "x", "y", "z", "yaw", "pitch", "roll", "vx", "vy",
         "vz", "hp", "armour", "fuel", "weapon", "grounded", "mode", "result")
@@ -113,7 +114,7 @@ ACTIONS = ((0x22, 0x29), (0x23, 0x28), (0x26, 0x2C), (0x27, 0x2D), (0x24, 0x2A),
            (0x28,), (0x29,), (0x2A,), (0x2B,), (0x2C,), (0x2D,), *((a,) for a in range(0x42, 0x49)),
            *((a,) for a in range(0x34, 0x40)), (0x56,))
 # Key codes that no keyboard sends. Without a registry no action has a key, so each gets one of these.
-SPARE = (*range(0x59, 0x64), *range(0x67, 0x70), *range(0x71, 0x79), *range(0x80, 0x8D))
+SPARE = (*range(0x59, 0x64), *range(0x67, 0x70), *range(0x71, 0x79), *range(0x80, 0x8D), 0x7A)
 
 
 def draw(state: int, count: int = 1) -> int:
@@ -172,6 +173,9 @@ def plan(kind: str, updates: int, seed: int) -> list[tuple[int, int, int]]:
     for t in range(updates):
         if kind == "idle" or t < 3:
             out.append((0, 0, 0))
+        elif kind == "light":
+            # Hold L for two updates so an edge and a repeat are distinguishable.
+            out.append((1 << 54 if (t - 3) % 60 < 2 else 0, 0, 0))
         elif kind == "ahead":
             out.append((int(t < updates * .4), 0, 0))
         elif kind == "back":
@@ -255,16 +259,24 @@ class Run:
     @classmethod
     def new(cls, mission: str, updates: int, keys: str = "idle", seed: int = 1, step: str = str(STEP),
             mouse: bool = False, woman: bool | None = None, keyboard: bool = True,
-            change: list[Change] | None = None, whole: bool = False) -> Run:
+            change: list[Change] | None = None, whole: bool = False, *,
+            at_load: int | None = None, at_spawn: int | None = None) -> Run:
         r = random.Random(seed * 7919 + 13)
-        at_load = (seed * 0x9E3779B1 + 0x1234567) & 0xFFFFFFFF
+        if at_load is not None and woman is not None:
+            raise ValueError("an explicit load state already determines the pilot")
+        if at_load is None:
+            at_load = (seed * 0x9E3779B1 + 0x1234567) & 0xFFFFFFFF
+        if at_spawn is None:
+            at_spawn = (seed * 0x85EBCA6B + 77) & 0xFFFFFFFF
+        if not (0 <= at_load <= 0xFFFFFFFF and 0 <= at_spawn <= 0xFFFFFFFF):
+            raise ValueError("expected unsigned 32-bit load and spawn states")
         if woman is not None:           # that is what the program has drawn just before
             at_load = at_load & ~0x10000 | woman << 16
         steps = [0] + [r.choice((16666, 16667, 20000, STEP, STEP, 33333, 33333, 45000, 60000, 90000))
                        if step == "vary" else int(step) for _ in range(updates)]
         pressed = plan(keys, updates, seed)
         return cls(mission, pressed if mouse else [(k, 0, 0) for k, _, _ in pressed], steps, at_load,
-                   (seed * 0x85EBCA6B + 77) & 0xFFFFFFFF, keyboard, change=change or [], whole=(0, 0) if whole else None)
+                   at_spawn, keyboard, change=change or [], whole=(0, 0) if whole else None)
 
 
 class Game(win32_emulator.Windows):
@@ -388,7 +400,9 @@ class Game(win32_emulator.Windows):
     def _press(self, action: int) -> None:
         at = BINDINGS + 2 * action
         if not self.r8(at):
-            self.mu.mem_write(at, bytes([self.codes.setdefault(action, SPARE[len(self.codes)])]))
+            if action not in self.codes:
+                self.codes[action] = SPARE[len(self.codes)]
+            self.mu.mem_write(at, bytes([self.codes[action]]))
         self.mu.mem_write(KEYS + self.r8(at), b"\1")
 
     def _before(self) -> None:
@@ -831,6 +845,9 @@ def _record(job: tuple) -> bool:
     driver = 99 if keyboard else 0 if keys == "idle" else 2
     comment = (f"recorded under emulation (tools/emulate_game.py): --keys {keys} --seed {seed}" +
                (" --whole" if options["whole"] else ""))
+    for key in ("at_load", "at_spawn"):
+        if options.get(key) is not None:
+            comment += f" --rng-{key.replace('_', '-')} {options[key]:#x}"
     Path(path).write_text(game.recording(comment, driver, seed), encoding="utf-8", newline="\n")
     print(f"{name}: {len(game.lines)} updates" + (f", then {why.splitlines()[0]}" if why else ""), flush=True)
     return why is None
@@ -839,7 +856,7 @@ def _record(job: tuple) -> bool:
 def record(a: argparse.Namespace) -> bool:
     a.out.mkdir(parents=True, exist_ok=True)
     options = dict(keys=a.keys, seed=a.seed, step=a.step, mouse=a.mouse, woman=a.woman, keyboard=not a.no_keyboard,
-                   whole=a.whole)
+                   whole=a.whole, at_load=a.rng_at_load, at_spawn=a.rng_at_spawn)
     missions = a.mission or campaign(a.game_dir)
     if a.mission_file:
         if len(a.mission) != 1 or not a.name:
@@ -919,6 +936,13 @@ def _again_small(a: argparse.Namespace, path: Path, s: Small) -> bool:
     return not other and len(now) == len(s.hashes)
 
 
+def rng_state(text: str) -> int:
+    value = int(text, 0)
+    if not 0 <= value <= 0xFFFFFFFF:
+        raise argparse.ArgumentTypeError("expected an unsigned 32-bit RNG state")
+    return value
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -931,8 +955,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--step", default=str(STEP), help="microseconds between two frames, or vary")
     p.add_argument("--mouse", action="store_true", help="the plan moves the mouse too")
-    p.add_argument("--man", dest="woman", action="store_const", const=False)
-    p.add_argument("--woman", dest="woman", action="store_const", const=True)
+    pilot = p.add_mutually_exclusive_group()
+    pilot.add_argument("--man", dest="woman", action="store_const", const=False)
+    pilot.add_argument("--woman", dest="woman", action="store_const", const=True)
+    pilot.add_argument("--rng-at-load", type=rng_state, help="set the load state including the pilot bit (0x483258)")
+    p.add_argument("--rng-at-spawn", type=rng_state, help="supply the spawn clock seed (0x42EB0B) once")
     p.add_argument("--no-keyboard", action="store_true", help="the keys come from a script, as in most recordings")
     p.add_argument("--whole", action="store_true", help="he is whole again before each update, for as long as he lives")
     p.add_argument("--mission-file", type=Path, help="a changed copy of MISSION's file")

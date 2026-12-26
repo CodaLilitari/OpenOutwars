@@ -38,13 +38,16 @@ HEADER_RE = re.compile(
     r"[ \t]+tick_rate=(\d+)[ \t]+seed=(\d+)[ \t]+driver=(-?\d+)"
     # optional: the rand() state on either side of mission_load_entities
     r"(?:[ \t]+rng_at_load=(0x[0-9a-fA-F]{1,8}))?"
-    r"(?:[ \t]+rng_after_load=(0x[0-9a-fA-F]{1,8}))?$"
+    r"(?:[ \t]+rng_after_load=(0x[0-9a-fA-F]{1,8}))?"
+    r"(?:[ \t]+whole=(-?\d+),(-?\d+))?$"
 )
 INT_RE = re.compile(r"^-?[0-9]+$")
 HEX_RE = re.compile(r"^0x[0-9a-fA-F]{1,8}$")
+ACTION64_RE = re.compile(r"^0x[0-9a-fA-F]{1,16}$")
 RNG_RE = re.compile(r"^r=0x[0-9a-fA-F]{1,8}$")
 RNG_END_RE = re.compile(r"^e=0x[0-9a-fA-F]{1,8}$")
 RNG_PICTURE_RE = re.compile(r"^p=0x[0-9a-fA-F]{1,8}$")
+VIEW_RE = re.compile(r"v=(-?\d+),(-?\d+),(-?\d+)@(-?\d+),(-?\d+),(-?\d+)")
 FOOTER_RE = re.compile(
     r"^E[ \t]+ticks=(\d+)[ \t]+final_result=(-?\d+)"
     r"[ \t]+final_pos=(-?\d+),[ \t]*(-?\d+),[ \t]*(-?\d+)"
@@ -67,8 +70,8 @@ def _index(token: str, where: str) -> int:
     return _decimal(token, where)
 
 
-def validate_owtr_text(text: str, label: str = "<memory>") -> dict[str, Any]:
-    """Validate that an OWTR v1 trace is strictly well-formed and numeric-only."""
+def validate_owtr_text(text: str, label: str = "<memory>", *, emulated: bool = False) -> dict[str, Any]:
+    """Validate OWTR v1. Only dumps and explicit emulator input have frame diagnostics."""
     header: dict[str, Any] | None = None
     footer: dict[str, Any] | None = None
     prev_tick = -1
@@ -83,6 +86,8 @@ def validate_owtr_text(text: str, label: str = "<memory>") -> dict[str, Any]:
         raise ValueError(f"{label}: expected an ASCII trace without NULs")
     for lineno, raw in enumerate(re.split(r"\r\n?|\n", text), 1):
         line = raw.strip(" \t")
+        if emulated and line.startswith("# change "):
+            raise ValueError(f"{label}:{lineno}: use emulate_game.py compare for a modified mission")
         if not line or line.startswith("#"):
             continue
         where = f"{label}:{lineno}"
@@ -103,6 +108,10 @@ def validate_owtr_text(text: str, label: str = "<memory>") -> dict[str, Any]:
                 "rng_at_load": int(m.group(6), 16) if m.group(6) else None,
                 "rng_after_load": int(m.group(7), 16) if m.group(7) else None,
             }
+            if m.group(8) is not None:
+                if not emulated:
+                    raise ValueError(f"{where}: whole= needs --emulated")
+                header["whole"] = [_decimal(m.group(i), where) for i in (8, 9)]
             if header["tick_rate"] == 0:
                 raise ValueError(f"{where}: tick_rate must be positive")
             continue
@@ -132,11 +141,13 @@ def validate_owtr_text(text: str, label: str = "<memory>") -> dict[str, Any]:
             raise ValueError(f"{where}: expected 3 or 4 pipe-separated sections")
         has_rng = False
         if len(parts) == 4:
-            # Only a standalone dump records the generator's state at the end (e=) and after the picture (p=),
-            # and what is heard (s=, f=).
+            # The hook records r= and c= only. Dumps and the emulator also
+            # have update and picture states, the view and audio events.
+            extended = emulated or not header["original_sim"]
             toks = parts[3].split()
             if not toks:
                 raise ValueError(f"{where}: empty fourth section")
+            original_count = len(toks)
             if RNG_RE.match(toks[0]):
                 has_rng = True
                 rng_ticks += 1
@@ -145,18 +156,27 @@ def validate_owtr_text(text: str, label: str = "<memory>") -> dict[str, Any]:
                 _decimal(toks[0][2:], where)
                 clock_ticks += 1
                 toks = toks[1:]
-            if toks and not header["original_sim"] and RNG_END_RE.match(toks[0]):
+            if toks and extended and RNG_END_RE.match(toks[0]):
                 rng_end_ticks += 1
                 toks = toks[1:]
-            if toks and not header["original_sim"] and RNG_PICTURE_RE.match(toks[0]):
+            if toks and extended and RNG_PICTURE_RE.match(toks[0]):
                 toks = toks[1:]
-            for sounds in ("s=", "f="):  # what is heard, in the tick and in the frame after it
-                if toks and not header["original_sim"] and toks[0].startswith(sounds) and len(toks[0]) > 2:
+            if toks and extended and toks[0].startswith("v="):
+                view = VIEW_RE.fullmatch(toks[0])
+                if not view:
+                    raise ValueError(f"{where}: invalid view {toks[0]!r}")
+                for component in view.groups():
+                    _decimal(component, where)
+                toks = toks[1:]
+            if len(toks) == original_count:
+                raise ValueError(f"{where}: missing RNG, clock or view in fourth section")
+            for sounds in ("s=", "f=", "m="):
+                if toks and extended and toks[0].startswith(sounds) and len(toks[0]) > 2:
                     toks = toks[1:]
             if toks:
                 raise ValueError(
-                    f"{where}: expected optional r=0x..., c=..., e=0x..., p=0x..., s=..., f=... "
-                    f"(the last four in dumps only) in order, got {parts[3].strip()!r}"
+                    f"{where}: expected optional r=0x..., c=..., e=0x..., p=0x..., v=..., s=..., f=..., m=... "
+                    f"(the last six for dumps and --emulated only) in order, got {parts[3].strip()!r}"
                 )
 
         cols = parts[0].strip().split()
@@ -169,7 +189,10 @@ def validate_owtr_text(text: str, label: str = "<memory>") -> dict[str, Any]:
         tick = _index(cols[1], where)
         for idx in range(2, 23):
             tok = cols[idx]
-            if idx in (4, 21):
+            if idx == 4 and (emulated or not header["original_sim"]):
+                if not ACTION64_RE.match(tok):
+                    raise ValueError(f"{where}: actions not 64-bit hex: {tok!r}")
+            elif idx in (4, 21):
                 if not HEX_RE.match(tok):
                     raise ValueError(f"{where}: col {idx} not 32-bit hex: {tok!r}")
             else:
@@ -231,8 +254,8 @@ def validate_owtr_text(text: str, label: str = "<memory>") -> dict[str, Any]:
     }
 
 
-def validate_owtr_file(path: Path) -> dict[str, Any]:
-    return validate_owtr_text(path.read_text(encoding="ascii"), label=path.name)
+def validate_owtr_file(path: Path, *, emulated: bool = False) -> dict[str, Any]:
+    return validate_owtr_text(path.read_text(encoding="ascii"), label=path.name, emulated=emulated)
 
 
 def discover_traces(traces_dir: Path) -> list[Path]:
@@ -376,6 +399,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="Use only the first update's recorded random seed and check later boundaries")
     stream.add_argument("--free-run", action="store_true",
                         help="Leave out all recorded per-tick rand() states, including the initial seed")
+    ap.add_argument("--emulated", action="store_true",
+                    help="Accept frame diagnostics from emulate_game.py record for unchanged missions")
     ap.add_argument("--validate-only", action="store_true", help="Validate OWTR files only (no game data needed)")
     ap.add_argument("--json", action="store_true", help="Print JSON array instead of table")
     args = ap.parse_args(argv)
@@ -388,7 +413,7 @@ def main(argv: list[str] | None = None) -> int:
     validated = []
     for tp in traces:
         try:
-            meta = validate_owtr_file(tp)
+            meta = validate_owtr_file(tp, emulated=args.emulated)
         except (OSError, ValueError) as exc:
             print(f"Invalid OWTR file: {exc}", file=sys.stderr)
             return 1

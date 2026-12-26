@@ -58,6 +58,24 @@ def made_up(updates: int = 40, whole: str = "") -> eg.Trace:
 class PlanTests(unittest.TestCase):
     def test_light(self):
         self.assertEqual(eg.ACTIONS[54], (0x56,))
+        self.assertEqual([i for i, (k, _, _) in enumerate(eg.plan("light", 70, 1)) if k], [3, 4, 63, 64])
+
+    def test_every_binding_has_a_distinct_code_even_after_a_rebind(self):
+        from unittest.mock import Mock
+        memory = {}
+        game = object.__new__(eg.Game)
+        game.mu, game.codes = Mock(), {}
+        game.r8 = lambda at: memory.get(at, 0)
+        game.mu.mem_write.side_effect = lambda at, data: memory.update({at: data[0]})
+        actions = sorted({i for both in eg.ACTIONS for i in both})
+        for i in actions:
+            game._press(i)
+        self.assertEqual(len(set(game.codes.values())), len(actions))
+        before = dict(game.codes)
+        memory.clear()
+        for i in reversed(actions):
+            game._press(i)
+        self.assertEqual(before, game.codes)
 
     def test_the_same_seed_gives_the_same_keys(self):
         for kind in eg.PLANS:
@@ -66,7 +84,7 @@ class PlanTests(unittest.TestCase):
         self.assertNotEqual(eg.plan("fight", 300, 4), eg.plan("fight", 300, 5))
 
     def test_every_key_that_the_program_knows_is_pressed(self):
-        keys = {kind: 0 for kind in ("wild", "lock", "fight", "aim")}
+        keys = {kind: 0 for kind in ("wild", "lock", "fight", "aim", "light")}
         for kind in keys:
             for down, _, _ in eg.plan(kind, 3000, 1):
                 keys[kind] |= down
@@ -76,7 +94,7 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(keys["aim"] >> 35, (1 << 19) - 1, "all that aim, and a weapon each")
         # The view before is not pressed, and what his wings do comes with what he does on foot.
         alone = 1 << 10 | sum(1 << i for i in range(29, 35))
-        self.assertEqual(keys["wild"] | keys["aim"] | locks,
+        self.assertEqual(keys["wild"] | keys["aim"] | locks | keys["light"],
                          sum(1 << i for i, actions in enumerate(eg.ACTIONS) if actions) & ~alone)
         self.assertLessEqual(len({a for actions in eg.ACTIONS for a in actions}), len(eg.SPARE))
 
@@ -91,6 +109,19 @@ class PlanTests(unittest.TestCase):
         aims = [k[1:] for k in eg.Run.new("Mik01", 4000, "aim", mouse=True).keys]
         self.assertTrue(any(abs(right) == 1 for right, _ in aims), "a single one, which does not turn him")
         self.assertTrue(any(abs(right) > 100 for right, _ in aims))
+
+    def test_explicit_load_and_spawn_states(self):
+        # No key plan, clock or later state changes when fixing the two seeds.
+        base = eg.Run.new("test", 8, "fight", 17, "vary")
+        run = eg.Run.new("test", 8, "fight", 17, "vary", at_load=0, at_spawn=0xFFFFFFFF)
+        self.assertEqual((run.at_load, run.at_spawn), (0, 0xFFFFFFFF))
+        self.assertEqual(run.keys, base.keys)
+        self.assertEqual(run.steps, base.steps)
+        self.assertEqual(run.states, [])
+        self.assertEqual(eg.Run.new("test", 8, seed=17, at_spawn=1).at_load, base.at_load)
+        for bad in ({"at_load": 1 << 32}, {"at_spawn": -1}, {"at_load": 0, "woman": True}):
+            with self.assertRaises(ValueError):
+                eg.Run.new("test", 1, **bad)
 
     def test_a_man_or_a_woman(self):
         for seed in range(1, 6):

@@ -51,7 +51,7 @@ python3 tools/replay_traces.py --exe build/openoutwars --game-dir "$GAME_DIR" --
 | `--continuous`, first start only | 8 | 8/8 | 6,874/6,874 |
 | `--free-run`, no starts | 0 | 3/8 | No reference states retained |
 
-The original reseeds from `time_now_us` on spawn (`0x42EB0B`–`0x42EB10`), after loading. Removing the initial seed changes the experiment. With `--free-run` the first gameplay differences in this build are `Mik01_route` 1, `ANUB03_glider` 19, `rag02_idle` 39, `oasis6_idle` 54 and `Jug01_idle` 431. The earlier [19 December measurements](review-2026-12-19.md#original-recordings) used per-tick synchronization.
+The original reseeds from `time_now_us` on spawn (`0x42EB0B`–`0x42EB10`), after loading. Removing the initial seed changes the experiment. With `--free-run` the first gameplay differences in this build are `Mik01_route` 1 (squad 16 position), `ANUB03_glider` 19 (squad 1 position), `rag02_idle` 39 (player HP and armour), `oasis6_idle` 54 (squad 1 position) and `Jug01_idle` 431 (player HP and armour). The earlier [19 December measurements](review-2026-12-19.md#original-recordings) used per-tick synchronization.
 
 In the executable the switch is `--trace-continuous`. The [agent comparison hook](phase4.md#compare-a-recording) accepts `continuous: true`. Both keep the recorded mission clock. In the compact playback tests, set `OW_RECORDINGS_CONTINUOUS=1` as well as `OW_TEST_GAME_DIR` for the same one-seed check. On the 169 plays in `traces/emulated/` the stored update hashes and all 93,896 frame boundaries agree in both modes. These are compact checks of 94,065 updates. The full field comparisons above use the original OWTR files.
 
@@ -225,7 +225,7 @@ python3 tools/emulate_game.py record /path/to/outwars-gog /tmp/rec Jug01 \
 python3 tools/emulate_game.py compare /path/to/outwars-gog /path/to/openoutwars /tmp/rec/*.owtr
 ```
 
-A second of play takes about two seconds. `--keys` picks one of nine ways to play, or takes a list of keys, `--mouse` moves the mouse as well, and `--step vary` an uneven frame rate. With `--whole` he is whole again before each update, for as long as he lives. `--mission-file` takes a changed copy of the mission's file, for a player who starts beside a door or a script that plays an effect at once. The recording then has in a comment what is changed, as numbers, so everybody else needs only the game's own file.
+A second of play takes about two seconds. `--keys` picks one of ten ways to play (including `light` for two-update lantern presses), or takes a list of keys, `--mouse` moves the mouse as well, and `--step vary` an uneven frame rate. With `--whole` he is whole again before each update, for as long as he lives. `--mission-file` takes a changed copy of the mission's file, for a player who starts beside a door or a script that plays an effect at once. The recording then has in a comment what is changed, as numbers, so everybody else needs only the game's own file.
 
 **Against the real game.** `again` plays the recordings of `traces/original/` with their keys, their clock and their random states:
 
@@ -259,6 +259,30 @@ python3 tools/emulate_game.py compare /path/to/outwars-gog /path/to/openoutwars 
 ```
 
 `compare` names what is not the same and the first update in which it is not. For a closer look a script of one's own can watch any address of the program: `Game.watch(address, function)` calls the function each time that the program comes there.
+
+### Checking a new recording
+
+For an unchanged mission, `tools/replay_traces.py --emulated` accepts the emulator's extended frames. Add `--continuous` to use only the first recorded update seed. Ordinary validation still restricts hook recordings to their 32-bit action mask and the optional `r=` and `c=` fields. Emulation and standalone dumps use a 64-bit action mask, including bit 54 for the lantern. Use `tools/emulate_game.py compare` for recordings that change the mission file. It reconstructs the changed copy in a temporary folder.
+
+**Two cases in the 38-mission idle sweep, 26 December 2026.** The original installs a clock-derived seed at spawn. For these two checks, give it the state reported by the standalone's `read_state` (`--json-control`, `rng_state`) just after loading the mission with seed 42, before sending any input. This controls a single external clock value. The load begins independently at 42 in both engines. No later state is supplied to the emulator. These are new controlled plays, separate from the eight hook recordings. Use a fresh output directory outside the checkout.
+
+```bash
+python3 tools/emulate_game.py record "$GAME" "$OUT" Oasis3 --keys idle --seed 42 \
+    --updates 900 --step 33000 --rng-at-load 42 --rng-at-spawn 0x9754edc9
+python3 tools/emulate_game.py record "$GAME" "$OUT" rag05 --keys idle --seed 42 \
+    --updates 900 --step 33000 --rng-at-load 42 --rng-at-spawn 0xc2e78709
+python3 tools/replay_traces.py --emulated --continuous --traces-dir "$OUT" \
+    --game-dir "$GAME" --exe "$EXE" --json
+python3 tools/emulate_game.py compare "$GAME" "$EXE" "$OUT"/*.owtr
+python3 tools/idle_sweep.py "$EXE" "$GAME" 900 --seed 42 --check
+```
+
+| Mission | Load draws | Updates compared | Matching frame boundaries | Last update in the original |
+| --- | ---: | ---: | ---: | --- |
+| Oasis3 | 7 | 551 | 550/550 | Grounded, HP −1, armour 0, player dead, z 477 |
+| rag05 | 188 | 900 | 899/899 | Glider still active, HP 50, armour 35, running, z 4444 |
+
+The original stops at death. The installed sweep checks the state after 900 requested steps. It also checks speed, height and the start type in the mission file. See [the Python check](../tools/idle_sweep.py) and [its C counterpart](../tests/phase4/test_ai_campaign_all_missions.c).
 
 ## 6. Phase 2 Regression Verification for `src/hook/` Changes
 
