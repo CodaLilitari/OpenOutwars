@@ -1,9 +1,8 @@
 /* OpenOutwars: destructible structures and knock-down props.
  * See ow_structures.h for the original routines each function ports. The
  * record layout, the damage and destroy paths and the blast follow the GOG
- * 1.00 disassembly; presentation calls (particles, sounds, the HUD's recent
- * target list at 0x6574CC) become fx and audio events or are left out, and
- * those places are marked. The draws are the original's, whatever they choose. */
+ * 1.00 disassembly. Projectile hits also refresh the health bars at
+ * 0x6574CC. The draws are the original's, whatever they choose. */
 #include "standalone/ow_structures.h"
 #include "standalone/ow_ai.h"
 #include "standalone/ow_combat.h"
@@ -603,7 +602,7 @@ void ow_struct_projectile_hit(ow_sim *sim, int32_t oid, int32_t sid,
         if (node == NULL) continue;
         if (rd16(node + 2) != (uint16_t)oid || rd16(node + 4) != (uint16_t)sid) continue;
         ow_struct_damage(sim, i, (int32_t)dmg);
-        /* 0x438B00(1, i) puts the record on the HUD's recent target list */
+        ow_panel_note_hit(&sim->picture.panel, OW_HIT_STRUCTURE, i);
     }
 }
 

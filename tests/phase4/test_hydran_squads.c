@@ -642,7 +642,7 @@ static int world_ward(void *user, int32_t unit, ow_hy_ward *out)
 static void hurt(int32_t who, int32_t damage, int32_t least)
 {
     ow_ua_squad *sq = &g_w.ua.squads[0];
-    const ow_ua_witness told = {member_hit, member_died, &sq->m[who]};
+    const ow_ua_witness told = {member_hit, member_died, &sq->m[who], NULL};
     (void)ow_ua_member_damage(&g_w.ua, 0, who, damage, least, ow_units_core_stats_get((uint16_t)sq->type).armor, 0,
                               &g_w.seed, &told);
 }

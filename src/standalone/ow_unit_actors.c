@@ -796,6 +796,10 @@ int32_t ow_ua_member_damage(ow_unit_actors *ua, uint32_t s, int32_t m, int32_t d
     left = damage - armor > least ? damage - armor : least; /* 0x454750 */
     if (left < 0)
         return 0;
+    /* 0x45490C-0x454936. The player's escort is excluded. */
+    if (told != NULL && told->target != NULL && !ua->squads[s].escort && ua->squads[s].first_actor >= 0 &&
+        (ow_marine_type(type) ? mb->marine.hp : mb->lab.hp) > 0)
+        told->target(told->user, ua->squads[s].first_actor + m);
     if (ow_marine_type(type))
         return ow_marine_damage(ua, s, m, left, invulnerable, seed, told);
     if (!invulnerable && mb->alive && mb->lab.hp > 0) { /* 0x454900 */

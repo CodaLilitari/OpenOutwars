@@ -158,12 +158,59 @@ static void test_full_scope(void)
     OW_ASSERT_EQ_INT(p->shape_count, 2 * OW_PANEL_MARKERS + 1);
 }
 
+/* 0x438B00, 0x438B88. All eight slots share the same lifetime,
+ * measured in frame ticks. Another hit refreshes the same target. */
+static void test_recent_hits(void)
+{
+    ow_panel *p = fresh();
+    ow_panel_hit *h = &p->hits[OW_PANEL_HITS - 1];
+    ow_struct_slot *s = &sim.structures.slots[3];
+    int i;
+    s->hp = 7;
+    s->max_hp = 10;
+    s->radius = 600;
+    s->pos[0] = -1030;
+    sim.clock.dt_ticks = 2;
+    ow_panel_note_hit(p, OW_HIT_STRUCTURE, 3);
+    ow_panel_health_step(&sim);
+    OW_ASSERT_EQ_INT(h->life, 118);
+    OW_ASSERT_EQ_INT(h->pos[0], -1030);
+    OW_ASSERT_EQ_INT(h->height, 600);
+    OW_ASSERT_EQ_INT(h->width, 16);
+    OW_ASSERT_EQ_INT(h->filled, 11);
+    ow_panel_begin(p);
+    ow_panel_note_hit(p, OW_HIT_STRUCTURE, 3);
+    OW_ASSERT_EQ_INT(h->life, 120);
+    OW_ASSERT_EQ_INT(h[-1].life, 0);
+    s->max_hp = 128;
+    s->hp = 99;
+    ow_panel_health_step(&sim);
+    OW_ASSERT_EQ_INT(h->width, 64);
+    OW_ASSERT_EQ_INT(h->filled, 49);
+    s->max_hp = 250;
+    s->hp = 125;
+    ow_panel_health_step(&sim);
+    OW_ASSERT_EQ_INT(h->filled, 32);
+    s->hp = 0;
+    ow_panel_health_step(&sim);
+    OW_ASSERT_EQ_INT(h->life, 0);
+    for (i = 0; i <= OW_PANEL_HITS; i++) ow_panel_note_hit(p, OW_HIT_STRUCTURE, i);
+    OW_ASSERT_EQ_INT(h->index, 0);
+    OW_ASSERT_EQ_INT(p->hits[0].index, OW_PANEL_HITS - 1);
+    sim.structures.slots[0].hp = sim.structures.slots[0].max_hp = 32;
+    sim.clock.dt_ticks = 120;
+    ow_panel_health_step(&sim);
+    OW_ASSERT_EQ_INT(h->life, 0);
+    OW_ASSERT_EQ_U32(sim.rng_state, 1u);
+}
+
 int main(void)
 {
     OW_RUN_TEST(test_bars_and_centre);
     OW_RUN_TEST(test_route_time_and_clip);
     OW_RUN_TEST(test_grab_and_sensors);
     OW_RUN_TEST(test_lock_passes);
+    OW_RUN_TEST(test_recent_hits);
     OW_RUN_TEST(test_full_scope);
     OW_TEST_FINISH("phase4_panel");
 }

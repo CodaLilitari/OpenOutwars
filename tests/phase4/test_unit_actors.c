@@ -691,7 +691,13 @@ static void test_squad_ends(void)
     }
 }
 
-static int32_t g_events;
+static int32_t g_events, g_last_target;
+
+static void on_target(void *user, int32_t index)
+{
+    (void)user;
+    g_last_target = index;
+}
 
 static void on_hit(void *user, int32_t lost)
 {
@@ -711,7 +717,7 @@ static void test_squad_hits(void)
     int i;
     for (r = 0; r < sizeof k_hits / sizeof k_hits[0]; r++) {
         ow_ua_squad *sq = &g_ua.squads[0];
-        const ow_ua_witness told = {on_hit, on_death, sq};
+        const ow_ua_witness told = {on_hit, on_death, sq, NULL};
         const int32_t armor = ow_units_core_stats_get((uint16_t)k_hits[r].type).armor;
         uint32_t seed = 99u, from = 0u;
         CHECK(ow_ua_member_hits(k_hits[r].type), "its members are hit one by one");
@@ -732,12 +738,18 @@ static void test_squad_hits(void)
     for (r = 0; r < 3u; r++) {
         static const int32_t type[3] = {1030, 1060, 100}, lift[3] = {160, 0, 0};
         const ow_ua_squad *sq = &g_ua.squads[0];
-        const ow_ua_witness told = {on_hit, on_death, &g_ua.squads[0]};
+        const ow_ua_witness told = {on_hit, on_death, &g_ua.squads[0], on_target};
         uint32_t seed = 1u;
         squad_in_sight(type[r], 1, 0);
+        g_last_target = -1;
         g_events = 0;
         CHECK(ow_ua_member_damage(&g_ua, 0, 0, 21, 1, 1, 1, &seed, &told) == 0 && g_events == 0 && sq->living == 1 &&
               (sq->m[0].hy.pos[2] - k_home[2]) / 160 * 160 == lift[r], "invulnerable");
+        CHECK(g_last_target == sq->first_actor && g_last_target >= 0, "the HUD sees a hit before immunity");
+        g_ua.squads[0].escort = 1;
+        g_last_target = -1;
+        (void)ow_ua_member_damage(&g_ua, 0, 0, 21, 1, 1, 1, &seed, &told);
+        CHECK(g_last_target == -1, "escort hits do not add a target bar");
     }
 }
 

@@ -17,6 +17,14 @@ struct ow_sim;
 
 enum { OW_PANEL_MARKERS = 20, OW_PANEL_BARS = 5 };
 
+enum { OW_PANEL_HITS = 8, OW_HIT_ACTOR = 0, OW_HIT_STRUCTURE = 1 };
+
+/* Target overlays at 0x6574B8. The sampled position and health are
+ * from the world step, before the actors take their turns. */
+typedef struct ow_panel_hit {
+    int32_t pos[3], width, filled, life, kind, index, height;
+} ow_panel_hit;
+
 typedef struct ow_panel_marker {
     int32_t pos[3], distance;
     int kind, friendly;
@@ -40,10 +48,13 @@ typedef struct ow_panel {
     ow_panel_bar bars[OW_PANEL_BARS]; /* health, armour, two squadmates and fuel */
     ow_panel_shape shapes[2 * OW_PANEL_MARKERS + 1]; /* brackets, radar blips and cross */
     int shape_count, brackets;
+    ow_panel_hit hits[OW_PANEL_HITS];
 } ow_panel;
 
 void ow_panel_reset(ow_panel *panel);
 void ow_panel_begin(ow_panel *panel);
+void ow_panel_note_hit(ow_panel *panel, int kind, int32_t index);
+void ow_panel_health_step(struct ow_sim *sim);
 void ow_panel_route(struct ow_sim *sim);
 void ow_panel_target(ow_panel *panel, const int32_t pos[3]);
 void ow_panel_actor(struct ow_sim *sim, const int32_t pos[3], int32_t signature, int32_t side);

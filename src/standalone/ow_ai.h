@@ -293,6 +293,8 @@ int32_t ow_ai_actor_unit(const ow_sim *sim, int32_t index);
 int32_t ow_ai_squad_wish(const ow_sim *sim, int *cease_fire);
 /* Where the member at that place of the actor table is, alive or not. 0 when
  * there is none. */
+/* 0x438B88 samples the individual actor, including its unraised position. */
+int32_t ow_ai_actor_health(const ow_sim *sim, int32_t index, int32_t pos[3], int32_t *maximum);
 int     ow_ai_actor_pos(const ow_sim *sim, int32_t index, int32_t out[3]);
 /* For a squad whose members the port runs (handled = 1): whether every live
  * member is within radius of nav, as squad_waypoint_tick (0x411808) asks

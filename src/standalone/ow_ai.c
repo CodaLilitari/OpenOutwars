@@ -567,6 +567,12 @@ typedef struct ai_member_ref {
     int member;
 } ai_member_ref;
 
+static void ai_member_target(void *user, int32_t index)
+{
+    const ai_member_ref *who = (const ai_member_ref *)user;
+    ow_panel_note_hit(&who->sim->picture.panel, OW_HIT_ACTOR, index);
+}
+
 static void ai_member_hit(void *user, int32_t lost)
 {
     const ai_member_ref *who = (const ai_member_ref *)user;
@@ -616,7 +622,7 @@ static int32_t ai_hurt_member(ow_sim *sim, uint32_t ui, int member, const ow_ai_
     const uint32_t s = (uint32_t)ctx->actors.by_mis[ui];
     const int invulnerable = sim->units[ui].invulnerable;
     ai_member_ref who = {sim, ui, member};
-    const ow_ua_witness told = {ai_member_hit, ai_member_died, &who};
+    const ow_ua_witness told = {ai_member_hit, ai_member_died, &who, ai_member_target};
     const int32_t lost = ow_ua_member_damage(&ctx->actors, s, member, hit->damage, hit->least, sim->units[ui].armor,
                                invulnerable, &sim->rng_state, &told);
     if (!invulnerable) ow_ai_reset_target_scan(sim, ui); /* 0x4548AD */
@@ -717,6 +723,21 @@ int ow_ai_blast(ow_sim *sim, uint32_t ui, int32_t blast[3], int32_t radius,
         ow_ai_hurt(sim, ui, m, hit);
     }
     return 1;
+}
+
+int32_t ow_ai_actor_health(const ow_sim *sim, int32_t index, int32_t pos[3], int32_t *maximum)
+{
+    const ow_ai_ctx *ctx = sim->ai_ctx;
+    uint32_t s;
+    const ow_ua_member *mb = ctx ? ow_ua_actor(&ctx->actors, index, &s) : NULL;
+    if (mb == NULL || !mb->alive) return 0;
+    memcpy(pos, mb->hy.pos, sizeof mb->hy.pos);
+    if (ow_marine_type(ctx->actors.squads[s].type)) {
+        *maximum = 50;
+        return mb->marine.hp;
+    }
+    *maximum = mb->lab.max_hp;
+    return mb->lab.hp;
 }
 
 int ow_ai_actor_pos(const ow_sim *sim, int32_t index, int32_t out[3])

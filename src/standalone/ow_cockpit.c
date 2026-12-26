@@ -202,6 +202,36 @@ static void sights(const ow_classic *c, const ow_sim *sim)
     }
 }
 
+/* 0x438D54, after the sights. The lower fifth of the lower half of
+ * the view does not accept bars. Each colour is clipped separately. */
+static void health_part(ow_tiles *t, int64_t l, int64_t r, int64_t y, uint16_t colour)
+{
+    if (r <= 0 || l >= OW_SCENE_WIDTH || y <= 0 || y - 4 >= 202.0 + 202.0 * 0.8) return;
+    if (l < 1) l = 1;
+    if (r >= OW_SCENE_WIDTH) r = OW_SCENE_WIDTH - 1;
+    if (l < r) quad(t, colour, (int)l, y > 5 ? (int)y - 4 : 1, (int)r, (int)y, (int)y);
+}
+
+static void health(const ow_classic *c, const ow_panel *p)
+{
+    const ow_mesh_frame *f = &c->scene.frame;
+    int i;
+    for (i = 0; i < OW_PANEL_HITS; i++) {
+        const ow_panel_hit *h = &p->hits[i];
+        int32_t at[3], v[3];
+        int64_t x, y;
+        int j;
+        if (h->life < 1 || h->width <= 0) continue;
+        for (j = 0; j < 3; j++) at[j] = (int32_t)((uint32_t)h->pos[j] + (uint32_t)f->at[j]);
+        ow_col_mat3_mul_vec(f->turned, at, v);
+        if (v[2] < 1 || v[2] > 0x6400) continue;
+        x = 320LL + (int32_t)(320u * (uint32_t)v[0]) / v[2] - h->width / 2;
+        y = 202LL + (int32_t)(202u * (uint32_t)v[1]) / v[2] - (int32_t)(202u * (uint32_t)h->height) / v[2];
+        if (h->filled > 0) health_part(c->tiles, x, x + h->filled, y, rgb(0, 200, 0));
+        if (h->filled < h->width) health_part(c->tiles, x + h->filled, x + h->width, y, rgb(200, 0, 0));
+    }
+}
+
 /* 0x4424E0 in software mode. Render the complete panel each time so
  * a first capture after many headless updates is self-contained. */
 void ow_classic_cockpit(const ow_classic *c, const ow_sim *sim, uint16_t *pixels)
@@ -246,4 +276,5 @@ void ow_classic_cockpit(const ow_classic *c, const ow_sim *sim, uint16_t *pixels
     for (i = 5; i < (int)OW_DPC_HUD_PANEL_COUNT; i++)
         sprite(t, &art->panels[i], offset, pieces[i][0], pieces[i][1], pieces[i][2], pieces[i][3]);
     sights(c, sim);
+    health(c, p);
 }

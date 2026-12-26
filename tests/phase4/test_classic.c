@@ -130,6 +130,23 @@ static void test_cockpit(void)
     OW_ASSERT_EQ_U32(fb[468 * 640 + 602], 0x3333u);
     OW_ASSERT_EQ_U32(fb[467 * 640 + 603], 0x3333u);
     OW_ASSERT_EQ_U32(fb[100 * 640 + 100], 0x3333u);
+    /* A target at the centre. At 70% of 16 dots the last five are red. */
+    {
+        ow_panel_hit *h = &p->hits[0];
+        int j;
+        for (j = 0; j < 9; j++) c->scene.frame.turned[j] = j % 4 ? 0 : 4096;
+        h->life = 3;
+        h->pos[2] = 2020;
+        h->width = 16;
+        h->filled = 11;
+        ow_classic_cockpit(c, &sim, fb);
+        OW_ASSERT_EQ_U32(fb[198 * 640 + 311], 0x3333u);
+        OW_ASSERT_EQ_U32(fb[198 * 640 + 312], 0x0640u);
+        OW_ASSERT_EQ_U32(fb[201 * 640 + 322], 0x0640u);
+        OW_ASSERT_EQ_U32(fb[201 * 640 + 323], 0xC800u);
+        OW_ASSERT_EQ_U32(fb[201 * 640 + 327], 0xC800u);
+        OW_ASSERT_EQ_U32(fb[202 * 640 + 327], 0x3333u);
+    }
     /* Number every texel by its row. The moving layer can cover the base,
      * and the two shifted view flags leave the final tile without the
      * horizontal edge mask. Check both sides of the join. */

@@ -479,6 +479,12 @@ int32_t ow_ai_squad_wish(const ow_sim *sim, int *cease_fire)
     return OW_ORD_ESCORT;
 }
 
+int32_t ow_ai_actor_health(const ow_sim *sim, int32_t index, int32_t pos[3], int32_t *maximum)
+{
+    (void)sim; (void)index; (void)pos; (void)maximum;
+    return 0;
+}
+
 int ow_ai_actor_pos(const ow_sim *sim, int32_t index, int32_t out[3])
 {
     (void)sim; (void)index; (void)out;

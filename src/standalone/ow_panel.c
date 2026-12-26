@@ -27,6 +27,62 @@ void ow_panel_begin(ow_panel *p)
     p->shape_count = p->brackets = 0;
 }
 
+/* 0x438B00. Refresh an existing target, otherwise take the last free
+ * slot. The order matters when two bars cover the same pixels. */
+void ow_panel_note_hit(ow_panel *p, int kind, int32_t index)
+{
+    ow_panel_hit *available = NULL;
+    int i;
+    if (index < 0) return;
+    for (i = 0; i < OW_PANEL_HITS; i++) {
+        ow_panel_hit *h = &p->hits[i];
+        if (h->life <= 0) {
+            available = h;
+        } else if (h->kind == kind && h->index == index) {
+            h->life = 120;
+            return;
+        }
+    }
+    if (available != NULL) {
+        available->kind = kind;
+        available->index = index;
+        available->life = 120;
+    }
+}
+
+/* 0x438B88, called at 0x433FAC between the shots and the doors. */
+void ow_panel_health_step(ow_sim *sim)
+{
+    int i;
+    for (i = 0; i < OW_PANEL_HITS; i++) {
+        ow_panel_hit *h = &sim->picture.panel.hits[i];
+        int32_t hp = 0, max_hp = 0;
+        if (h->life < 1) continue;
+        h->life -= sim->clock.dt_ticks;
+        if (h->life < 0) h->life = 0;
+        if (h->kind == OW_HIT_ACTOR) {
+            hp = ow_ai_actor_health(sim, h->index, h->pos, &max_hp);
+            h->height = 192;
+        } else if (h->kind == OW_HIT_STRUCTURE && (uint32_t)h->index < OW_STRUCT_SLOTS) {
+            const ow_struct_slot *s = &sim->structures.slots[h->index];
+            hp = s->hp;
+            max_hp = s->max_hp;
+            memcpy(h->pos, s->pos, sizeof h->pos);
+            h->height = s->radius;
+        }
+        if (hp <= 0 || max_hp <= 0) {
+            h->life = 0;
+        } else if (max_hp >= 32 && max_hp <= 128) {
+            h->width = max_hp / 2;
+            h->filled = hp / 2;
+        } else {
+            h->width = max_hp < 32 ? 16 : 64;
+            h->filled = (int32_t)(((double)h->width / max_hp) * hp);
+            if (h->filled > h->width) h->filled = h->width;
+        }
+    }
+}
+
 /* hud_compass_marker_push (0x43EBE4). The radar and the brackets receive
  * identical lists. While there is room each index starts at slot zero. Only
  * after a replacement does the game search all twenty slots again. */

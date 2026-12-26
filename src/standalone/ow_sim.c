@@ -1184,6 +1184,7 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
 
         /* Phase A: Pre-player world objects & projectiles (0x4A9888) */
         combat_handled = ow_combat_step_world_pre(sim, dt_ms);
+        ow_panel_health_step(sim);
         ow_doors_step(sim);
         ow_struct_mover_step(sim);
 
