@@ -579,6 +579,17 @@ static int32_t qn_patience(qn_ctx *x)
     return (200 + (int32_t)(hyr_rand(&x->r) % 100u)) / hyr_dt(x->r.w);
 }
 
+/* 0x476090 and 0x4767D8 (0x447194 and 0x4478DF on Jug).
+ * The turn is a write through the last selected part. Switching to
+ * another part leaves the earlier one in its last orientation. */
+static void qn_write_turn(qn_ctx *x)
+{
+    const unsigned joint = x->q->joint;
+    if (joint == 0 || joint >= 9) return;
+    x->all->turned |= (uint16_t)(1u << joint);
+    memcpy(x->all->angles[joint], x->q->gun, sizeof x->q->gun);
+}
+
 /* The shell opens when she is hurt while her gun is full, and closes again when
  * her time is up and the gun has turned back */
 static void qn_shell(qn_ctx *x)
@@ -602,6 +613,7 @@ static void qn_shell(qn_ctx *x)
         int16_t to[3] = {0x400, 0, 0};
         if (qn_turn(q->gun, to))
             q->mode = QN_CLOSES;
+        qn_write_turn(x);
     }
 }
 
@@ -656,6 +668,7 @@ static void qn_burn(qn_ctx *x)
             x->all->burst = 1;
         } else {
             const int deep = x->all->sunk < QN_DEPTH;
+            x->q->joint = 6; /* 0x4761E4, the remaining head */
             x->all->sunk = hyr_wsub(x->all->sunk, QN_SINKS);
             if (deep)
                 qn_lose_one(c);
@@ -681,10 +694,13 @@ static void qn_aim(qn_ctx *x)
         q->ready = 0;
         return;
     }
+    /* 0x476616 and 0x44771D. The selector index is the part minus one. */
+    q->joint = c->l->hp < 30 ? 8 : 3;
     if (q->aimed) {
         q->gun[2] = (int16_t)(q->gun[2] + 5 * hyr_hover_step(c, &c->l->hover[0]));
         q->gun[0] = (int16_t)(q->gun[0] + 5 * hyr_hover_step(c, &c->l->hover[1]));
         ow_body_angles_wrap_i16(q->gun);
+        qn_write_turn(x);
         return;
     }
     for (k = 0; k < 3; k++) {
@@ -696,6 +712,7 @@ static void qn_aim(qn_ctx *x)
     to[1] = 0;
     (void)qn_turn(q->gun, to);
     q->ready = q->aimed = to[0] == q->gun[0] && to[2] == q->gun[2];
+    qn_write_turn(x);
 }
 
 void ow_hy_queen_tick(ow_hy_laborer *l, ow_hy_actor *a, ow_hy_world *w, uint32_t *seed, int32_t scale)

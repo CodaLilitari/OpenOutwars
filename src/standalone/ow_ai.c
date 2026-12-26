@@ -2809,7 +2809,10 @@ static void ai_dress(const ow_ai_ctx *ctx, const ow_ua_squad *sq, const ow_ua_me
         /* 0x416BC3: before his first motion he looks as the last one with his model did */
         if (mb->hy.motion.now == -1 && ow_hy_motion_info(sq->type, 0, &frames, &pace)) return;
         ow_anim_model_show(model, queen ? 2 : 1, pose.motion);
-        if (queen) ow_anim_model_show(model, 4, pose.frame);
+        if (queen) {
+            ow_anim_model_show(model, 4, pose.frame);
+            ow_anim_model_queen(model, &ctx->actors.queens[sq->type == 1270]);
+        }
         ow_anim_model_show(model, queen ? 5 : 2 + pose.motion, pose.frame);
     }
 }

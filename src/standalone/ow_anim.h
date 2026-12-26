@@ -108,6 +108,8 @@ void ow_anim_model_close(ow_anim_model *model);
 /* selector_set (0x4CCBC4): the switch with the id that many after the root's
  * shows that picture, if it has as many. */
 void ow_anim_model_show(ow_anim_model *model, int part, int32_t picture);
+struct ow_hy_queens;
+void ow_anim_model_queen(ow_anim_model *model, const struct ow_hy_queens *state);
 
 /* motion_apply (0x4159AC): how a suit's joints stand, and where the first is */
 void ow_anim_model_pose(ow_anim_model *model, const int16_t pos[3], const int16_t turned[OW_ANIM_JOINTS][3]);

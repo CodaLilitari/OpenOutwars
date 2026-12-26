@@ -2,6 +2,8 @@
  * graphics device. Exercise the actual game/capture path, including reload. */
 #include "../phase3/ow_test.h"
 #include "standalone/ow_classic.h"
+#include "standalone/ow_collide.h"
+#include "standalone/ow_hy_rules.h"
 #include "standalone/ow_game.h"
 #include "standalone/ow_shell.h"
 
@@ -350,6 +352,60 @@ static void test_capture(void)
     OW_ASSERT_EQ_INT(ow_game_capture_frame(game, output, -1, 0, 0, &b), 0);
     OW_ASSERT_STREQ(a.sha256_hex, b.sha256_hex);
 }
+
+static uint32_t queen_word(const uint8_t *p)
+{
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+/* Mission selector tables are one-based. Exercise both installed files
+ * with a synthetic pose, including a model hidden on mission load. */
+static void test_queen_models(void)
+{
+    static const char *const missions[] = {"ANUB05", "jug03"};
+    static const int parts[] = {3, 6, 8};
+    int i, j;
+    if (game == NULL) return;
+    for (i = 0; i < 2; i++) {
+        const int type = i ? 1270 : 1170;
+        const ow_dpc_scene *file;
+        ow_anim_model *model;
+        ow_hy_queens state = {0};
+        ow_sim *sim;
+        uint32_t u;
+        OW_ASSERT_EQ_INT(ow_game_load_mission(game, missions[i], NULL, 1u), 0);
+        (void)ow_game_step(game, 33u);
+        sim = ow_game_sim(game);
+        for (u = 0; u < sim->mission.unit_count && sim->mission.units[u].type_id != type; u++) {}
+        OW_ASSERT(u < sim->mission.unit_count);
+        file = sim->actor_model[u];
+        OW_ASSERT(file != NULL);
+        model = ow_picture_model(sim, file);
+        OW_ASSERT(model != NULL && model->raw != NULL && model->raw != file->raw_data);
+        for (j = 0; j < 3; j++) {
+            const int part = parts[j];
+            const uint32_t off = model->parts[part];
+            uint8_t original[0x34];
+            int32_t matrix[9];
+            int k;
+            OW_ASSERT(off != 0u && off < file->raw_size && file->raw_size - off >= sizeof original);
+            memcpy(original, file->raw_data + off, sizeof original);
+            OW_ASSERT_EQ_INT(original[0], 5);
+            OW_ASSERT_EQ_INT(original[2] + 256 * original[3], type + part);
+            state.turned |= (uint16_t)(1u << part);
+            state.angles[part][0] = (int16_t)(100 * part);
+            state.angles[part][2] = (int16_t)(-141 * part);
+            state.sunk = -320;
+            ow_anim_model_queen(model, &state);
+            ow_anim_model_queen(model, &state);
+            ow_col_angles_to_matrix(state.angles[part], matrix);
+            for (k = 0; k < 9; k++)
+                OW_ASSERT_EQ_U32(queen_word(model->raw + off + 4 + 4 * k), (uint32_t)matrix[k]);
+            OW_ASSERT_EQ_U32(queen_word(model->raw + off + 0x30), part == 6 ? (uint32_t)-320 : 0u);
+            OW_ASSERT(memcmp(original, file->raw_data + off, sizeof original) == 0);
+        }
+    }
+}
 #endif
 
 int main(void)
@@ -361,6 +417,7 @@ int main(void)
     OW_RUN_TEST(test_cockpit);
 #if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
     OW_RUN_TEST(test_capture);
+    OW_RUN_TEST(test_queen_models);
     if (game != NULL) {
         ow_game_destroy(game);
         (void)remove(output);

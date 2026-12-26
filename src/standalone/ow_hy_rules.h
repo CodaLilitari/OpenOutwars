@@ -155,6 +155,8 @@ typedef struct ow_hy_queens {
     int32_t wait;                /* updates until the next cry while she is open */
     int32_t cry;                 /* which of three that will be */
     int32_t sunk;                /* how far that part is from its place, up */
+    uint16_t turned;             /* the parts whose model matrices have been written */
+    int16_t angles[9][3];        /* local angles by part, shared by the class */
 } ow_hy_queens;
 
 struct ow_hy_world {
@@ -332,6 +334,7 @@ typedef struct ow_hy_queen {
     uint8_t aimed;                /* +0x1D4: the gun has once pointed at the target since it opened */
     int32_t open_frames;          /* +0x1A8 */
     int16_t gun[3];               /* +0x1BC: where it points, by her own angles */
+    uint8_t joint;                /* +0x198 points to part 3, 8 or 6. Zero until selected. */
     int32_t muzzle[3];            /* +0x1C8: from her place */
     int32_t stage;                /* what the model shows: 0 whole, 1 and 2 burning, 3 burst */
 } ow_hy_queen;

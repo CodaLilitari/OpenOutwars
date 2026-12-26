@@ -1323,11 +1323,40 @@ static void test_the_steps_of_the_motions(void)
     }
 }
 
+/* Run the same selector nodes as tools/emulate_hydrans.py --queen-poses.
+ * Keep the actor hash independent of the picture, and include the last
+ * transform of a part even while a different one is showing. */
+static uint32_t queen_picture(uint32_t hash)
+{
+    static const int parts[] = {3, 6, 8};
+    static ow_dpc_scene scene_file;
+    static ow_anim_model model;
+    static uint8_t raw[9 * 0x60], source[sizeof raw];
+    int i, j;
+    scene_file.raw_size = sizeof raw;
+    scene_file.raw_data = source;
+    model.raw = raw;
+    model.scene = &scene_file;
+    memcpy(raw, source, sizeof raw);
+    for (i = 0; i < 3; i++) {
+        const uint32_t at = (uint32_t)parts[i] * 0x60u;
+        model.parts[parts[i]] = at;
+        raw[at] = 5; /* TURN */
+    }
+    ow_anim_model_queen(&model, &g_w.ua.queens[g_type == 1270]);
+    for (i = 0; i < 3; i++) {
+        const uint8_t *matrix = raw + model.parts[parts[i]] + 4;
+        for (j = 0; j < 48; j++) hash = (hash ^ matrix[j]) * 0x01000193u;
+    }
+    return hash;
+}
+
 static void test_against_the_original(void)
 {
     changes c;
     int i, n, t;
     for (i = 0; i < (int)(sizeof squad_golden / sizeof squad_golden[0]); i++) {
+        uint32_t picture = 0x811C9DC5u;
         g_type = squad_golden[i].type;
         g_hash = 0x811C9DC5u;
         g_scenes = SCENE_SEED + (uint32_t)g_type; /* other scenes for each class */
@@ -1339,7 +1368,12 @@ static void test_against_the_original(void)
             for (t = 0; t < squad_golden[i].ticks; t++) {
                 pick_changes(&c, &g_w.s);
                 tick(&c);
+                if (ow_hy_queen_type(g_type)) picture = queen_picture(picture);
             }
+        }
+        if (ow_hy_queen_type(g_type)) {
+            const uint32_t expected = g_type == 1170 ? 0x1FA3F75Du : 0xB4AE6D06u;
+            CHECK(picture == expected, "class %d model matrices: 0x%08X", (int)g_type, (unsigned)picture);
         }
         CHECK(g_hash == squad_golden[i].want, "class %d: 0x%08X", (int)g_type, (unsigned)g_hash);
     }

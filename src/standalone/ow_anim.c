@@ -5,6 +5,7 @@
 
 #include "standalone/ow_collide.h"
 #include "standalone/ow_dpc_walk.h"
+#include "standalone/ow_hy_rules.h"
 #include "standalone/ow_unit_setup.h"
 
 #include <stdlib.h>
@@ -222,6 +223,32 @@ void ow_anim_model_show(ow_anim_model *model, int part, int32_t picture)
     const uint32_t node = model->raw != NULL ? model->parts[part] : 0u;
     if (node != 0u && model->raw[node] == SWITCH && picture >= 0 && (uint32_t)picture < an_children(model, node))
         an_show(model, node, picture);
+}
+
+/* A queen has two guns in different stages of her shell and a head
+ * which sinks after the burst. Use the file's own height every time.
+ * Only the model's private copy moves, once per update or capture. */
+void ow_anim_model_queen(ow_anim_model *model, const ow_hy_queens *state)
+{
+    static const int parts[] = {3, 6, 8};
+    int i;
+    if (model->raw == NULL || model->scene == NULL || model->scene->raw_data == NULL) return;
+    for (i = 0; i < 3; i++) {
+        const int part = parts[i];
+        const uint32_t node = model->parts[part];
+        uint8_t *n = an_bytes(model, node, 0x34u);
+        if (node == 0u || n == NULL || n[0] != TURN) continue;
+        if ((state->turned & (1u << part)) != 0u) {
+            int32_t mat[9];
+            int k;
+            ow_col_angles_to_matrix(state->angles[part], mat);
+            for (k = 0; k < 9; k++) an_put32(n + 4 + k * 4, mat[k]);
+        }
+        if (part == 6) {
+            const int32_t base = an_i32(model->scene->raw_data + node + 0x30u);
+            an_put32(n + 0x30, an_add(base, state->sunk));
+        }
+    }
 }
 
 void ow_anim_model_pose(ow_anim_model *model, const int16_t pos[3], const int16_t turned[OW_ANIM_JOINTS][3])
