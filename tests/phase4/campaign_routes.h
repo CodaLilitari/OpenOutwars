@@ -1340,6 +1340,384 @@ static void jug03(void)
     if (sim->units[1].alive || sim->trigger_fire_count[4]) fail("Queen or timer");
 }
 
+static void dead01(void)
+{
+    /* Cross the pit and enter the vent. */
+    fly_to(-1473, 169, 14, 5, 1, 401);
+    fly_to(-1227, 169, 13, 3, 1, 261);
+    walk(-1226, 169, 1.3, 145, 1);
+    walk(-1226, 169, 0.75, 6, 0);
+
+    /* Open the panel and climb into the upper duct. */
+    fire_at(PLACE, 0, 0, FIRE(1), 34, 0, -1226, 207, 13);
+    walk(-1226, 331, 1.3, 239, 1);
+    walk(-1226, 331, 0.75, 6, 0);
+    walk(-1238, 330, 1.3, 69, 1);
+    walk(-1238, 330, 0.75, 6, 0);
+    rest(25);
+    hold(JETS, 132);
+    fly_to(-1144, 330, 159, 3, 1, 203);
+    walk(-1143, 330, 1.3, 69, 1);
+    walk(-1143, 330, 0.75, 6, 0);
+    rest(19);
+
+    /* Engage the first squad from above, then drop into the hold. */
+    walk(-1144, 130, 6, 310, 0);
+    engage(1, 0, FIRE(2) | OW_SIM_ACT_LOCK, 108, 0);
+    engage(1, 1, FIRE(2) | OW_SIM_ACT_LOCK, 60, 0);
+    fly_to(-1035, 5, 79, 5, 7, 172);
+    engage(1, 2, FIRE(3), 98, 0);
+    fly_to(-986, 73, -35, 5, 2, 135);
+    rest(28);
+
+    /* Leave a remote charge and detonate it after backing away. */
+    hold(FIRE(4), 1);
+    hold(0, 49);
+    hold(FIRE(4), 1);
+    rest(22);
+    engage(2, 2, FIRE(2) | OW_SIM_ACT_LOCK, 9, 1);
+    engage(2, 2, FIRE(1), 73, 2);
+
+    /* Fire on the fourth group. Trap the returning patrol with a second charge. */
+    fire_at(MEMBER, 4, 0, FIRE(3), 88, 0, 0, 0, 12);
+    engage(4, 0, PRIMARY, 60, 0);
+    hold(FIRE(4), 1);
+    rest(106);
+    walk(-1098, 115, 0.1, 69, 0);
+    hold(FIRE(4), 1);
+    rest(7);
+
+    /* Cross to the Shredders and switch to flechettes. */
+    walk(-921, 104, 1.3, 244, 1);
+    walk(-921, 104, 0.75, 6, 0);
+    fly_to(-865, 12, -38, 5, 3, 198);
+    walk(-849, -68, 6, 83, 0);
+    engage(3, 1, FIRE(2) | OW_SIM_ACT_LOCK, 12, 0);
+    engage(3, 0, FIRE(1), 60, 4);
+    engage(3, 1, FIRE(1), 60, 2);
+    if (sim->counters[0] != 4 || !sim->structures.slots[0].active ||
+        sim->structures.slots[0].hp <= 0 || sim->trigger_fire_count[10])
+        fail("missing invaders or engine breached");
+}
+
+static void dead02(void)
+{
+    /* The exit rejects us without the dampener. Take the rear shaft. */
+    walk(0, 308, 5, 403, 0);
+    walk(0, -151, 5, 403, 0);
+    walk(45, -254, 5, 403, 0);
+    walk(0, -301, 5, 403, 0);
+    rest(206);
+    walk(16, -245, 5, 240, 0);
+    walk(47, -198, 5, 240, 0);
+    walk(7, -123, 5, 240, 0);
+    walk(0, 30, 5, 240, 0);
+    rest(90);
+
+    /* Drop beside the elevator and collect the dampener. */
+    walk(0, 180, 1.3, 147, 1);
+    walk(0, 180, 0.75, 6, 0);
+    fly_to(0, 166, -824, 5, 1, 156);
+    walk(0, 19, 1.3, 172, 1);
+    walk(0, 19, 0.75, 6, 0);
+    rest(45);
+
+    /* Climb three decks. Reverse thrust and recharge on each landing. */
+    for (int deck = -650; deck <= -300; deck += 175) {
+        walk(0, 186, 6, 178, 0);
+        hold(JETS, 27);
+        send_controls(JETS, 1024, 0);
+        hold(JETS, 53);
+        fly_to(0, 147, deck, 3, 1, 127);
+        rest(315);
+    }
+
+    /* Leave the elevator and climb through the open shaft. */
+    walk(0, 45, 6, 70, 0);
+    hold(JETS, 89);
+    fly_to(0, -20, -193, 3, 1, 111);
+    rest(112);
+    fly_to(0, -268, -190, 5, 1, 248);
+    rest(314);
+
+    /* Climb to the surface and fly over the ambush to the exit. */
+    walk(0, -287, 6, 271, 0);
+    hold(JETS, 19);
+    send_controls(JETS, 1024, 0);
+    hold(JETS, 64);
+    fly_to(0, -264, -21, 3, 1, 144);
+    walk(45, -218, 5, 193, 0);
+    walk(45, -139, 5, 193, 0);
+    walk(0, -77, 5, 193, 0);
+    walk(0, -18, 5, 193, 0);
+    fly_to(0, 310, 37, 5, 14, 285);
+    if (!sim->trigger_fire_count[5] || !sim->trigger_fire_count[4] ||
+        sim->counters[0] != 11 || sim->counters[1] != 10)
+        fail("early exit, dampener or return path");
+}
+
+static void dead03(void)
+{
+    /* Start with the wings already open. Fold them above the south sink. */
+    rest(1590);
+    hold(OW_SIM_ACT_GLIDER, 1);
+    fly_to(141, -1020, 26, 5, 6, 403);
+    fire_at(STRUCTURE, 1, 0, PRIMARY, 177, 0, 0, 0, 0);
+
+    /* Glide under the spoke. Follow the wall for a shot at the eastern sink. */
+    walk(350, -980, 6, 222, 0);
+    move_to(1180, -436, 0, 6, 0, 27, 0, 0, JETS);
+    hold(OW_SIM_ACT_GLIDER, 1);
+    send_controls(JETS, 0, 317);
+    hold(JETS, 189);
+    send_controls(0, 0, -267);
+    hold(0, 91);
+    hold(OW_SIM_ACT_GLIDER, 1);
+    fly_to(1123, -554, 237, 5, 8, 198);
+    walk(789, -664, 5, 170, 0);
+    walk(769, -599, 5, 170, 0);
+    walk(791, -510, 5, 170, 0);
+    walk(818, -443, 5, 170, 0);
+    walk(972, -402, 5, 170, 0);
+    walk(1041, -388, 5, 135, 0);
+    walk(1111, -414, 5, 135, 0);
+    walk(1114, -470, 6, 120, 0);
+    fire_at(STRUCTURE, 4, 0, PRIMARY, 116, 0, 0, 0, 32);
+
+    /* Reach the northern island and fire from the ridge. */
+    walk(1106, -414, 5, 245, 0);
+    walk(1050, -391, 5, 245, 0);
+    walk(812, -413, 5, 245, 0);
+    walk(816, -330, 5, 245, 0);
+    walk(943, 189, 6, 607, 0);
+    move_to(860, 505, 0, 6, 0, 23, 0, 0, JETS);
+    hold(OW_SIM_ACT_GLIDER, 1);
+    send_controls(JETS, 0, 47);
+    hold(JETS, 75);
+    rest(31);
+    hold(OW_SIM_ACT_GLIDER, 1);
+    fly_to(848, 498, 260, 3, 1, 182);
+    walk(785, 659, 6, 190, 0);
+    fire_at(STRUCTURE, 2, 0, PRIMARY, 108, 0, 0, 0, 54);
+
+    /* Stay ahead of the pursuit and cross to the northwest. */
+    move_to(114, 1094, 0, 6, 0, 30, 0, 0, JETS);
+    hold(OW_SIM_ACT_GLIDER, 1);
+    send_controls(JETS, 0, 57);
+    hold(JETS, 74);
+    send_controls(0, 0, -130);
+    hold(0, 168);
+    hold(OW_SIM_ACT_GLIDER, 1);
+    fly_to(82, 1060, 216, 5, 22, 176);
+    rest(266);
+    move_to(-559, 785, 0, 6, 0, 27, 0, 0, JETS);
+    hold(OW_SIM_ACT_GLIDER, 1);
+    send_controls(JETS, 0, -146);
+    hold(JETS, 104);
+    rest(85);
+    hold(OW_SIM_ACT_GLIDER, 1);
+    fly_to(-545, 793, 43, 5, 7, 280);
+    fire_at(STRUCTURE, 0, 0, PRIMARY, 107, 0, 0, 0, 41);
+    rest(203);
+
+    /* Climb to the last island and skirt the barrier. */
+    move_to(-1039, 128, 0, 6, 0, 23, 0, 0, JETS);
+    hold(OW_SIM_ACT_GLIDER, 1);
+    send_controls(JETS, 0, 321);
+    hold(JETS, 212);
+    send_controls(0, 0, -334);
+    hold(0, 110);
+    hold(OW_SIM_ACT_GLIDER, 1);
+    fly_to(-997, 147, 239, 5, 9, 216);
+    rest(23);
+    walk(-939, -214, 5, 380, 0);
+    walk(-796, -381, 5, 380, 0);
+    walk(-751, -434, 5, 380, 0);
+    walk(-713, -508, 5, 380, 0);
+    walk(-692, -615, 5, 380, 0);
+    walk(-739, -655, 5, 380, 0);
+    fire_at(STRUCTURE, 3, 0, PRIMARY, 111, 0, 0, 0, 35);
+
+    /* Double back for an unobstructed run at the cannon. */
+    walk(-688, -609, 5, 291, 0);
+    walk(-720, -478, 5, 291, 0);
+    walk(-775, -408, 5, 291, 0);
+    walk(-979, -311, 5, 291, 0);
+    walk(-1247, -203, 5, 291, 0);
+    rest(39);
+
+    /* Pull up steeply. Pulse the jets to crest the vent, then level out. */
+    move_to(0, 14, 0, 6, 0, 18, 0, 0, JETS);
+    hold(OW_SIM_ACT_GLIDER, 1);
+    send_controls(JETS, 0, 853);
+    hold(JETS, 127);
+    for (int pulse = 0; pulse < 53; ++pulse) {
+        hold(JETS, 5);
+        rest(12);
+    }
+    send_controls(JETS, 0, -898);
+    hold(JETS, 64);
+    rest(442);
+    if (sim->counters[0] != 0 || sim->trigger_fire_count[1] != 5 ||
+        !sim->trigger_fire_count[3] || !sim->trigger_fire_count[8])
+        fail("heat sinks or vent approach");
+}
+
+static void dead04(void)
+{
+    /* Fire between jet bursts. Break two panels on each level before descending. */
+    fly_to(-147, -275, 5641, 3, 1, 223);
+    fire_at(STRUCTURE, 31, 0, FIRE(1), 12, 0, 0, 0, 0);
+    hold(JETS, 23);
+    fire_at(STRUCTURE, 32, 0, FIRE(1), 16, 0, -4, 0, 0);
+    hold(JETS, 19);
+    hold(OW_SIM_ACT_STRAFE_RIGHT | OW_SIM_ACT_BACK, 71);
+    rest(246);
+
+    /* Cross the gap, brake above the second field and land on the lower rim. */
+    walk(-121, -229, 6, 73, 0);
+    rest(96);
+    fly_to(-121, -229, 4627, 3, 1, 189);
+    fire_at(STRUCTURE, 26, 0, FIRE(1), 12, 0, 0, 0, 0);
+    hold(JETS, 24);
+    fire_at(STRUCTURE, 27, 0, FIRE(1), 16, 0, -4, 0, 0);
+    hold(JETS, 19);
+    hold(OW_SIM_ACT_STRAFE_RIGHT | OW_SIM_ACT_FORWARD, 128);
+    rest(43);
+    hold(JETS, 41);
+    rest(281);
+
+    /* Use the third and fourth pairs of panels facing the same way. */
+    fly_to(-146, -238, 3605, 3, 1, 235);
+    fire_at(STRUCTURE, 21, 0, FIRE(1), 12, 0, 0, 0, 0);
+    hold(JETS, 24);
+    fire_at(STRUCTURE, 22, 0, FIRE(1), 16, 0, -4, 0, 0);
+    hold(JETS, 19);
+    hold(OW_SIM_ACT_STRAFE_LEFT | OW_SIM_ACT_BACK, 110);
+    rest(51);
+    hold(JETS, 40);
+    rest(264);
+    fly_to(-146, -238, 2582, 3, 1, 256);
+    fire_at(STRUCTURE, 16, 0, FIRE(1), 12, 0, 0, 0, 0);
+    hold(JETS, 24);
+    fire_at(STRUCTURE, 17, 0, FIRE(1), 16, 0, -4, 0, 0);
+    hold(JETS, 19);
+    hold(OW_SIM_ACT_STRAFE_RIGHT | OW_SIM_ACT_BACK, 102);
+    rest(62);
+    hold(JETS, 29);
+    rest(121);
+
+    /* Hop across the lip to the health pickup. Save four shots for the last two fields. */
+    fly_to(-18, -372, 1799, 2, 3, 120);
+    rest(120);
+    fly_to(-146, -238, 1560, 3, 1, 235);
+    fire_at(STRUCTURE, 11, 0, FIRE(1), 12, 0, 0, 0, 0);
+    hold(JETS, 24);
+    fire_at(STRUCTURE, 12, 0, FIRE(1), 16, 0, -4, 0, 0);
+    hold(JETS, 19);
+    hold(OW_SIM_ACT_STRAFE_LEFT | OW_SIM_ACT_BACK, 105);
+    rest(42);
+    hold(JETS, 35);
+    rest(231);
+    fly_to(-146, -238, 537, 3, 1, 256);
+    fire_at(STRUCTURE, 6, 0, FIRE(1), 12, 0, 0, 0, 0);
+    hold(JETS, 24);
+    fire_at(STRUCTURE, 7, 0, FIRE(1), 16, 0, 0, 0, 0);
+    hold(JETS, 19);
+
+    /* Drop to the ring and reverse on the way down to the console deck. */
+    hold(OW_SIM_ACT_STRAFE_RIGHT, 93);
+    rest(339);
+    walk(0, 0, 6, 116, 0);
+    hold(OW_SIM_ACT_BACK, 31);
+    fly_to(-721, -221, -1516, 4, 1, 493);
+
+    /* Collect ammunition, armor and health before approaching the console. */
+    walk(-699, -221, 1.3, 145, 1);
+    walk(-699, -221, 0.75, 6, 0);
+    walk(-827, -532, 6, 406, 0);
+    walk(-827, -532, 1.3, 145, 1);
+    walk(-827, -532, 0.75, 6, 0);
+    walk(-768, -1014, 6, 567, 0);
+    walk(-768, -1014, 1.3, 145, 1);
+    walk(-768, -1014, 0.75, 6, 0);
+
+    /* Approach from the side to arm the bomb, then face the inner shaft. */
+    walk(-734, -833, 3, 248, 0);
+    walk(-650, -886, 3, 248, 0);
+    walk(-360, -768, 6, 419, 0);
+    rest(131);
+
+    /* Lead the rail car with plasma and strafe left on the first pass. */
+    engage(2, 0, FIRE(1), 144, 31);
+    engage(2, 0, FIRE(1) | OW_SIM_ACT_STRAFE_LEFT, 285, 40);
+
+    /* Catch the next pass with swarms and rockets before the car gets away. */
+    walk(-41, -775, 6, 559, 0);
+    rest(746);
+    engage(2, 0, FIRE(2) | OW_SIM_ACT_LOCK, 115, 0);
+    engage(2, 0, FIRE(3) | OW_SIM_ACT_STRAFE_LEFT, 212, 58);
+    engage(2, 0, FIRE(2) | OW_SIM_ACT_LOCK, 195, 0);
+    for (int field = 0; field < 6; ++field) {
+        if (sim->trigger_fire_count[9 + field] != 2 || !sim->trigger_fire_count[3 + field])
+            fail("field still up or panel pair missed");
+    }
+    if (!sim->trigger_fire_count[0] || sim->countdown_remaining_us <= 0 ||
+        !sim->trigger_fire_count[18] || sim->units[2].alive)
+        fail("charge or rail car");
+}
+
+static void ia01(void)
+{
+    /* Single Mission exercise. Use the platforms to reach the mine refill. */
+    fly_to(-220, -740, 103, 5, 36, 202);
+    rest(215);
+    fly_to(-217, -605, 155, 5, 34, 214);
+    rest(209);
+    fly_to(-125, -425, 146, 5, 48, 229);
+    rest(218);
+    walk(302, -471, 6, 485, 0);
+    fly_to(438, -490, 123, 5, 35, 222);
+    rest(232);
+    fly_to(591, -550, 104, 5, 34, 212);
+    rest(232);
+    fly_to(692, -440, 103, 2, 36, 194);
+    rest(200);
+    walk(692, -440, 1.3, 145, 1);
+    walk(692, -440, 0.75, 6, 0);
+
+    /* Cross back to the first silo, set a timed charge and leave the blast area. */
+    fly_to(448, -492, 124, 5, 40, 265);
+    rest(266);
+    fly_to(261, -382, 152, 5, 58, 260);
+    rest(244);
+    walk(61, -16, 6, 494, 0);
+    fly_to(38, 26, 222, 3, 62, 161);
+    rest(29);
+    hold(FIRE(4), 1);
+    walk(-135, -57, 6, 226, 0);
+    rest(101);
+
+    /* Use the crest to fire down on the SAM launcher. */
+    walk(-116, 162, 6, 218, 0);
+    walk(-180, 222, 3, 129, 0);
+    fire_at(MEMBER, 4, 0, FIRE(1), 151, 0, 0, 0, 1);
+
+    /* Turn on the pursuing squad, then cross to the last silo and plant the second charge. */
+    walk(-114, 173, 5, 145, 0);
+    walk(-124, 86, 5, 145, 0);
+    engage(0, 0, FIRE(2), 91, 8);
+    for (int i = 0; i < 3; ++i) engage(0, i, FIRE(1), 74, 5);
+    fly_to(-282, -70, 185, 4, 54, 250);
+    rest(33);
+    hold(FIRE(4), 1);
+    walk(-170, 12, 6, 182, 0);
+    rest(201);
+    if (!sim->trigger_fire_count[1] || sim->trigger_fire_count[2] != 2 ||
+        !sim->trigger_fire_count[5] || sim->counters[0] != 2 || sim->counters[1])
+        fail("mine exercise or SAM launcher");
+}
+
 static const route routes[] = {
     {"mik01", 0, 33, mik01},
     {"oasis1", 21, 33, oasis1},
@@ -1362,5 +1740,10 @@ static const route routes[] = {
     {"rag06", 14, 40, rag06},
     {"jug01", 20, 33, jug01},
     {"jug02", 14, 33, jug02},
-    {"jug03", 1, 33, jug03}
+    {"jug03", 1, 33, jug03},
+    {"dead01", 8, 33, dead01},
+    {"dead02", 7, 33, dead02},
+    {"dead03", 7, 33, dead03},
+    {"dead04", 2, 33, dead04},
+    {"ia01", 7, 33, ia01}
 };
