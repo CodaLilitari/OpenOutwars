@@ -1130,12 +1130,15 @@ static void test_campaign_cmp_saves_and_briefings(void)
     OW_ASSERT_EQ_U32(s1.completed_mask, 1u);
     OW_ASSERT_EQ_INT(s1.mission_scores[0], 1500);
 
+    s1.custom_loadout = 1;
     OW_ASSERT_EQ_INT(ow_campaign_advance_on_victory(&s1, &cmp, 1u, 2250), 2);
+    OW_ASSERT_EQ_INT(s1.custom_loadout, 0);
     OW_ASSERT_EQ_U32(s1.current_mission, 2u);
     OW_ASSERT_EQ_U32(s1.unlocked_tech, 2u);
     OW_ASSERT_EQ_U32(s1.completed_mask, 3u);
     s1.suit_class = 3;
     s1.gender     = 1;
+    s1.custom_loadout = 1;
     s1.weapons[0] = 0; s1.weapons[1] = 17; s1.weapons[2] = 3; s1.weapons[3] = 2; s1.weapons[4] = 9;
     s1.squadmates[0] = 2; s1.squadmates[1] = 4; s1.squadmates[2] = -1;
     s1.difficulty = 2;
@@ -1150,6 +1153,7 @@ static void test_campaign_cmp_saves_and_briefings(void)
     OW_ASSERT_EQ_U32(s2.unlocked_tech, 2u);
     OW_ASSERT_EQ_INT(s2.suit_class, 3);
     OW_ASSERT_EQ_INT(s2.gender, 1);
+    OW_ASSERT_EQ_INT(s2.custom_loadout, 1);
     OW_ASSERT_EQ_INT(s2.weapons[1], 17);
     OW_ASSERT_EQ_INT(s2.squadmates[1], 4);
     OW_ASSERT_EQ_INT(s2.difficulty, 2);
@@ -2102,6 +2106,11 @@ static void test_real_gog_campaign_and_all_40_missions(void)
             OW_ASSERT_EQ_INT(ow_campaign_load_briefing(vfs, stem, kind, btxt, sizeof(btxt)), 0);
             OW_ASSERT(strlen(btxt) > 10u);
             OW_ASSERT(strcmp(btxt, undef_txt[kind]) != 0);
+        }
+        for (kind = OW_BRIEF_WON_OBJECTIVES; kind <= OW_BRIEF_LOST_OBJECTIVES; ++kind) {
+            char report[4096];
+            OW_ASSERT_EQ_INT(ow_campaign_load_briefing(vfs, stem, kind, report, sizeof report), 0);
+            OW_ASSERT(report[0] != 0);
         }
     }
     ow_vfs_unmount(vfs);

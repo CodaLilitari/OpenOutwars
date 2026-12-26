@@ -44,7 +44,9 @@ typedef enum ow_shell_screen {
     OW_SHELL_SKIRMISH         = 8,
     OW_SHELL_MP_BROWSER       = 9,
     OW_SHELL_OPTIONS          = 10,
-    OW_SHELL_CONTROLS         = 11
+    OW_SHELL_CONTROLS         = 11,
+    OW_SHELL_ENLIST           = 12,
+    OW_SHELL_CINEMATIC        = 13
 } ow_shell_screen;
 
 typedef enum ow_shell_event_type {
@@ -100,6 +102,9 @@ void            ow_shell_shutdown(ow_shell *shell);
 int             ow_shell_is_active(const ow_shell *shell);
 
 ow_shell_screen ow_shell_get_screen(const ow_shell *shell);
+/* Override the campaign profile directory from the main menu, before
+ * entering Solo Campaign. Otherwise use the platform's user save folder. */
+int             ow_shell_set_save_directory(ow_shell *shell, const char *directory);
 
 /* The music that the screen wants (ow_music_of_menus), or OW_MUSIC_SILENCE. A mission
  * has its own, OW_MUSIC_NOT_YET, also while it waits behind the menu that one gets to

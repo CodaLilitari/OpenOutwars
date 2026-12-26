@@ -865,6 +865,7 @@ static void test_offscreen_gl3_mik01_all_modes(void)
 
     ow_game_config_defaults(&cfg);
     cfg.game_dir      = game_dir;
+    cfg.offline = cfg.enable_shell = 1;
     cfg.headless      = 0;
     cfg.offscreen     = 1;
     cfg.enable_audio  = 0;
@@ -872,6 +873,60 @@ static void test_offscreen_gl3_mik01_all_modes(void)
     cfg.renderer_name = "gl3";
     cfg.visual_mode   = OW_VMODE_CLASSIC_D3D;
     OW_ASSERT_EQ_INT(ow_game_create(&cfg, &game), 0);
+    /* The title and briefing must work before the first level loads. */
+    {
+        ow_shell *sh = ow_game_shell(game);
+        ow_shell_event mouse = {0};
+        char state[2048];
+        ow_capture_receipt overview, orders;
+        snprintf(p_menu, sizeof p_menu, "%s/s2_shell_menu.png", cap_dir);
+        OW_ASSERT(sh && !ow_game_sim_const(game)->loaded);
+        OW_ASSERT_EQ_INT(ow_shell_set_save_directory(sh, cap_dir), 0);
+        OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_menu, -1, 640, 480, &r_menu), 0);
+        OW_ASSERT(r_menu.non_black_pct > 25.0f);
+        send_shell_key(sh, game, OW_DIK_RETURN);
+        OW_ASSERT_EQ_INT(ow_shell_get_screen(sh), OW_SHELL_CAMPAIGN);
+        OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_menu, -1, 640, 480, &r_menu), 0);
+        mouse.type = OW_SHELL_EVT_MOUSE_DOWN;
+        mouse.x = 58;
+        mouse.y = 170;
+        OW_ASSERT_EQ_INT(ow_shell_handle_event(sh, game, &mouse), 1);
+        OW_ASSERT(ow_shell_serialize_state_json(sh, state, sizeof state) > 0);
+        OW_ASSERT(strstr(state, "\"save_slot\":6,") != NULL);
+        mouse.y = 355;
+        OW_ASSERT_EQ_INT(ow_shell_handle_event(sh, game, &mouse), 1);
+        OW_ASSERT_EQ_INT(ow_shell_get_screen(sh), OW_SHELL_ENLIST);
+        send_shell_key(sh, game, OW_DIK_W);
+        send_shell_key(sh, game, OW_DIK_S);
+        send_shell_key(sh, game, OW_DIK_BACK);
+        send_shell_key(sh, game, OW_DIK_2);
+        OW_ASSERT(ow_shell_serialize_state_json(sh, state, sizeof state) > 0);
+        OW_ASSERT(strstr(state, "\"pilot\":\"w2\"") != NULL);
+        OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_menu, -1, 640, 480, &r_menu), 0);
+        OW_ASSERT(r_menu.non_black_pct > 25.0f);
+        send_shell_key(sh, game, OW_DIK_ESCAPE);
+        OW_ASSERT_EQ_INT(ow_shell_get_screen(sh), OW_SHELL_CAMPAIGN);
+        send_shell_key(sh, game, OW_DIK_ESCAPE);
+        send_shell_key(sh, game, OW_DIK_DOWN);
+        send_shell_key(sh, game, OW_DIK_RETURN);
+        OW_ASSERT_EQ_INT(ow_shell_get_screen(sh), OW_SHELL_SKIRMISH);
+        send_shell_key(sh, game, OW_DIK_RETURN);
+        OW_ASSERT_EQ_INT(ow_shell_get_screen(sh), OW_SHELL_BRIEFING);
+        OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_menu, -1, 640, 480, &overview), 0);
+        mouse.x = 161;
+        mouse.y = 235;
+        OW_ASSERT_EQ_INT(ow_shell_handle_event(sh, game, &mouse), 1);
+        OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_menu, -1, 640, 480, &orders), 0);
+        OW_ASSERT(strcmp(overview.sha256_hex, orders.sha256_hex) != 0);
+        OW_ASSERT(ow_shell_serialize_state_json(sh, state, sizeof state) > 0);
+        OW_ASSERT(strstr(state, "\"brief_kind\":1,") && strstr(state, "\"campaign_mission\":\"ia01\""));
+        send_shell_key(sh, game, OW_DIK_ESCAPE);
+        OW_ASSERT_EQ_INT(ow_shell_get_screen(sh), OW_SHELL_SKIRMISH);
+        OW_ASSERT(!ow_game_sim_const(game)->loaded);
+        send_shell_key(sh, game, OW_DIK_ESCAPE);
+        OW_ASSERT_EQ_INT(ow_shell_get_screen(sh), OW_SHELL_MAIN_MENU);
+        ow_shell_set_screen(sh, OW_SHELL_IN_GAME);
+    }
     OW_ASSERT_EQ_INT(ow_game_load_mission(game, "Mik01", NULL, 42u), 0);
 
     sim = ow_game_sim(game);

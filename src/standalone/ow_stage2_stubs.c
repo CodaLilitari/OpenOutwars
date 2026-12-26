@@ -801,6 +801,12 @@ int ow_shell_music(const ow_shell *shell)
     return OW_MUSIC_NOT_YET;
 }
 
+int ow_shell_set_save_directory(ow_shell *shell, const char *directory)
+{
+    (void)shell; (void)directory;
+    return -1;
+}
+
 void ow_shell_set_screen(ow_shell *shell, ow_shell_screen screen)
 {
     (void)shell; (void)screen;

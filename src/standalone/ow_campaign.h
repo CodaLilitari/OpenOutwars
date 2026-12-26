@@ -39,7 +39,9 @@ typedef enum ow_briefing_kind {
     OW_BRIEF_MISSION = 0, /* pre-mission briefing .txt */
     OW_BRIEF_ACCEPT  = 1, /* mission accept / orders .txt */
     OW_BRIEF_DEBRIEF = 2, /* victory debrief .txt */
-    OW_BRIEF_FAIL    = 3  /* mission failure debrief .txt */
+    OW_BRIEF_FAIL    = 3, /* mission failure debrief .txt */
+    OW_BRIEF_WON_OBJECTIVES  = 4, /* .da text */
+    OW_BRIEF_LOST_OBJECTIVES = 5  /* .fa text */
 } ow_briefing_kind;
 
 typedef struct ow_cmp_record {
@@ -101,6 +103,7 @@ typedef struct ow_campaign_save {
     int32_t  mission_scores[OW_CMP_MAX_MISSIONS];
     uint32_t total_kills;
     uint32_t total_playtime_s;
+    int32_t  custom_loadout;                   /* edited for current_mission */
 } ow_campaign_save;
 
 /* Parse binary outwars.cmp buffer into ow_cmp_campaign. Returns 0 on success. */
@@ -127,7 +130,7 @@ int ow_campaign_default_save_path(const char *profile_name, char *out_path, size
 int ow_campaign_advance_on_victory(ow_campaign_save *save, const ow_cmp_campaign *cmp,
                                    uint32_t mission_idx, int32_t score);
 
-/* Load mission text (0=briefing, 1=accept, 2=debrief, 3=fail) from VFS.
+/* Load mission text from VFS. See OW_BRIEF_* above.
  * Returns 0 on success, -1 if not found. */
 int ow_campaign_load_briefing(const ow_vfs *vfs, const char *mis_stem, int kind,
                               char *buf, size_t cap);

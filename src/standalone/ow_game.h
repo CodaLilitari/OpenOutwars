@@ -115,6 +115,12 @@ int  ow_game_mount_iso_memory(ow_game *game, const uint8_t *data, size_t size,
 int  ow_game_load_mission(ow_game *game, const char *mission_name,
                           const char *extra_mis_path, uint32_t seed);
 
+/* Apply a selected kit while constructing the player, before starting
+ * effects (including a deployed glider) or choosing player model files. */
+struct ow_campaign_save;
+int ow_game_load_sortie(ow_game *game, const char *mission_name, uint32_t seed,
+                        const struct ow_campaign_save *loadout);
+
 /* Single non-blocking frame tick (shared by desktop loop, headless CLI, MCP, and WASM). */
 int  ow_game_step(ow_game *game, uint32_t dt_ms);
 int  ow_game_step_us(ow_game *game, uint32_t dt_us);

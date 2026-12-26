@@ -9,6 +9,7 @@
 #include "standalone/ow_net_proto.h"
 #include "standalone/ow_render_scene.h"
 #include "standalone/ow_shell.h"
+#include "standalone/ow_campaign.h"
 #include "standalone/ow_unit_actors.h"
 #include "standalone/ow_updater.h"
 #include "vfs/ow_asset_setup.h"
@@ -1320,8 +1321,9 @@ static void game_load_suits(ow_game *game, const ow_mis_mission *mis)
     }
 }
 
-int ow_game_load_mission(ow_game *game, const char *mission_name,
-                         const char *extra_mis_path, uint32_t seed)
+static int game_load_mission(ow_game *game, const char *mission_name,
+                             const char *extra_mis_path, uint32_t seed,
+                             const ow_campaign_save *loadout)
 {
     ow_mis_mission *mis = NULL;
     ow_dpc_scene *dpc = NULL;
@@ -1376,6 +1378,15 @@ int ow_game_load_mission(ow_game *game, const char *mission_name,
         }
     } else {
         goto done;
+    }
+
+    /* Only the in-memory copy used for this deployment changes. Do this
+     * before ow_sim_load so the starting effects run on the chosen kit. */
+    if (loadout != NULL) {
+        if (mis->multiplayer || loadout->suit_class < 0 || loadout->suit_class > 4) goto done;
+        mis->suit = loadout->suit_class;
+        memcpy(mis->weapons, loadout->weapons, sizeof mis->weapons);
+        memcpy(mis->squadmates, loadout->squadmates, sizeof mis->squadmates);
     }
 
     /* Determine display stem */
@@ -1452,7 +1463,10 @@ int ow_game_load_mission(ow_game *game, const char *mission_name,
     if (game->cfg.mp_mode >= 0 && game->cfg.mp_mode <= 5) {
         game->sim.mp_mode = (uint8_t)game->cfg.mp_mode;
     }
-    if (game->cfg.suit_class >= 0 && game->cfg.suit_class <= 4) {
+    if (loadout != NULL) {
+        game->sim.players[game->sim.local_player_slot].combat.gender = loadout->gender != 0;
+        game->sim.player.combat.gender = loadout->gender != 0;
+    } else if (game->cfg.suit_class >= 0 && game->cfg.suit_class <= 4) {
         ow_combat_apply_suit_loadout(&game->sim, game->sim.local_player_slot,
                                      game->cfg.suit_class, 0, game->sim.mission.weapons);
     }
@@ -1497,6 +1511,18 @@ done:
     return rc;
 }
 
+int ow_game_load_mission(ow_game *game, const char *mission_name,
+                         const char *extra_mis_path, uint32_t seed)
+{
+    return game_load_mission(game, mission_name, extra_mis_path, seed, NULL);
+}
+
+int ow_game_load_sortie(ow_game *game, const char *mission_name, uint32_t seed,
+                        const ow_campaign_save *loadout)
+{
+    return game_load_mission(game, mission_name, NULL, seed, loadout);
+}
+
 int ow_game_step(ow_game *game, uint32_t dt_ms)
 {
     return ow_game_step_us(game, dt_ms > 200u ? 200000u : dt_ms * 1000u);
@@ -1527,7 +1553,9 @@ int ow_game_step_us(ow_game *game, uint32_t dt_us)
         shell_blocks_sim = (ow_shell_get_screen(game->shell) != OW_SHELL_IN_GAME);
     }
 
-    if (game->sim.loaded && !shell_blocks_sim) {
+    /* Hold the result frame during the shell's debrief delay. */
+    if (game->sim.loaded && !shell_blocks_sim &&
+        (!shell_active || game->sim.mission_result == OW_MISSION_RUNNING)) {
         /* A mission's first update comes before the frame clock has seen any
          * time pass (0x4CC38C, at the end of a frame), with the two ticks that
          * it starts with. */
@@ -2095,7 +2123,7 @@ int ow_game_capture_frame(ow_game *game, const char *out_png,
     int rc = -1;
     int used_renderer = 0;
 
-    if (game == NULL || !game->sim.loaded || out_png == NULL || out_png[0] == '\0') {
+    if (game == NULL || (!game->sim.loaded && !ow_game_in_menu(game)) || out_png == NULL || out_png[0] == '\0') {
         return -1;
     }
     if (width < 0 || height < 0 ||

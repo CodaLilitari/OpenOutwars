@@ -117,3 +117,59 @@ the first arrival, while this route also checks that all three engineers
 survived. Jug03 ends on the Queen's death. Dead04 starts its timer at the
 console and ends on the rail car's destruction. Neither mission has a
 further player-controlled extraction after that victory trigger.
+
+## Playing through the front end
+
+Choose **Solo Campaign**, choose a slot, then **New Game**. Classic uses
+the eight rows in the ship display. Click a row or use Left and Right.
+Enhanced has a slot selector. Type a name or keep the default and press
+Enter. Starting over in an occupied slot needs a second confirmation.
+Use **Resume Game** to pick up at the start of the saved mission.
+
+The profile records victories, score, kills, play time, technology and
+the selected equipment for the current mission. Each slot has its own
+`campaign-N.json` in the directory selected by
+[`ow_campaign_default_save_path`](../src/standalone/ow_campaign.c)
+(`%APPDATA%/OpenOutwars/saves` on Windows). These are OpenOutwars
+profiles. They do not import the retail executable's saves. Progress is
+saved on starting a campaign, accepting changed equipment and winning.
+Restart and retry reload the mission with the current equipment.
+The completed slot can replay the finale without earning a second credit.
+
+**Overview** and **Objectives** display the mission text and its
+`a.txt` companion. Page Up, Page Down or the mouse wheel scroll long
+orders. The debrief combines the `d.txt` and `da.txt` pages on a win
+or `f.txt` and `fa.txt` on failure. The Classic **OK** button continues
+after victory or retries on failure. Escape backs out to the menus.
+The separate **Single Mission** menu starts on IA01.
+
+### Reproducing the campaign run
+
+Run the following from the build tree with the same `OW_TEST_GAME_DIR`
+as above. The last argument is an existing writable scratch directory.
+The [driver](../tests/phase4/campaign_story.h) creates a new private
+subdirectory and points every test instance there. A successful run
+removes it. A failed run leaves the save available for inspection.
+
+```text
+test_campaign_play --story .
+test_campaign_play --enhanced .
+```
+
+The two runs exercise Classic Software with retail SPT controls and
+Enhanced with the built-in controls. Each generates fresh input tapes
+in a separate game, then opens the main menu with no mission loaded.
+Only keyboard events select the campaign, enter a pilot name, accept
+equipment and advance the story. The test restarts Mik01 from Pause,
+checks the explicit Save action, exits after Oasis7, Rag06 and Dead03,
+recreates the game each time, cancels a replacement and resumes from
+disk. It loses a Jug01 objective while the pilot is alive and retries.
+Every result must agree with the direct route hash. Every save must
+match the pilot, exact mission mask, next index and technology. Dead04
+returns to the main menu and IA01 must leave the completed save intact.
+
+This checks the shell and simulation together with drawing and sound
+disabled. [The GL3 test](../tests/phase4/test_render_shell.c) separately
+captures pre-mission screens, selects the sixth slot with the mouse,
+edits a name, cancels, and switches IA01 from Overview to Objectives.
+Neither test attests to real-time human play or movie playback.

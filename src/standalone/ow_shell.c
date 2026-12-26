@@ -4,10 +4,10 @@
  * quads + RGB565 beveled military-tactical panels & vga8x8.fnt bitmap text,
  * with built-in 8x8 ASCII fallback glyphs before retail assets are mounted).
  *
- * Covers all 11 ow_shell_screen states with keyboard, mouse, and gamepad control:
+ * Front-end screens with keyboard, mouse, and gamepad control:
  *   0  FIRST_RUN_ASSETS  (Folder / ISO / ZIP / GOG Setup .exe picker & auto-detect)
  *   1  MAIN_MENU         (shelldb/MAIN.SPT aware)
- *   2  CAMPAIGN          (all 26 outwars.cmp missions + tech/unlocks + ia01)
+ *   2  CAMPAIGN          (26 outwars.cmp missions + profile slots)
  *   3  LOADOUT           (5 marine suits + gender + 5 weapon slots)
  *   4  BRIEFING          (scrollable mission briefing .txt)
  *   5  IN_GAME           (ESC -> Pause, N -> Scoreboard, T -> MP Chat)
@@ -17,6 +17,7 @@
  *   9  MP_BROWSER        (Dropzone Lobby room/table browser + Host/Join + custom .MIS)
  *  10  OPTIONS           (Visual Mode, Resolution/FOV, Audio, Asset Reconfigure)
  *  11  CONTROLS          (how fast the mouse is, what W, A, S and D do, HUD style)
+ *  12  ENLIST            (new pilot and slot replacement)
  */
 
 #include "standalone/ow_shell.h"
@@ -31,6 +32,7 @@
 #include "vfs/ow_asset_setup.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -221,6 +223,10 @@ typedef struct ow_sh_button {
     char    label[96];
 } ow_sh_button;
 
+typedef enum sh_sortie {
+    SH_DIRECT, SH_CAMPAIGN, SH_EXERCISE, SH_SKIRMISH
+} sh_sortie;
+
 struct ow_shell {
     int               active;
     ow_shell_screen   screen;
@@ -231,11 +237,23 @@ struct ow_shell {
     /* Campaign & Loadout state */
     ow_cmp_campaign   campaign;
     int               has_cmp;
+    char              save_directory[OW_PHASE3_PATH_CAP];
     ow_campaign_save  save;
-    uint32_t          campaign_idx;   /* 0..26 */
-    uint32_t          campaign_scroll;
+    ow_campaign_save  kit;
+    ow_campaign_save  slots[OW_CMP_SAVE_SLOTS];
+    int               slot_status[OW_CMP_SAVE_SLOTS]; /* 0 empty, 1 usable, -1 unreadable */
+    uint32_t          slot;
+    uint32_t          campaign_idx;
+    sh_sortie         sortie;
+    char              deployed[64];
+    int               result_seen;
+    char              new_name[21];
+    int               new_gender;
+    int               name_selected;
+    int               confirm_replace;
     int32_t           brief_scroll;
     char              brief_buf[OW_SH_BRIEF_CAP];
+    char              report_buf[OW_SH_BRIEF_CAP];
     char              brief_loaded_stem[64];
     int               brief_loaded_kind;
 
@@ -307,6 +325,8 @@ static const char *sh_screen_name(ow_shell_screen s)
     switch (s) {
     case OW_SHELL_FIRST_RUN_ASSETS: return "first_run_assets";
     case OW_SHELL_MAIN_MENU:        return "main_menu";
+    case OW_SHELL_ENLIST:           return "new_game";
+    case OW_SHELL_CINEMATIC:        return "cinematic";
     case OW_SHELL_CAMPAIGN:         return "campaign";
     case OW_SHELL_LOADOUT:          return "loadout";
     case OW_SHELL_BRIEFING:         return "briefing";
@@ -397,6 +417,8 @@ static void sh_refresh_catalogs(ow_shell *sh, ow_game *game)
 
     sh->skirmish_count = 0u;
     if (vfs != NULL) {
+        if (ow_vfs_exists(vfs, "misn/ia01.mis") == 1)
+            sh_copy_str(sh->skirmish_maps[sh->skirmish_count++], sizeof sh->skirmish_maps[0], "ia01");
         (void)ow_vfs_list_dir(vfs, "netmisn", sh_enum_skirmish_cb, sh);
     }
     if (sh->skirmish_count == 0u) {
@@ -404,18 +426,8 @@ static void sh_refresh_catalogs(ow_shell *sh, ow_game *game)
             sh_copy_str(sh->skirmish_maps[sh->skirmish_count++],
                         sizeof(sh->skirmish_maps[0]), k_default_mp_maps[i]);
         }
-    } else {
-        /* Ensure ia01 is also available in Skirmish if present */
-        int has_ia = 0;
-        for (i = 0u; i < sh->skirmish_count; i++) {
-            if (ow_vfs_stricmp(sh->skirmish_maps[i], "ia01") == 0) has_ia = 1;
-        }
-        if (!has_ia && sh->skirmish_count < OW_SH_MAX_SKIRMISH &&
-            vfs != NULL && ow_vfs_exists(vfs, "misn/ia01.mis") == 1) {
-            sh_copy_str(sh->skirmish_maps[sh->skirmish_count++],
-                        sizeof(sh->skirmish_maps[0]), "ia01");
-        }
     }
+    if (sh->skirmish_idx >= sh->skirmish_count) sh->skirmish_idx = 0;
 }
 
 static const char *sh_campaign_stem(const ow_shell *sh, uint32_t idx)
@@ -431,10 +443,7 @@ static const char *sh_campaign_stem(const ow_shell *sh, uint32_t idx)
 
 static uint32_t sh_campaign_count(const ow_shell *sh)
 {
-    if (sh->has_cmp && sh->campaign.count > 0u) {
-        return (sh->campaign.count < 27u) ? (sh->campaign.count + 1u) : sh->campaign.count;
-    }
-    return 27u;
+    return sh->has_cmp ? sh->campaign.count : 26u;
 }
 
 static void sh_load_briefing_text(ow_shell *sh, ow_game *game, const char *stem, int kind)
@@ -450,13 +459,21 @@ static void sh_load_briefing_text(ow_shell *sh, ow_game *game, const char *stem,
     sh->brief_scroll      = 0;
     sh->brief_buf[0]      = '\0';
 
-    if (vfs != NULL) {
-        if (ow_campaign_load_briefing(vfs, stem, kind, sh->brief_buf, sizeof(sh->brief_buf)) != 0) {
-            (void)ow_briefing_load_vfs(vfs, stem, sh->brief_buf, sizeof(sh->brief_buf));
+    sh->report_buf[0] = 0;
+    if (vfs) {
+        int result = kind == OW_BRIEF_DEBRIEF || kind == OW_BRIEF_FAIL;
+        if (ow_campaign_load_briefing(vfs, stem, kind, sh->brief_buf, sizeof sh->brief_buf) != 0 &&
+            !result)
+            (void)ow_briefing_load_vfs(vfs, stem, sh->brief_buf, sizeof sh->brief_buf);
+        if (result) {
+            int report = kind == OW_BRIEF_DEBRIEF ? OW_BRIEF_WON_OBJECTIVES : OW_BRIEF_LOST_OBJECTIVES;
+            (void)ow_campaign_load_briefing(vfs, stem, report, sh->report_buf, sizeof sh->report_buf);
+            if (!strcmp(sh->brief_buf, sh->report_buf)) sh->report_buf[0] = 0;
+            if (!*sh->brief_buf)
+                sh_copy_str(sh->brief_buf, sizeof sh->brief_buf,
+                            kind == OW_BRIEF_DEBRIEF ? "Mission accomplished." : "Mission failed.");
+            return;
         }
-    }
-    if (sh->brief_buf[0] == '\0' && game != NULL && ow_game_briefing_text(game)[0] != '\0') {
-        sh_copy_str(sh->brief_buf, sizeof(sh->brief_buf), ow_game_briefing_text(game));
     }
     if (sh->brief_buf[0] == '\0') {
         snprintf(sh->brief_buf, sizeof(sh->brief_buf),
@@ -534,26 +551,325 @@ static int sh_apply_asset_source(ow_shell *sh, ow_game *game, const char *path)
     return -1;
 }
 
+/* Solo profiles use an independent file per slot. Filenames never come
+ * from the text entered by the player. Keep the deployed mission separate
+ * from the next checkpoint, including while the debrief is open. */
+static int sh_slot_path(const ow_shell *sh, uint32_t slot, char *path, size_t cap)
+{
+    char stem[32];
+    if (slot >= OW_CMP_SAVE_SLOTS) return -1;
+    snprintf(stem, sizeof stem, "campaign-%u", (unsigned)slot + 1u);
+    if (*sh->save_directory) {
+        int n = snprintf(path, cap, "%s/%s.json", sh->save_directory, stem);
+        return n < 0 || (size_t)n >= cap ? -1 : 0;
+    }
+    return ow_campaign_default_save_path(stem, path, cap);
+}
+
+static int sh_profile_complete(const ow_shell *sh, const ow_campaign_save *profile)
+{
+    uint32_t count = sh->campaign.count;
+    return count && count <= 32 && (profile->completed_mask & (1u << (count - 1))) != 0;
+}
+
+static int sh_read_slot(ow_shell *sh, uint32_t slot)
+{
+    char path[OW_PHASE3_PATH_CAP];
+    ow_campaign_save *p = &sh->slots[slot];
+    uint32_t mask;
+    if (sh_slot_path(sh, slot, path, sizeof path) != 0) return -1;
+    if (ow_campaign_save_load(path, p) != 0) {
+        FILE *fp = fopen(path, "rb");
+        if (!fp && errno == ENOENT) return 0;
+        if (fp) fclose(fp);
+        return -1;
+    }
+    if (p->current_mission >= sh->campaign.count || p->current_mission >= 32) return -1;
+    /* All preceding missions must be complete. Only a finished campaign
+     * also has its current (last) bit set. */
+    mask = (1u << p->current_mission) - 1u;
+    if (p->current_mission + 1 == sh->campaign.count && sh_profile_complete(sh, p))
+        mask |= 1u << p->current_mission;
+    return p->completed_mask == mask ? 1 : -1;
+}
+
+static void sh_select_slot(ow_shell *sh, uint32_t slot)
+{
+    sh->slot = slot;
+    sh->campaign_idx = sh->slot_status[slot] > 0 ? sh->slots[slot].current_mission : 0;
+    sh->status_msg[0] = 0;
+}
+
+static void sh_open_solo(ow_shell *sh, ow_game *game)
+{
+    sh_refresh_catalogs(sh, game);
+    sh->sortie = SH_DIRECT;
+    for (uint32_t i = 0; i < OW_CMP_SAVE_SLOTS; i++)
+        sh->slot_status[i] = sh_read_slot(sh, i);
+    if (sh->slot_status[sh->slot] <= 0) {
+        for (uint32_t i = 0; i < OW_CMP_SAVE_SLOTS; ++i) {
+            if (sh->slot_status[i] > 0) {
+                sh->slot = i;
+                break;
+            }
+        }
+    }
+    sh_select_slot(sh, sh->slot);
+    ow_shell_set_screen(sh, OW_SHELL_CAMPAIGN);
+}
+
+static void sh_cycle_slot(ow_shell *sh, int dir)
+{
+    sh_select_slot(sh, (sh->slot + (dir < 0 ? OW_CMP_SAVE_SLOTS - 1u : 1u)) % OW_CMP_SAVE_SLOTS);
+}
+
+static int sh_checkpoint(ow_shell *sh)
+{
+    char path[OW_PHASE3_PATH_CAP];
+    if (sh->sortie != SH_CAMPAIGN) return -1;
+    if (sh_slot_path(sh, sh->slot, path, sizeof path) != 0 ||
+        ow_campaign_save_write(path, &sh->save) != 0) {
+        snprintf(sh->status_msg, sizeof sh->status_msg, "Could not save slot %u. Check the save folder.",
+                 (unsigned)sh->slot + 1u);
+        return -1;
+    }
+    sh->slots[sh->slot] = sh->save;
+    sh->slot_status[sh->slot] = 1;
+    snprintf(sh->status_msg, sizeof sh->status_msg, "Saved in slot %u", (unsigned)sh->slot + 1u);
+    return 0;
+}
+
+static const ow_cmp_record *sh_record(const ow_shell *sh)
+{
+    return sh->sortie == SH_CAMPAIGN && sh->campaign_idx < sh->campaign.count
+           ? &sh->campaign.records[sh->campaign_idx] : NULL;
+}
+
+static const char *sh_solo_stem(const ow_shell *sh)
+{
+    return sh->sortie == SH_EXERCISE ? "ia01" : sh_campaign_stem(sh, sh->campaign_idx);
+}
+
+static int sh_loadout_available(const ow_shell *sh)
+{
+    const ow_cmp_record *record = sh_record(sh);
+    return !record || record->params[2];
+}
+
+static int sh_default_kit(ow_game *game, const char *stem, ow_campaign_save *kit)
+{
+    char path[128];
+    ow_mis_mission *mis = calloc(1, sizeof *mis);
+    if (!mis) return -1;
+    snprintf(path, sizeof path, "misn/%s.mis", stem);
+    if (ow_mis_load_vfs(ow_game_vfs(game), path, mis) != 0 || mis->multiplayer) {
+        free(mis);
+        return -1;
+    }
+    kit->suit_class = mis->suit;
+    memcpy(kit->weapons, mis->weapons, sizeof kit->weapons);
+    memcpy(kit->squadmates, mis->squadmates, sizeof kit->squadmates);
+    free(mis);
+    return 0;
+}
+
 static void sh_launch_mission(ow_shell *sh, ow_game *game, const char *stem, int is_skirmish)
 {
-    ow_sim *sim;
-    if (sh == NULL || game == NULL || stem == NULL) return;
-    if (ow_game_load_mission(game, stem, NULL, 42u) != 0) {
-        snprintf(sh->status_msg, sizeof(sh->status_msg), "Unable to load mission '%s' (check assets).", stem);
+    int rc;
+    if (!sh || !game || !stem) return;
+    if (is_skirmish) {
+        rc = ow_game_load_mission(game, stem, NULL, 42u);
+    } else {
+        rc = ow_game_load_sortie(game, stem, 42u, &sh->kit);
+    }
+    if (rc != 0) {
+        snprintf(sh->status_msg, sizeof sh->status_msg, "Unable to load mission '%s' (check assets).", stem);
         return;
     }
-    sim = ow_game_sim(game);
-    if (sim != NULL) {
-        if (is_skirmish) {
-            sim->mp_mode = sh->skirmish_mode;
-        }
-        ow_combat_apply_suit_loadout(sim, sim->local_player_slot,
-                                     sh->save.suit_class, sh->save.gender,
-                                     sh->save.weapons);
+    if (is_skirmish) {
+        sh->sortie = SH_SKIRMISH;
+        ow_game_sim(game)->mp_mode = sh->skirmish_mode;
     }
     sh->debrief_delay_ms = 0u;
-    snprintf(sh->status_msg, sizeof(sh->status_msg), "Deployed: %s", stem);
+    sh->result_seen = 0;
+    sh->status_msg[0] = 0;
+    if (stem != sh->deployed) sh_copy_str(sh->deployed, sizeof sh->deployed, stem);
     ow_shell_set_screen(sh, OW_SHELL_IN_GAME);
+}
+
+static void sh_retry(ow_shell *sh, ow_game *game)
+{
+    if (sh->sortie != SH_DIRECT && *sh->deployed) {
+        sh_launch_mission(sh, game, sh->deployed, sh->sortie == SH_SKIRMISH);
+    } else {
+        /* A launch outside the menus can be an external file or a network
+         * session. There may be no VFS path from which to reload it. */
+        ow_sim *sim = ow_game_sim(game);
+        if (sim && sim->loaded) ow_sim_reset(sim, sim->seed);
+        sh->result_seen = 0;
+        sh->debrief_delay_ms = 0;
+        ow_shell_set_screen(sh, OW_SHELL_IN_GAME);
+    }
+}
+
+static void sh_open_armory(ow_shell *sh)
+{
+    sh->spt_loadout_tab = 0;
+    ow_shell_set_screen(sh, OW_SHELL_LOADOUT);
+    sh->selected_idx = 7; /* Accept the current kit. */
+}
+
+static void sh_before_play(ow_shell *sh, ow_game *game)
+{
+    if (sh->sortie == SH_CAMPAIGN && (sh->save.suit_class != sh->kit.suit_class ||
+        sh->save.gender != sh->kit.gender ||
+        memcmp(sh->save.weapons, sh->kit.weapons, sizeof sh->kit.weapons) ||
+        memcmp(sh->save.squadmates, sh->kit.squadmates, sizeof sh->kit.squadmates))) {
+        ow_campaign_save old = sh->save;
+        sh->save = sh->kit;
+        sh->save.custom_loadout = 1;
+        if (sh_checkpoint(sh) != 0) {
+            sh->save = old;
+            return;
+        }
+    }
+    sh_launch_mission(sh, game, sh_solo_stem(sh), 0);
+}
+
+static void sh_after_brief(ow_shell *sh, ow_game *game)
+{
+    if (sh_loadout_available(sh)) sh_open_armory(sh);
+    else sh_before_play(sh, game);
+}
+
+static void sh_brief_or_play(ow_shell *sh, ow_game *game)
+{
+    const ow_cmp_record *record = sh_record(sh);
+    if (record && !record->params[0]) {
+        sh_after_brief(sh, game);
+    } else {
+        sh_load_briefing_text(sh, game, sh_solo_stem(sh), OW_BRIEF_MISSION);
+        ow_shell_set_screen(sh, OW_SHELL_BRIEFING);
+    }
+}
+
+static void sh_begin_campaign_mission(ow_shell *sh, ow_game *game)
+{
+    sh->sortie = SH_CAMPAIGN;
+    sh->campaign_idx = sh->save.current_mission;
+    sh->kit = sh->save;
+    if ((!sh_loadout_available(sh) || !sh->save.custom_loadout) &&
+        sh_default_kit(game, sh_solo_stem(sh), &sh->kit) != 0) {
+        sh_copy_str(sh->status_msg, sizeof sh->status_msg, "Cannot load mission equipment.");
+        return;
+    }
+    sh->status_msg[0] = 0;
+    sh_brief_or_play(sh, game);
+}
+
+static void sh_resume(ow_shell *sh, ow_game *game)
+{
+    if (sh->slot_status[sh->slot] != 1) {
+        sh_copy_str(sh->status_msg, sizeof sh->status_msg, sh->slot_status[sh->slot] < 0
+            ? "Unable to read this save." : "Empty slot. Select New Game.");
+        return;
+    }
+    sh->save = sh->slots[sh->slot];
+    sh_begin_campaign_mission(sh, game);
+}
+
+static void sh_new_game(ow_shell *sh)
+{
+    if (!sh->has_cmp) {
+        sh_copy_str(sh->status_msg, sizeof sh->status_msg, "The campaign file is missing or invalid.");
+        return;
+    }
+    sh->confirm_replace = 0;
+    sh->name_selected = 1;
+    sh->new_gender = 0;
+    sh_copy_str(sh->new_name, sizeof sh->new_name, "Pilot");
+    sh->status_msg[0] = 0;
+    ow_shell_set_screen(sh, OW_SHELL_ENLIST);
+}
+
+static void sh_enlist(ow_shell *sh, ow_game *game)
+{
+    if (!*sh->new_name) {
+        sh_copy_str(sh->status_msg, sizeof sh->status_msg, "Please enter a pilot name.");
+        return;
+    }
+    if (!sh->confirm_replace && sh->slot_status[sh->slot] != 0) {
+        sh->confirm_replace = 1;
+        snprintf(sh->status_msg, sizeof sh->status_msg, "Replace slot %u? Confirm again to replace it.",
+                 (unsigned)sh->slot + 1u);
+        return;
+    }
+    ow_campaign_save_defaults(&sh->save, sh->new_name);
+    sh->save.gender = sh->new_gender;
+    if (sh_default_kit(game, sh_campaign_stem(sh, 0), &sh->save) != 0) {
+        sh_copy_str(sh->status_msg, sizeof sh->status_msg, "Unable to read the first mission.");
+        return;
+    }
+    sh->sortie = SH_CAMPAIGN;
+    if (sh_checkpoint(sh) != 0) return;
+    sh_begin_campaign_mission(sh, game);
+}
+
+static void sh_start_skirmish(ow_shell *sh, ow_game *game)
+{
+    const char *stem;
+    if (!sh->skirmish_count) return;
+    stem = sh->skirmish_maps[sh->skirmish_idx];
+    if (ow_vfs_stricmp(stem, "ia01") != 0) {
+        sh_launch_mission(sh, game, stem, 1);
+        return;
+    }
+    ow_campaign_save_defaults(&sh->kit, sh->save.profile_name);
+    sh->kit.gender = sh->save.gender;
+    if (sh_default_kit(game, stem, &sh->kit) != 0) {
+        sh_copy_str(sh->status_msg, sizeof sh->status_msg, "Unable to read the exercise.");
+        return;
+    }
+    sh->sortie = SH_EXERCISE;
+    sh_brief_or_play(sh, game);
+}
+
+static void sh_record_result(ow_shell *sh, ow_game *game, const ow_sim *sim)
+{
+    uint32_t idx = sh->campaign_idx;
+    const ow_cmp_record *rec = sh_record(sh);
+    sh->result_seen = 1;
+    if (!rec || sim->mission_result != OW_MISSION_VICTORY ||
+        ow_vfs_stricmp(rec->mission_name, sim->mission_name) != 0 ||
+        sh->save.current_mission != idx || sh_profile_complete(sh, &sh->save)) return;
+    if (ow_campaign_advance_on_victory(&sh->save, &sh->campaign, idx, sim->player.combat.score) < 0)
+        return;
+    sh->save.total_kills += (uint32_t)sim->player.combat.kills;
+    sh->save.total_playtime_s += (uint32_t)(sim->sim_time_us / 1000000u);
+    if (sh->save.current_mission != idx) {
+        /* Keep the victory even when the next mission is missing. On resume
+         * only a kit edited for that mission can override its defaults. */
+        (void)sh_default_kit(game, sh_campaign_stem(sh, sh->save.current_mission), &sh->save);
+    }
+    (void)sh_checkpoint(sh);
+}
+
+static void sh_after_debrief(ow_shell *sh, ow_game *game)
+{
+    const ow_sim *sim = ow_game_sim_const(game);
+    if (sim && sim->loaded && sim->mission_result != OW_MISSION_VICTORY) {
+        sh_retry(sh, game);
+    } else if (sh->sortie == SH_CAMPAIGN && sh->campaign_idx + 1 < sh->campaign.count) {
+        sh_begin_campaign_mission(sh, game);
+    } else {
+        ow_shell_set_screen(sh, OW_SHELL_MAIN_MENU);
+    }
+}
+
+static void sh_save_progress(ow_shell *sh)
+{
+    if (sh->sortie == SH_CAMPAIGN) (void)sh_checkpoint(sh);
+    else sh_copy_str(sh->status_msg, sizeof sh->status_msg, "Only campaign missions use save slots.");
 }
 
 static void sh_push_ui_click_sfx(ow_game *game)
@@ -614,6 +930,7 @@ static int32_t sh_screen_item_count(const ow_shell *sh)
         if (sh->upd_snap.state == OW_UPD_STATE_INSTALLED_RESTART ||
             sh->upd_snap.state == OW_UPD_STATE_MANUAL_REQUIRED) return 7;
         return 6;
+    case OW_SHELL_ENLIST:           return 4;
     case OW_SHELL_CAMPAIGN:         return 5;
     case OW_SHELL_LOADOUT:          return 9;
     case OW_SHELL_BRIEFING:         return 3;
@@ -673,15 +990,14 @@ static void sh_execute_item(ow_shell *sh, ow_game *game, int32_t idx, int dir)
 
     case OW_SHELL_MAIN_MENU:
         if (idx == 0) {
-            sh_refresh_catalogs(sh, game);
-            ow_shell_set_screen(sh, OW_SHELL_CAMPAIGN);
+            sh_open_solo(sh, game);
         } else if (idx == 1) {
             sh_refresh_catalogs(sh, game);
             ow_shell_set_screen(sh, OW_SHELL_SKIRMISH);
         } else if (idx == 2) {
             ow_shell_set_screen(sh, OW_SHELL_MP_BROWSER);
         } else if (idx == 3) {
-            ow_shell_set_screen(sh, OW_SHELL_LOADOUT);
+            sh_open_armory(sh);
         } else if (idx == 4) {
             sh->options_return_screen = OW_SHELL_MAIN_MENU;
             ow_shell_set_screen(sh, OW_SHELL_OPTIONS);
@@ -739,48 +1055,51 @@ static void sh_execute_item(ow_shell *sh, ow_game *game, int32_t idx, int dir)
         break;
 
     case OW_SHELL_CAMPAIGN:
-        if (idx == 0) {
-            uint32_t cnt = sh_campaign_count(sh);
-            if (cnt > 0u) {
-                sh->campaign_idx = (sh->campaign_idx + (uint32_t)(dir >= 0 ? 1 : (int)cnt - 1)) % cnt;
-            }
-        } else if (idx == 1) {
-            sh->save.difficulty = (sh->save.difficulty + (dir >= 0 ? 1 : 2)) % 3;
-        } else if (idx == 2) {
-            ow_shell_set_screen(sh, OW_SHELL_LOADOUT);
-        } else if (idx == 3) {
-            sh_load_briefing_text(sh, game, sh_campaign_stem(sh, sh->campaign_idx), OW_BRIEF_MISSION);
-            ow_shell_set_screen(sh, OW_SHELL_BRIEFING);
-        } else if (idx == 4) {
-            ow_shell_set_screen(sh, OW_SHELL_MAIN_MENU);
+        if (idx == 0) sh_resume(sh, game);
+        else if (idx == 1) sh_new_game(sh);
+        else if (idx == 2) sh_open_armory(sh);
+        else if (idx == 3) sh_cycle_slot(sh, dir);
+        else if (idx == 4) ow_shell_set_screen(sh, OW_SHELL_MAIN_MENU);
+        break;
+
+    case OW_SHELL_ENLIST:
+        if (idx == 0) sh_enlist(sh, game);
+        else if (idx == 1 || idx == 2) {
+            sh->confirm_replace = 0;
+            sh->status_msg[0] = 0;
+            if (idx == 1) sh->new_gender ^= 1;
+            else sh->name_selected = 1;
+            sh->selected_idx = 0;
         }
+        else if (idx == 3) sh_open_solo(sh, game);
         break;
 
     case OW_SHELL_LOADOUT:
         if (idx == 0) {
-            sh->save.suit_class = (sh->save.suit_class + (dir >= 0 ? 1 : 4)) % 5;
+            sh->kit.suit_class = (sh->kit.suit_class + (dir >= 0 ? 1 : 4)) % 5;
         } else if (idx == 1) {
-            sh->save.gender = sh->save.gender ? 0 : 1;
+            sh->kit.gender ^= 1;
         } else if (idx >= 2 && idx <= 6) {
             int slot = idx - 2;
-            int w = sh->save.weapons[slot];
-            w = (w + (dir >= 0 ? 1 : 18)) % 19;
-            sh->save.weapons[slot] = w;
+            int count = slot < 2 ? 9 : slot < 4 ? 3 : 4;
+            sh->kit.weapons[slot] = (sh->kit.weapons[slot] + (dir >= 0 ? 1 : count - 1)) % count;
         } else if (idx == 7) {
-            sh_load_briefing_text(sh, game, sh_campaign_stem(sh, sh->campaign_idx), OW_BRIEF_MISSION);
-            ow_shell_set_screen(sh, OW_SHELL_BRIEFING);
+            if (sh->sortie == SH_DIRECT) ow_shell_set_screen(sh, OW_SHELL_MAIN_MENU);
+            else sh_before_play(sh, game);
         } else if (idx == 8) {
-            ow_shell_set_screen(sh, OW_SHELL_CAMPAIGN);
+            if (sh->sortie == SH_DIRECT) ow_shell_set_screen(sh, OW_SHELL_MAIN_MENU);
+            else sh_brief_or_play(sh, game);
         }
         break;
 
     case OW_SHELL_BRIEFING:
-        if (idx == 0) {
-            sh_launch_mission(sh, game, sh_campaign_stem(sh, sh->campaign_idx), 0);
-        } else if (idx == 1) {
-            ow_shell_set_screen(sh, OW_SHELL_LOADOUT);
+        if (idx == 0) sh_after_brief(sh, game);
+        else if (idx == 1) {
+            int kind = sh->brief_loaded_kind == OW_BRIEF_MISSION ? OW_BRIEF_ACCEPT : OW_BRIEF_MISSION;
+            sh_load_briefing_text(sh, game, sh_solo_stem(sh), kind);
         } else if (idx == 2) {
-            ow_shell_set_screen(sh, OW_SHELL_CAMPAIGN);
+            if (sh->sortie == SH_EXERCISE) ow_shell_set_screen(sh, OW_SHELL_SKIRMISH);
+            else sh_open_solo(sh, game);
         }
         break;
 
@@ -794,11 +1113,7 @@ static void sh_execute_item(ow_shell *sh, ow_game *game, int32_t idx, int dir)
             sh->options_return_screen = OW_SHELL_PAUSE;
             ow_shell_set_screen(sh, OW_SHELL_OPTIONS);
         } else if (idx == 3 && game != NULL) {
-            ow_sim *sim = ow_game_sim(game);
-            if (sim != NULL && sim->loaded) {
-                ow_sim_reset(sim, sim->seed);
-            }
-            ow_shell_set_screen(sh, OW_SHELL_IN_GAME);
+            sh_retry(sh, game);
         } else if (idx == 4) {
             ow_shell_set_screen(sh, OW_SHELL_MAIN_MENU);
         } else if (idx == 5 && game != NULL) {
@@ -807,42 +1122,23 @@ static void sh_execute_item(ow_shell *sh, ow_game *game, int32_t idx, int dir)
         break;
 
     case OW_SHELL_DEBRIEF:
-        if (idx == 0) {
-            const ow_sim *sim = (game != NULL) ? ow_game_sim_const(game) : NULL;
-            if (sim != NULL && sim->mission_result == OW_MISSION_VICTORY) {
-                uint32_t cnt = sh_campaign_count(sh);
-                sh->save.completed_mask |= (sh->campaign_idx < 32u) ? (1u << sh->campaign_idx) : 0u;
-                (void)ow_campaign_advance_on_victory(&sh->save, &sh->campaign,
-                                                     sh->campaign_idx, sim->player.combat.score);
-                if (sh->campaign_idx + 1u < cnt) {
-                    sh->campaign_idx++;
-                }
-                sh_load_briefing_text(sh, game, sh_campaign_stem(sh, sh->campaign_idx), OW_BRIEF_MISSION);
-                ow_shell_set_screen(sh, OW_SHELL_BRIEFING);
-            } else if (game != NULL) {
-                ow_sim *msim = ow_game_sim(game);
-                if (msim != NULL && msim->loaded) ow_sim_reset(msim, msim->seed);
-                ow_shell_set_screen(sh, OW_SHELL_IN_GAME);
-            }
-        } else if (idx == 1 && game != NULL) {
-            ow_sim *msim = ow_game_sim(game);
-            if (msim != NULL && msim->loaded) ow_sim_reset(msim, msim->seed);
-            ow_shell_set_screen(sh, OW_SHELL_IN_GAME);
-        } else if (idx == 2) {
-            ow_shell_set_screen(sh, OW_SHELL_MAIN_MENU);
+        if (idx == 0 && game) sh_after_debrief(sh, game);
+        else if (idx == 1) {
+            if (sh->sortie == SH_CAMPAIGN) sh_save_progress(sh);
+            else sh_retry(sh, game);
         }
+        else if (idx == 2) ow_shell_set_screen(sh, OW_SHELL_MAIN_MENU);
         break;
 
     case OW_SHELL_SKIRMISH:
         if (idx == 0 && sh->skirmish_count > 0u) {
             sh->skirmish_idx = (sh->skirmish_idx + (uint32_t)(dir >= 0 ? 1 : (int)sh->skirmish_count - 1)) %
                                sh->skirmish_count;
-        } else if (idx == 1) {
+        } else if (idx == 1 && sh->skirmish_count &&
+                   ow_vfs_stricmp(sh->skirmish_maps[sh->skirmish_idx], "ia01") != 0) {
             sh->skirmish_mode = (uint8_t)((sh->skirmish_mode + (dir >= 0 ? 1 : 5)) % 6);
         } else if (idx == 2) {
-            if (sh->skirmish_count > 0u) {
-                sh_launch_mission(sh, game, sh->skirmish_maps[sh->skirmish_idx], 1);
-            }
+            sh_start_skirmish(sh, game);
         } else if (idx == 3) {
             ow_shell_set_screen(sh, OW_SHELL_MAIN_MENU);
         }
@@ -1112,8 +1408,8 @@ static void sh_add_button(ow_shell *sh, const uint8_t *font,
 static int sh_item_is_selector(ow_shell_screen screen, int32_t idx)
 {
     switch (screen) {
-    case OW_SHELL_CAMPAIGN:
-        return (idx == 0 || idx == 1);
+    case OW_SHELL_CAMPAIGN: return idx == 3;
+    case OW_SHELL_ENLIST: return idx == 1;
     case OW_SHELL_LOADOUT:
         return (idx >= 0 && idx <= 6);
     case OW_SHELL_PAUSE:
@@ -1233,6 +1529,9 @@ static int sh_sync_spt_screen(ow_shell *sh, ow_game *game)
         (sh->spt.has_bg || sh->spt.screen.control_count > 0u)) {
         sh->spt_loaded_screen = (int)sh->screen;
         sh->spt_loaded_vfs    = vfs;
+        if (sh->screen == OW_SHELL_LOADOUT &&
+            ow_spt_runtime_is_focusable(ow_spt_runtime_find_control(&sh->spt, 301)))
+            sh->spt.focus_id = 301; /* The accept button. Control 4 is the dial. */
         return 1;
     }
 
@@ -1246,6 +1545,10 @@ static int sh_spt_toggle_query(int32_t ctrl_id, void *ctx)
 {
     const ow_shell *sh = (const ow_shell *)ctx;
     if (sh == NULL) return 0;
+    if (sh->screen == OW_SHELL_BRIEFING) {
+        if (ctrl_id == 10) return sh->brief_loaded_kind == OW_BRIEF_MISSION;
+        if (ctrl_id == 11) return sh->brief_loaded_kind == OW_BRIEF_ACCEPT;
+    }
     if (sh->screen == OW_SHELL_LOADOUT) {
         if (ctrl_id == 1) return sh->spt_loadout_tab ? 1 : 0;
         if (ctrl_id == 2) return sh->spt_loadout_tab ? 0 : 1;
@@ -1261,8 +1564,7 @@ static void sh_execute_spt_control(ow_shell *sh, ow_game *game, int32_t ctrl_id,
     switch (sh->screen) {
     case OW_SHELL_MAIN_MENU:
         if (ctrl_id == 100) {
-            sh_refresh_catalogs(sh, game);
-            ow_shell_set_screen(sh, OW_SHELL_CAMPAIGN);
+            sh_open_solo(sh, game);
         } else if (ctrl_id == 101) {
             sh_refresh_catalogs(sh, game);
             ow_shell_set_screen(sh, OW_SHELL_SKIRMISH);
@@ -1277,29 +1579,15 @@ static void sh_execute_spt_control(ow_shell *sh, ow_game *game, int32_t ctrl_id,
         break;
 
     case OW_SHELL_CAMPAIGN:
-        if (ctrl_id == 100) {
-            sh_load_briefing_text(sh, game, sh_campaign_stem(sh, sh->campaign_idx), OW_BRIEF_MISSION);
-            ow_shell_set_screen(sh, OW_SHELL_BRIEFING);
-        } else if (ctrl_id == 101) {
-            sh->spt_loadout_tab = 0;
-            ow_shell_set_screen(sh, OW_SHELL_LOADOUT);
-        } else if (ctrl_id == 102) {
-            ow_shell_set_screen(sh, OW_SHELL_MAIN_MENU);
-        } else if (ctrl_id == 200) {
-            uint32_t cnt = sh_campaign_count(sh);
-            if (cnt > 0u) {
-                sh->campaign_idx = (sh->campaign_idx + (uint32_t)(dir >= 0 ? 1 : (int)cnt - 1)) % cnt;
-                snprintf(sh->status_msg, sizeof(sh->status_msg),
-                         "Campaign mission: %s", sh_campaign_stem(sh, sh->campaign_idx));
-            }
-        }
+        if (ctrl_id == 100) sh_resume(sh, game);
+        else if (ctrl_id == 101) sh_new_game(sh);
+        else if (ctrl_id == 102) ow_shell_set_screen(sh, OW_SHELL_MAIN_MENU);
+        else if (ctrl_id == 200) sh_cycle_slot(sh, dir);
         break;
 
     case OW_SHELL_SKIRMISH:
         if (ctrl_id == 100) {
-            if (sh->skirmish_count > 0u) {
-                sh_launch_mission(sh, game, sh->skirmish_maps[sh->skirmish_idx], 1);
-            }
+            sh_start_skirmish(sh, game);
         } else if (ctrl_id == 101) {
             ow_shell_set_screen(sh, OW_SHELL_MAIN_MENU);
         } else if (ctrl_id == 200 && sh->skirmish_count > 0u) {
@@ -1326,38 +1614,24 @@ static void sh_execute_spt_control(ow_shell *sh, ow_game *game, int32_t ctrl_id,
         break;
 
     case OW_SHELL_LOADOUT:
-        if (ctrl_id == 1) {
-            sh->spt_loadout_tab = 1;
+        if (ctrl_id == 1 || ctrl_id == 2) {
+            sh->spt_loadout_tab = ctrl_id == 1;
             sh->spt_loaded_screen = -1;
-        } else if (ctrl_id == 2) {
-            sh->spt_loadout_tab = 0;
+        } else if (ctrl_id == 3) sh_execute_item(sh, game, 1, dir);
+        else if (ctrl_id == 4) {
+            sh->spt_loadout_tab ^= 1;
             sh->spt_loaded_screen = -1;
-        } else if (ctrl_id == 3) {
-            sh->save.gender = sh->save.gender ? 0 : 1;
-        } else if (ctrl_id == 4) {
-            sh_load_briefing_text(sh, game, sh_campaign_stem(sh, sh->campaign_idx), OW_BRIEF_MISSION);
-            ow_shell_set_screen(sh, OW_SHELL_BRIEFING);
-        } else if (ctrl_id == 301) {
-            ow_shell_set_screen(sh, OW_SHELL_CAMPAIGN);
-        } else if (ctrl_id == 200) {
-            sh->save.suit_class = (sh->save.suit_class + (dir >= 0 ? 1 : 4)) % 5;
-        } else if (ctrl_id >= 100 && ctrl_id <= 104) {
-            int slot = ctrl_id - 100;
-            sh->save.weapons[slot] = (sh->save.weapons[slot] + (dir >= 0 ? 1 : 18)) % 19;
-        }
+        } else if (ctrl_id == 301) sh_execute_item(sh, game, 7, dir);
+        else if (ctrl_id == 200) sh_execute_item(sh, game, 0, dir);
+        else if (ctrl_id >= 100 && ctrl_id <= 104) sh_execute_item(sh, game, ctrl_id - 98, dir);
         break;
 
     case OW_SHELL_BRIEFING:
-        if (ctrl_id == 100 || ctrl_id == 2001) {
-            sh_launch_mission(sh, game, sh_campaign_stem(sh, sh->campaign_idx), 0);
-        } else if (ctrl_id == 101 || ctrl_id == 2002) {
-            ow_shell_set_screen(sh, OW_SHELL_CAMPAIGN);
-        } else if (ctrl_id == 10) {
-            sh->brief_scroll = 0;
-        } else if (ctrl_id == 11) {
-            sh->brief_scroll = 8;
-        } else if (ctrl_id == 15 || ctrl_id == 30) {
-            ow_shell_set_screen(sh, OW_SHELL_LOADOUT);
+        if (ctrl_id == 100 || ctrl_id == 2001) sh_after_brief(sh, game);
+        else if (ctrl_id == 101 || ctrl_id == 2002) sh_execute_item(sh, game, 2, dir);
+        else if (ctrl_id == 10 || ctrl_id == 11) {
+            sh_load_briefing_text(sh, game, sh_solo_stem(sh),
+                                  ctrl_id == 10 ? OW_BRIEF_MISSION : OW_BRIEF_ACCEPT);
         } else if (ctrl_id == 610) {
             sh->brief_scroll += (dir >= 0) ? 2 : -2;
             if (sh->brief_scroll < 0) sh->brief_scroll = 0;
@@ -1368,7 +1642,7 @@ static void sh_execute_spt_control(ow_shell *sh, ow_game *game, int32_t ctrl_id,
         if (ctrl_id == 100) {
             sh_execute_item(sh, game, 0, dir);
         } else if (ctrl_id == 101) {
-            sh_execute_item(sh, game, 1, dir);
+            sh_save_progress(sh);
         } else if (ctrl_id == 610 || ctrl_id == 612) {
             sh->brief_scroll += (dir >= 0) ? 2 : -2;
             if (sh->brief_scroll < 0) sh->brief_scroll = 0;
@@ -1401,39 +1675,70 @@ static void sh_execute_spt_control(ow_shell *sh, ow_game *game, int32_t ctrl_id,
     (void)sh_sync_spt_screen(sh, game);
 }
 
-static void sh_render_spt_listbox_text(const ow_shell *sh, const uint8_t *font,
-                                       const ow_spt_control *lb, const char *text,
-                                       int32_t scroll_lines, uint16_t col)
+/* Word wrap both presentations identically. The caller owns the text.
+ * Consume at least one byte per line even for very narrow windows. */
+static const char *sh_next_row(const char *p, size_t cols, char row[256])
 {
-    int32_t bx, by, bw, bh, cols, max_lines;
-    const char *p;
-    int32_t line_no = 0, drawn = 0;
-
-    if (sh == NULL || lb == NULL || text == NULL) return;
-    bx = (lb->x * sh->fb_w) / 640;
-    by = (lb->y * sh->fb_h) / 480;
-    bw = ((lb->w > 0 ? lb->w : 200) * sh->fb_w) / 640;
-    bh = ((lb->h > 0 ? lb->h : 160) * sh->fb_h) / 480;
-    cols = (bw > 16) ? ((bw - 12) / 8) : 1;
-    max_lines = (bh > 12) ? ((bh - 8) / 10) : 0;
-    p = text;
-
-    while (*p != '\0' && drawn < max_lines) {
-        char row_buf[128];
-        int32_t len = 0;
-        while (*p != '\0' && *p != '\n' && len < cols && len < (int32_t)sizeof(row_buf) - 1) {
-            if (*p != '\r') row_buf[len++] = *p;
-            p++;
-        }
-        if (*p == '\n') p++;
-        row_buf[len] = '\0';
-        if (line_no >= scroll_lines) {
-            sh_fb_text(font, sh->fb, sh->fb_w, sh->fb_h,
-                       bx + 4, by + 4 + drawn * 10, row_buf, col, cols);
-            drawn++;
-        }
-        line_no++;
+    const char *end, *space = NULL;
+    size_t len;
+    if (cols > 255) cols = 255;
+    while (*p == ' ' || *p == '\t') ++p;
+    end = p;
+    while (*end && *end != '\n' && *end != '\r' && (size_t)(end - p) < cols) {
+        if (*end == ' ' || *end == '\t') space = end;
+        ++end;
     }
+    if (*end && *end != ' ' && *end != '\t' && *end != '\n' && *end != '\r' && space)
+        end = space;
+    len = (size_t)(end - p);
+    for (size_t i = 0; i < len; ++i) row[i] = p[i] == '\t' ? ' ' : p[i];
+    row[len] = 0;
+    while (*end == ' ' || *end == '\t') ++end;
+    if (*end == '\r') ++end;
+    if (*end == '\n') ++end;
+    return end;
+}
+
+static int sh_draw_text_box(const ow_shell *sh, const uint8_t *font, const char *text,
+                            int x, int y, int w, int h, int scroll, uint16_t color)
+{
+    const char *p = text;
+    char line[256];
+    int cols = w / 8, rows = h / 10, count = 0;
+    if (!text || cols < 1 || rows < 1) return 0;
+    while (*p) {
+        p = sh_next_row(p, (size_t)cols, line);
+        ++count;
+    }
+    if (scroll > count - rows) scroll = count - rows;
+    if (scroll < 0) scroll = 0;
+    p = text;
+    for (int i = 0; i < scroll + rows && *p; ++i) {
+        p = sh_next_row(p, (size_t)cols, line);
+        if (i >= scroll)
+            sh_fb_text(font, sh->fb, sh->fb_w, sh->fb_h, x, y + (i - scroll) * 10,
+                       line, color, cols);
+    }
+    return scroll;
+}
+
+static int sh_render_spt_listbox_text(const ow_shell *sh, const uint8_t *font,
+                                      const ow_spt_control *lb, const char *text,
+                                      int scroll, uint16_t color)
+{
+    if (!lb) return 0;
+    return sh_draw_text_box(sh, font, text,
+                            lb->x * sh->fb_w / 640 + 4, lb->y * sh->fb_h / 480 + 4,
+                            lb->w * sh->fb_w / 640 - 10, lb->h * sh->fb_h / 480 - 8,
+                            scroll, color);
+}
+
+static void sh_result_text(const ow_shell *sh, const ow_sim *sim, char *buf, size_t size)
+{
+    snprintf(buf, size, "%s\n%s    %lus\nKills %d    Score %d\n\n%s",
+             sim->mission_result == OW_MISSION_VICTORY ? "MISSION ACCOMPLISHED" : "MISSION FAILED",
+             sim->mission_name, (unsigned long)(sim->sim_time_us / 1000000u),
+             (int)sim->player.combat.kills, (int)sim->player.combat.score, sh->report_buf);
 }
 
 static void sh_render_spt_overlays(ow_shell *sh, ow_game *game, const uint8_t *font)
@@ -1450,25 +1755,26 @@ static void sh_render_spt_overlays(ow_shell *sh, ow_game *game, const uint8_t *f
         if (lb != NULL) {
             int32_t bx = (lb->x * sh->fb_w) / 640;
             int32_t by = (lb->y * sh->fb_h) / 480;
-            int32_t bw = ((lb->w > 24 ? lb->w - 24 : 120) * sh->fb_w) / 640;
-            int32_t bh = ((lb->h > 0 ? lb->h : 190) * sh->fb_h) / 480;
-            int32_t max_rows = (bh > 12) ? ((bh - 8) / 12) : 1;
-            uint32_t cnt = sh_campaign_count(sh);
-            uint32_t start = 0u, row;
-            if (sh->campaign_idx >= (uint32_t)max_rows) {
-                start = sh->campaign_idx - (uint32_t)max_rows + 1u;
-            }
-            for (row = 0u; row < (uint32_t)max_rows && start + row < cnt; row++) {
-                uint32_t idx = start + row;
-                const char *stem = sh_campaign_stem(sh, idx);
-                int sel = (idx == sh->campaign_idx);
-                if (sel) {
-                    sh_fb_rect(sh->fb, sh->fb_w, sh->fb_h, bx + 2, by + 3 + (int32_t)row * 12,
-                               bw - 4, 11, c_sel);
+            int32_t bw = lb->w * sh->fb_w / 640;
+            int32_t bh = lb->h * sh->fb_h / 480;
+            for (uint32_t i = 0; i < OW_CMP_SAVE_SLOTS; ++i) {
+                int top = by + i * bh / OW_CMP_SAVE_SLOTS;
+                int rh = bh / OW_CMP_SAVE_SLOTS;
+                const ow_campaign_save *slot = &sh->slots[i];
+                int selected = sh->slot == i;
+                int full = sh->slot_status[i] == 1;
+                if (selected) sh_fb_rect(sh->fb, sh->fb_w, sh->fb_h, bx, top, bw, rh - 1, c_sel);
+                snprintf(line, sizeof line, "%u  %.20s", (unsigned)i + 1u, full ? slot->profile_name :
+                         sh->slot_status[i] ? "Unreadable" : "Empty");
+                sh_fb_text(font, sh->fb, sh->fb_w, sh->fb_h, bx + 4, top + 3, line,
+                           selected ? c_hi : c_txt, (bw - 8) / 8);
+                if (full && rh >= 20) {
+                    if (sh_profile_complete(sh, slot)) sh_copy_str(line, sizeof line, "Complete");
+                    else snprintf(line, sizeof line, "%02u  %s", (unsigned)slot->current_mission + 1u,
+                                  sh_campaign_stem(sh, slot->current_mission));
+                    sh_fb_text(font, sh->fb, sh->fb_w, sh->fb_h, bx + 12, top + rh - 11, line,
+                               c_sub, (bw - 16) / 8);
                 }
-                snprintf(line, sizeof(line), "%s%02u %s", sel ? ">" : " ", (unsigned)(idx + 1u), stem);
-                sh_fb_text(font, sh->fb, sh->fb_w, sh->fb_h,
-                           bx + 4, by + 5 + (int32_t)row * 12, line, sel ? c_hi : c_txt, (bw - 8) / 8);
             }
         }
     } else if (sh->screen == OW_SHELL_SKIRMISH) {
@@ -1498,7 +1804,7 @@ static void sh_render_spt_overlays(ow_shell *sh, ow_game *game, const uint8_t *f
     } else if (sh->screen == OW_SHELL_BRIEFING) {
         const ow_spt_control *lb = ow_spt_runtime_find_control(&sh->spt, 610);
         const ow_spt_control *map_lbl = ow_spt_runtime_find_control(&sh->spt, 2);
-        const char *stem = sh_campaign_stem(sh, sh->campaign_idx);
+        const char *stem = sh_solo_stem(sh);
         if (vfs != NULL && map_lbl != NULL) {
             if (!sh->has_brief_map || ow_vfs_stricmp(sh->brief_map_stem, stem) != 0) {
                 char mpath[128];
@@ -1516,39 +1822,42 @@ static void sh_render_spt_overlays(ow_shell *sh, ow_game *game, const uint8_t *f
                                        map_lbl->x, map_lbl->y, 0, 0, 1);
             }
         }
-        sh_load_briefing_text(sh, game, stem, OW_BRIEF_MISSION);
+        if (ow_vfs_stricmp(sh->brief_loaded_stem, stem) ||
+            (sh->brief_loaded_kind != OW_BRIEF_MISSION && sh->brief_loaded_kind != OW_BRIEF_ACCEPT))
+            sh_load_briefing_text(sh, game, stem, OW_BRIEF_MISSION);
         if (lb != NULL) {
             uint16_t tcol = lb->has_text_rgb
                           ? sh_rgb565(lb->text_rgb[0], lb->text_rgb[1], lb->text_rgb[2])
                           : c_txt;
-            sh_render_spt_listbox_text(sh, font, lb, sh->brief_buf, sh->brief_scroll, tcol);
+            sh->brief_scroll = sh_render_spt_listbox_text(sh, font, lb, sh->brief_buf,
+                                                          sh->brief_scroll, tcol);
         }
     } else if (sh->screen == OW_SHELL_DEBRIEF) {
         const ow_spt_control *lb1 = ow_spt_runtime_find_control(&sh->spt, 610);
         const ow_spt_control *lb2 = ow_spt_runtime_find_control(&sh->spt, 612);
         const ow_sim *sim = (game != NULL) ? ow_game_sim_const(game) : NULL;
-        if (lb1 != NULL) {
-            sh_render_spt_listbox_text(sh, font, lb1, sh->brief_buf, sh->brief_scroll, c_txt);
+        int used = sh_render_spt_listbox_text(sh, font, lb1, sh->brief_buf, sh->brief_scroll, c_txt);
+        if (sim && lb2) {
+            char report[OW_SH_BRIEF_CAP + 192];
+            int other;
+            sh_result_text(sh, sim, report, sizeof report);
+            other = sh_render_spt_listbox_text(sh, font, lb2, report, sh->brief_scroll, c_hi);
+            if (other > used) used = other;
         }
-        if (lb2 != NULL && sim != NULL) {
-            snprintf(line, sizeof(line), "MISSION: %s\nTIME: %lus\nKILLS: %d\nSCORE: %d",
-                     sim->mission_name, (unsigned long)(sim->sim_time_us / 1000000u),
-                     (int)sim->player.combat.kills, (int)sim->player.combat.score);
-            sh_render_spt_listbox_text(sh, font, lb2, line, 0, c_hi);
-        }
+        sh->brief_scroll = used;
     } else if (sh->screen == OW_SHELL_LOADOUT) {
         const ow_spt_control *lb = ow_spt_runtime_find_control(&sh->spt, 200);
-        int32_t suit_key = (sh->save.suit_class & 7) | ((sh->save.gender ? 1 : 0) << 4) |
+        int32_t suit_key = (sh->kit.suit_class & 7) | ((sh->kit.gender ? 1 : 0) << 4) |
                            ((sh->spt_loadout_tab ? 1 : 0) << 5);
         if (vfs != NULL && (!sh->has_loadout_suit || sh->loadout_suit_key != suit_key)) {
             static const char k_suit_ch[5] = { 's', 's', 'c', 'a', 'd' };
             char spath[64];
-            int sc = (sh->save.suit_class >= 0 && sh->save.suit_class < 5) ? sh->save.suit_class : 1;
+            int sc = (sh->kit.suit_class >= 0 && sh->kit.suit_class < 5) ? sh->kit.suit_class : 1;
             ow_pcx_free(&sh->loadout_suit_img);
             sh->has_loadout_suit = 0;
             sh->loadout_suit_key = suit_key;
             snprintf(spath, sizeof(spath), "%c_%ca%s.pcx",
-                     k_suit_ch[sc], sh->save.gender ? 'f' : 'm',
+                     k_suit_ch[sc], sh->kit.gender ? 'f' : 'm',
                      sh->spt_loadout_tab ? "_ws" : "");
             if (ow_pcx_load_shell(vfs, sh->spt.screen_ff, spath, &sh->loadout_suit_img) == 0) {
                 sh->has_loadout_suit = 1;
@@ -1565,7 +1874,7 @@ static void sh_render_spt_overlays(ow_shell *sh, ow_game *game, const uint8_t *f
             int32_t bw = ((lb->w > 0 ? lb->w : 180) * sh->fb_w) / 640;
             if (!sh->spt_loadout_tab) {
                 for (s = 0; s < 5; s++) {
-                    int sel = (s == sh->save.suit_class);
+                    int sel = (s == sh->kit.suit_class);
                     sh_fb_text(font, sh->fb, sh->fb_w, sh->fb_h,
                                bx + 4, by + 4 + s * 14, k_suit_names[s],
                                sel ? c_hi : c_txt, (bw - 8) / 8);
@@ -1573,7 +1882,7 @@ static void sh_render_spt_overlays(ow_shell *sh, ow_game *game, const uint8_t *f
             } else {
                 for (s = 0; s < 5; s++) {
                     snprintf(line, sizeof(line), "%d: %s", s + 1,
-                             sh_resolve_weapon_name(game, sh->save.weapons[s]));
+                             sh_resolve_weapon_name(game, sh->kit.weapons[s]));
                     sh_fb_text(font, sh->fb, sh->fb_w, sh->fb_h,
                                bx + 4, by + 4 + s * 14, line, c_txt, (bw - 8) / 8);
                 }
@@ -1651,11 +1960,7 @@ int ow_shell_init(ow_shell **out_shell, struct ow_game *game)
                 "Custom .MIS sync ready (Dropzone /mission/{name})");
 
     ow_campaign_save_defaults(&sh->save, "Pilot");
-    sh->save.weapons[0] = OW_WEAP_PULSE_RIFLE;
-    sh->save.weapons[1] = OW_WEAP_AUTO_RIFLE;
-    sh->save.weapons[2] = OW_WEAP_FRAG_GRENADE;
-    sh->save.weapons[3] = OW_WEAP_ROCKET_POD;
-    sh->save.weapons[4] = OW_WEAP_PROX_MINE;
+    sh->kit = sh->save;
 
     if (game != NULL) {
         sh_refresh_catalogs(sh, game);
@@ -1693,6 +1998,7 @@ int ow_shell_music(const ow_shell *shell)
     case OW_SHELL_PAUSE:      return OW_MUSIC_NOT_YET;
     case OW_SHELL_OPTIONS:    /* 0x4B8B47 */
     case OW_SHELL_CONTROLS:   return shell->options_return_screen == OW_SHELL_PAUSE ? OW_MUSIC_NOT_YET : OW_MUSIC_MENU;
+    case OW_SHELL_ENLIST:
     case OW_SHELL_MAIN_MENU:  return OW_MUSIC_MENU;     /* 0x4B705D */
     case OW_SHELL_CAMPAIGN:   return OW_MUSIC_MENU;     /* solo.spt wants nothing itself, so the main menu's goes on */
     case OW_SHELL_SKIRMISH:   return OW_MUSIC_MENU;     /* 0x4B873D */
@@ -1704,11 +2010,24 @@ int ow_shell_music(const ow_shell *shell)
     }
 }
 
+int ow_shell_set_save_directory(ow_shell *shell, const char *directory)
+{
+    if (!shell || shell->screen != OW_SHELL_MAIN_MENU || !directory || !*directory ||
+        strlen(directory) >= sizeof shell->save_directory) return -1;
+    sh_copy_str(shell->save_directory, sizeof shell->save_directory, directory);
+    return 0;
+}
+
 void ow_shell_set_screen(ow_shell *shell, ow_shell_screen screen)
 {
     if (shell == NULL) return;
     shell->screen            = screen;
-    shell->selected_idx      = 0;
+    shell->btn_count         = 0u;
+    if (screen == OW_SHELL_MAIN_MENU) {
+        shell->sortie = SH_DIRECT;
+        shell->deployed[0] = 0;
+    }
+    shell->selected_idx      = screen == OW_SHELL_SKIRMISH ? 2 : 0;
     shell->item_count        = sh_screen_item_count(shell);
     shell->typing_asset_path = 0;
     shell->spt_loaded_screen = -1;
@@ -1731,6 +2050,66 @@ static char sh_dik_to_ascii(uint8_t dik)
     if (dik == OW_DIK_SPACE) return ' ';
     if (dik == OW_DIK_BACKSLASH) return '/';
     return '\0';
+}
+
+static void sh_back(ow_shell *sh, ow_game *game)
+{
+    switch (sh->screen) {
+    case OW_SHELL_ENLIST:     sh_open_solo(sh, game); return;
+    case OW_SHELL_BRIEFING:   sh_execute_item(sh, game, 2, 1); return;
+    case OW_SHELL_LOADOUT:    sh_execute_item(sh, game, 8, 1); return;
+    case OW_SHELL_PAUSE:      ow_shell_set_screen(sh, OW_SHELL_IN_GAME); return;
+    case OW_SHELL_OPTIONS:    ow_shell_set_screen(sh, sh->options_return_screen); return;
+    case OW_SHELL_CONTROLS:   ow_shell_set_screen(sh, OW_SHELL_OPTIONS); return;
+    case OW_SHELL_MAIN_MENU:
+    case OW_SHELL_FIRST_RUN_ASSETS: return;
+    default: ow_shell_set_screen(sh, OW_SHELL_MAIN_MENU); return;
+    }
+}
+
+/* Match the rows drawn in the two retail list boxes, also when scaled. */
+static int sh_pick_row(ow_shell *sh, int x, int y, int fw, int fh)
+{
+    const ow_spt_control *lb = ow_spt_runtime_find_control(&sh->spt, 200);
+    int top, height, row;
+    if (!lb || lb->h <= 0 || x < 0 || y < 0) return 0;
+    top = lb->y * fh / 480;
+    height = lb->h * fh / 480;
+    if (height <= 0 || y < top || y >= top + height) return 0;
+    if (sh->screen == OW_SHELL_CAMPAIGN) {
+        row = (y - top) * OW_CMP_SAVE_SLOTS / height;
+        sh_select_slot(sh, (uint32_t)row);
+    } else if (sh->screen == OW_SHELL_SKIRMISH) {
+        int rows = height > 12 ? (height - 8) / 12 : 1;
+        int first = sh->skirmish_idx >= (uint32_t)rows ? (int)sh->skirmish_idx - rows + 1 : 0;
+        if (x >= (lb->x + lb->w - 24) * fw / 640) return 0;
+        row = (y - top - 3) / 12;
+        if (row >= rows || first + row >= (int)sh->skirmish_count) return 1;
+        sh->skirmish_idx = (uint32_t)(first + row);
+    } else return 0;
+    sh->spt.focus_id = 100;
+    sh->spt.pressed_id = -1;
+    return 1;
+}
+
+static int sh_edit_pilot(ow_shell *sh, const ow_shell_event *ev)
+{
+    char c = ev->type == OW_SHELL_EVT_TEXT_INPUT ? ev->ch : sh_dik_to_ascii(ev->dik_code);
+    int erase = ev->type == OW_SHELL_EVT_KEY_DOWN && ev->dik_code == OW_DIK_BACK;
+    size_t len;
+    if (!erase && (c < ' ' || c > '~')) return 0;
+    if (sh->name_selected) sh->new_name[0] = 0;
+    sh->name_selected = sh->confirm_replace = 0;
+    sh->status_msg[0] = 0;
+    len = strlen(sh->new_name);
+    if (erase) {
+        if (len) sh->new_name[len - 1] = 0;
+    } else if (len + 1 < sizeof sh->new_name && (len || c != ' ')) {
+        sh->new_name[len] = c;
+        sh->new_name[len + 1] = 0;
+    }
+    sh->selected_idx = 0;
+    return 1;
 }
 
 int ow_shell_handle_event(ow_shell *shell, struct ow_game *game,
@@ -1778,7 +2157,9 @@ int ow_shell_handle_event(ow_shell *shell, struct ow_game *game,
                 return 1;
             }
             if (ev->dik_code == OW_DIK_ESCAPE) {
-                ow_shell_set_screen(shell, OW_SHELL_PAUSE);
+                const ow_sim *sim = game ? ow_game_sim_const(game) : NULL;
+                if (!sim || !sim->loaded || sim->mission_result == OW_MISSION_RUNNING)
+                    ow_shell_set_screen(shell, OW_SHELL_PAUSE);
                 return 1;
             }
             if (ev->dik_code == OW_DIK_N) {
@@ -1802,6 +2183,9 @@ int ow_shell_handle_event(ow_shell *shell, struct ow_game *game,
     }
 
     /* Non-gameplay menu screens consume all input */
+    if (shell->screen == OW_SHELL_ENLIST &&
+        (ev->type == OW_SHELL_EVT_KEY_DOWN || ev->type == OW_SHELL_EVT_TEXT_INPUT) &&
+        sh_edit_pilot(shell, ev)) return 1;
     if (sh_sync_spt_screen(shell, game)) {
         int32_t fw = (shell->fb_w > 0) ? shell->fb_w : 640;
         int32_t fh = (shell->fb_h > 0) ? shell->fb_h : 480;
@@ -1827,6 +2211,7 @@ int ow_shell_handle_event(ow_shell *shell, struct ow_game *game,
             if (hid >= 0) {
                 shell->spt.focus_id   = hid;
                 shell->spt.pressed_id = hid;
+                if (hid == 200 && sh_pick_row(shell, ev->x, ev->y, fw, fh)) return 1;
                 sh_execute_spt_control(shell, game, hid, 1);
             }
             return 1;
@@ -1836,7 +2221,9 @@ int ow_shell_handle_event(ow_shell *shell, struct ow_game *game,
             return 1;
         }
         if (ev->type == OW_SHELL_EVT_MOUSE_WHEEL) {
-            if (shell->screen == OW_SHELL_BRIEFING || shell->screen == OW_SHELL_DEBRIEF) {
+            if (shell->screen == OW_SHELL_CAMPAIGN) {
+                sh_cycle_slot(shell, ev->wheel_y < 0 ? 1 : -1);
+            } else if ((shell->screen == OW_SHELL_BRIEFING || shell->screen == OW_SHELL_DEBRIEF)) {
                 shell->brief_scroll -= ev->wheel_y * 2;
                 if (shell->brief_scroll < 0) shell->brief_scroll = 0;
             } else {
@@ -1849,7 +2236,7 @@ int ow_shell_handle_event(ow_shell *shell, struct ow_game *game,
             if (ev->button == 0 && shell->spt.focus_id >= 0) {
                 sh_execute_spt_control(shell, game, shell->spt.focus_id, 1);
             } else if (ev->button == 1 && shell->screen != OW_SHELL_MAIN_MENU) {
-                ow_shell_set_screen(shell, OW_SHELL_MAIN_MENU);
+                sh_back(shell, game);
                 (void)sh_sync_spt_screen(shell, game);
             } else if (ev->button == 2) {
                 (void)ow_spt_runtime_move_focus(&shell->spt, OW_SPT_NAV_ABOVE);
@@ -1861,12 +2248,13 @@ int ow_shell_handle_event(ow_shell *shell, struct ow_game *game,
         if (ev->type == OW_SHELL_EVT_KEY_DOWN) {
             const ow_spt_control *fc = ow_spt_runtime_find_control(&shell->spt, shell->spt.focus_id);
             if (ev->dik_code == OW_DIK_ESCAPE) {
-                if (shell->screen == OW_SHELL_OPTIONS) {
-                    ow_shell_set_screen(shell, shell->options_return_screen);
-                } else if (shell->screen != OW_SHELL_MAIN_MENU) {
-                    ow_shell_set_screen(shell, OW_SHELL_MAIN_MENU);
-                }
+                sh_back(shell, game);
                 (void)sh_sync_spt_screen(shell, game);
+                return 1;
+            }
+            if (shell->screen == OW_SHELL_CAMPAIGN &&
+                (ev->dik_code == OW_DIK_LEFT || ev->dik_code == OW_DIK_RIGHT)) {
+                sh_cycle_slot(shell, ev->dik_code == OW_DIK_LEFT ? -1 : 1);
                 return 1;
             }
             if (ev->dik_code == OW_DIK_UP || ev->dik_code == OW_DIK_W) {
@@ -1886,7 +2274,7 @@ int ow_shell_handle_event(ow_shell *shell, struct ow_game *game,
                     (void)ow_spt_runtime_move_focus(&shell->spt, OW_SPT_NAV_LEFT);
                 } else if (fc != NULL && strcmp(fc->kind, "LISTBOX") == 0) {
                     sh_execute_spt_control(shell, game, fc->id, -1);
-                } else if (shell->screen == OW_SHELL_BRIEFING && shell->brief_scroll > 0) {
+                } else if ((shell->screen == OW_SHELL_BRIEFING || shell->screen == OW_SHELL_DEBRIEF) && shell->brief_scroll > 0) {
                     shell->brief_scroll--;
                 }
                 return 1;
@@ -1896,7 +2284,7 @@ int ow_shell_handle_event(ow_shell *shell, struct ow_game *game,
                     (void)ow_spt_runtime_move_focus(&shell->spt, OW_SPT_NAV_RIGHT);
                 } else if (fc != NULL && strcmp(fc->kind, "LISTBOX") == 0) {
                     sh_execute_spt_control(shell, game, fc->id, 1);
-                } else if (shell->screen == OW_SHELL_BRIEFING && shell->brief_scroll < 512) {
+                } else if ((shell->screen == OW_SHELL_BRIEFING || shell->screen == OW_SHELL_DEBRIEF) && shell->brief_scroll < 512) {
                     shell->brief_scroll++;
                 }
                 return 1;
@@ -1975,7 +2363,7 @@ int ow_shell_handle_event(ow_shell *shell, struct ow_game *game,
     }
 
     if (ev->type == OW_SHELL_EVT_MOUSE_WHEEL) {
-        if (shell->screen == OW_SHELL_BRIEFING) {
+        if ((shell->screen == OW_SHELL_BRIEFING || shell->screen == OW_SHELL_DEBRIEF)) {
             shell->brief_scroll -= ev->wheel_y * 2;
             if (shell->brief_scroll < 0) shell->brief_scroll = 0;
         } else if (cnt > 0) {
@@ -1986,8 +2374,7 @@ int ow_shell_handle_event(ow_shell *shell, struct ow_game *game,
 
     if (ev->type == OW_SHELL_EVT_GAMEPAD_BTN) {
         if (ev->button == 0) sh_execute_item(shell, game, shell->selected_idx, 1);
-        else if (ev->button == 1 && shell->screen == OW_SHELL_PAUSE) ow_shell_set_screen(shell, OW_SHELL_IN_GAME);
-        else if (ev->button == 1) ow_shell_set_screen(shell, OW_SHELL_MAIN_MENU);
+        else if (ev->button == 1) sh_back(shell, game);
         else if (ev->button == 2 && cnt > 0) shell->selected_idx = (shell->selected_idx + cnt - 1) % cnt;
         else if (ev->button == 3 && cnt > 0) shell->selected_idx = (shell->selected_idx + 1) % cnt;
         return 1;
@@ -2032,16 +2419,7 @@ int ow_shell_handle_event(ow_shell *shell, struct ow_game *game,
         }
 
         if (ev->dik_code == OW_DIK_ESCAPE) {
-            if (shell->screen == OW_SHELL_PAUSE) {
-                ow_shell_set_screen(shell, OW_SHELL_IN_GAME);
-            } else if (shell->screen == OW_SHELL_OPTIONS) {
-                ow_shell_set_screen(shell, shell->options_return_screen);
-            } else if (shell->screen == OW_SHELL_CONTROLS) {
-                ow_shell_set_screen(shell, OW_SHELL_OPTIONS);
-            } else if (shell->screen != OW_SHELL_MAIN_MENU &&
-                       shell->screen != OW_SHELL_FIRST_RUN_ASSETS) {
-                ow_shell_set_screen(shell, OW_SHELL_MAIN_MENU);
-            }
+            sh_back(shell, game);
             return 1;
         }
         if (ev->dik_code == OW_DIK_UP || ev->dik_code == OW_DIK_W) {
@@ -2057,14 +2435,14 @@ int ow_shell_handle_event(ow_shell *shell, struct ow_game *game,
             return 1;
         }
         if (ev->dik_code == OW_DIK_PRIOR) {
-            if (shell->screen == OW_SHELL_BRIEFING && shell->brief_scroll > 0) {
+            if ((shell->screen == OW_SHELL_BRIEFING || shell->screen == OW_SHELL_DEBRIEF) && shell->brief_scroll > 0) {
                 shell->brief_scroll -= 3;
                 if (shell->brief_scroll < 0) shell->brief_scroll = 0;
             }
             return 1;
         }
         if (ev->dik_code == OW_DIK_NEXT) {
-            if (shell->screen == OW_SHELL_BRIEFING && shell->brief_scroll < 512) {
+            if ((shell->screen == OW_SHELL_BRIEFING || shell->screen == OW_SHELL_DEBRIEF) && shell->brief_scroll < 512) {
                 shell->brief_scroll += 3;
             }
             return 1;
@@ -2072,7 +2450,7 @@ int ow_shell_handle_event(ow_shell *shell, struct ow_game *game,
         if (ev->dik_code == OW_DIK_LEFT || ev->dik_code == OW_DIK_A) {
             if (sh_item_is_selector(shell->screen, shell->selected_idx)) {
                 sh_execute_item(shell, game, shell->selected_idx, -1);
-            } else if (shell->screen == OW_SHELL_BRIEFING && shell->brief_scroll > 0) {
+            } else if ((shell->screen == OW_SHELL_BRIEFING || shell->screen == OW_SHELL_DEBRIEF) && shell->brief_scroll > 0) {
                 shell->brief_scroll--;
             }
             return 1;
@@ -2080,7 +2458,7 @@ int ow_shell_handle_event(ow_shell *shell, struct ow_game *game,
         if (ev->dik_code == OW_DIK_RIGHT || ev->dik_code == OW_DIK_D) {
             if (sh_item_is_selector(shell->screen, shell->selected_idx)) {
                 sh_execute_item(shell, game, shell->selected_idx, 1);
-            } else if (shell->screen == OW_SHELL_BRIEFING && shell->brief_scroll < 512) {
+            } else if ((shell->screen == OW_SHELL_BRIEFING || shell->screen == OW_SHELL_DEBRIEF) && shell->brief_scroll < 512) {
                 shell->brief_scroll++;
             }
             return 1;
@@ -2144,12 +2522,18 @@ int ow_shell_step(ow_shell *shell, struct ow_game *game, uint32_t dt_ms)
     if (shell->screen == OW_SHELL_IN_GAME && game != NULL) {
         const ow_sim *sim = ow_game_sim_const(game);
         if (sim != NULL && sim->loaded && sim->mission_result != OW_MISSION_RUNNING) {
+            if (!shell->result_seen) sh_record_result(shell, game, sim);
             shell->debrief_delay_ms += dt_ms;
             if (shell->debrief_delay_ms >= 2500u) {
                 int kind = (sim->mission_result == OW_MISSION_VICTORY)
                          ? OW_BRIEF_DEBRIEF : OW_BRIEF_FAIL;
-                sh_load_briefing_text(shell, game, sim->mission_name, kind);
-                ow_shell_set_screen(shell, OW_SHELL_DEBRIEF);
+                const ow_cmp_record *record = sh_record(shell);
+                if (record && !record->params[1]) {
+                    sh_after_debrief(shell, game);
+                } else {
+                    sh_load_briefing_text(shell, game, sim->mission_name, kind);
+                    ow_shell_set_screen(shell, OW_SHELL_DEBRIEF);
+                }
             }
         } else {
             shell->debrief_delay_ms = 0u;
@@ -2258,8 +2642,8 @@ int ow_shell_render(ow_shell *shell, struct ow_game *game,
                  (game != NULL && ow_game_game_dir(game)[0] != '\0') ? ow_game_game_dir(game) : "UNCONFIGURED");
         sh_fb_text(font, shell->fb, fb_w, fb_h, px + 16, row_y, line, c_sub, (pw - 32) / 8);
         row_y += show_upd ? 18 : 28;
-        sh_add_button(shell, font, px + 40, row_y + btn_step * 0, pw - 80, btn_h, 0, "SOLO CAMPAIGN (26 MISSIONS + IA01)");
-        sh_add_button(shell, font, px + 40, row_y + btn_step * 1, pw - 80, btn_h, 1, "INSTANT ACTION / SKIRMISH");
+        sh_add_button(shell, font, px + 40, row_y + btn_step * 0, pw - 80, btn_h, 0, "SOLO CAMPAIGN (26 MISSIONS)");
+        sh_add_button(shell, font, px + 40, row_y + btn_step * 1, pw - 80, btn_h, 1, "SINGLE MISSION / SKIRMISH");
         sh_add_button(shell, font, px + 40, row_y + btn_step * 2, pw - 80, btn_h, 2, "MULTIPLAYER (OUTWARS DROPZONE)");
         sh_add_button(shell, font, px + 40, row_y + btn_step * 3, pw - 80, btn_h, 3, "ARMORY & BATTLESUIT LOADOUT");
         sh_add_button(shell, font, px + 40, row_y + btn_step * 4, pw - 80, btn_h, 4, "OPTIONS & ASSET SETUP");
@@ -2322,32 +2706,56 @@ int ow_shell_render(ow_shell *shell, struct ow_game *game,
     }
 
     case OW_SHELL_CAMPAIGN: {
-        uint32_t cnt = sh_campaign_count(shell);
-        const char *stem = sh_campaign_stem(shell, shell->campaign_idx);
-        const char *world = (shell->campaign_idx < 27u) ? k_campaign_catalog[shell->campaign_idx].world : stem;
-        int32_t tech = (shell->has_cmp && shell->campaign_idx < shell->campaign.count)
-                     ? shell->campaign.records[shell->campaign_idx].params[4]
-                     : ((shell->campaign_idx < 27u) ? k_campaign_catalog[shell->campaign_idx].tech : 0);
-        static const char *const k_diff[3] = { "EASY", "NORMAL", "HARD" };
-        int done = (shell->campaign_idx < 32u && (shell->save.completed_mask & (1u << shell->campaign_idx)) != 0u);
-
+        const ow_campaign_save *profile = &shell->slots[shell->slot];
+        int status = shell->slot_status[shell->slot];
+        int finished = status > 0 && sh_profile_complete(shell, profile);
         sh_fb_text(font, shell->fb, fb_w, fb_h, px + 14, py + 12,
-                   "SOLO CAMPAIGN // OUTWARS.CMP MISSION SELECT", c_title, (pw - 24) / 8);
-        snprintf(line, sizeof(line), "MISSION %02u/%02u: %s (%s) %s",
-                 (unsigned)(shell->campaign_idx + 1u), (unsigned)cnt,
-                 stem, world, done ? "[COMPLETE]" : "");
-        sh_fb_text(font, shell->fb, fb_w, fb_h, px + 16, row_y, line, c_warn, (pw - 32) / 8);
-        snprintf(line, sizeof(line), "TECH LEVEL: %d  |  UNLOCKED TECH: %u  |  SUIT: %d",
-                 (int)tech, (unsigned)shell->save.unlocked_tech, (int)shell->save.suit_class);
-        sh_fb_text(font, shell->fb, fb_w, fb_h, px + 16, row_y + 16, line, c_sub, (pw - 32) / 8);
+                   "SOLO CAMPAIGN", c_title, (pw - 24) / 8);
+        if (status > 0) {
+            snprintf(line, sizeof line, "%s  %02u/%02u  %s",
+                     finished ? "CAMPAIGN COMPLETE" : "NEXT MISSION",
+                     (unsigned)profile->current_mission + 1u, (unsigned)sh_campaign_count(shell),
+                     sh_campaign_stem(shell, profile->current_mission));
+            sh_fb_text(font, shell->fb, fb_w, fb_h, px + 28, row_y, line, c_warn, (pw - 56) / 8);
+            snprintf(line, sizeof line, "TECH %u     KILLS %u     TIME %u:%02u",
+                     (unsigned)profile->unlocked_tech, (unsigned)profile->total_kills,
+                     (unsigned)profile->total_playtime_s / 60, (unsigned)profile->total_playtime_s % 60);
+        } else {
+            sh_fb_text(font, shell->fb, fb_w, fb_h, px + 28, row_y,
+                       status < 0 ? "UNREADABLE SAVE" : "EMPTY SLOT", c_warn, (pw - 56) / 8);
+            sh_copy_str(line, sizeof line, "Choose another slot or start a new campaign.");
+        }
+        sh_fb_text(font, shell->fb, fb_w, fb_h, px + 28, row_y + 16, line, c_sub, (pw - 56) / 8);
         row_y += 42;
-        snprintf(line, sizeof(line), "< MISSION: %s (%s) >", stem, world);
-        sh_add_button(shell, font, px + 28, row_y + 0,   pw - 56, 32, 0, line);
-        snprintf(line, sizeof(line), "< DIFFICULTY: %s >", k_diff[shell->save.difficulty % 3]);
-        sh_add_button(shell, font, px + 28, row_y + 40,  pw - 56, 32, 1, line);
-        sh_add_button(shell, font, px + 28, row_y + 80,  pw - 56, 32, 2, "CONFIGURE SUIT & WEAPON LOADOUT");
-        sh_add_button(shell, font, px + 28, row_y + 120, pw - 56, 32, 3, "PROCEED TO MISSION BRIEFING");
+        sh_add_button(shell, font, px + 28, row_y, pw - 56, 32, 0, finished ? "REPLAY FINALE" : "RESUME GAME");
+        sh_add_button(shell, font, px + 28, row_y + 40, pw - 56, 32, 1, "NEW GAME");
+        sh_add_button(shell, font, px + 28, row_y + 80, pw - 56, 32, 2, "PREVIEW ARMORY");
+        snprintf(line, sizeof line, "< SAVE SLOT %u / %u   %.20s >", (unsigned)shell->slot + 1u,
+                 OW_CMP_SAVE_SLOTS, status > 0 ? profile->profile_name : status ? "UNREADABLE" : "EMPTY");
+        sh_add_button(shell, font, px + 28, row_y + 120, pw - 56, 32, 3, line);
         sh_add_button(shell, font, px + 28, row_y + 160, pw - 56, 32, 4, "BACK TO MAIN MENU");
+        break;
+    }
+
+    case OW_SHELL_ENLIST: {
+        snprintf(line, sizeof line, "NEW CAMPAIGN    /    SLOT %u", (unsigned)shell->slot + 1u);
+        sh_fb_text(font, shell->fb, fb_w, fb_h, px + 14, py + 12, line, c_title, (pw - 24) / 8);
+        sh_fb_text(font, shell->fb, fb_w, fb_h, px + 28, row_y,
+                   "Type a pilot name or keep the default.", c_sub, (pw - 56) / 8);
+        if (shell->slot_status[shell->slot] != 0) {
+            snprintf(line, sizeof line, "This will replace %.20s.",
+                     shell->slot_status[shell->slot] < 0 ? "an unreadable record" : shell->slots[shell->slot].profile_name);
+            sh_fb_text(font, shell->fb, fb_w, fb_h, px + 28, row_y + 16, line, c_warn, (pw - 56) / 8);
+        }
+        row_y += 42;
+        sh_add_button(shell, font, px + 28, row_y, pw - 56, 32, 0,
+                      shell->confirm_replace ? "CONFIRM REPLACEMENT" : "BEGIN CAMPAIGN");
+        snprintf(line, sizeof line, "< MARINE   %s >", shell->new_gender ? "FEMALE" : "MALE");
+        sh_add_button(shell, font, px + 28, row_y + 40, pw - 56, 32, 1, line);
+        snprintf(line, sizeof line, "PILOT   %s%s%s", shell->name_selected ? "[" : "",
+                 shell->new_name, shell->name_selected ? "]" : "_");
+        sh_add_button(shell, font, px + 28, row_y + 80, pw - 56, 32, 2, line);
+        sh_add_button(shell, font, px + 28, row_y + 120, pw - 56, 32, 3, "CANCEL");
         break;
     }
 
@@ -2355,56 +2763,35 @@ int ow_shell_render(ow_shell *shell, struct ow_game *game,
         int s;
         sh_fb_text(font, shell->fb, fb_w, fb_h, px + 14, py + 12,
                    "ARMORY // BATTLESUIT & WEAPON LOADOUT", c_title, (pw - 24) / 8);
-        snprintf(line, sizeof(line), "< SUIT: %s >", k_suit_names[shell->save.suit_class % 5]);
+        snprintf(line, sizeof(line), "< SUIT: %s >", k_suit_names[shell->kit.suit_class % 5]);
         sh_add_button(shell, font, px + 20, row_y + 0, pw - 40, 26, 0, line);
-        snprintf(line, sizeof(line), "< MARINE: %s >", shell->save.gender ? "FEMALE" : "MALE");
+        snprintf(line, sizeof(line), "< MARINE: %s >", shell->kit.gender ? "FEMALE" : "MALE");
         sh_add_button(shell, font, px + 20, row_y + 30, pw - 40, 26, 1, line);
         for (s = 0; s < 5; s++) {
-            int wid = shell->save.weapons[s];
+            int wid = shell->kit.weapons[s];
             const char *wn = sh_resolve_weapon_name(game, wid);
             snprintf(line, sizeof(line), "< SLOT %d: %s >", s + 1, wn);
             sh_add_button(shell, font, px + 20, row_y + 60 + s * 30, pw - 40, 26, 2 + s, line);
         }
-        sh_add_button(shell, font, px + 20, row_y + 216, (pw - 50) / 2, 30, 7, "PROCEED TO BRIEFING");
+        sh_add_button(shell, font, px + 20, row_y + 216, (pw - 50) / 2, 30, 7, shell->sortie == SH_DIRECT ? "DONE" : "DEPLOY");
         sh_add_button(shell, font, px + 30 + (pw - 50) / 2, row_y + 216, (pw - 50) / 2, 30, 8, "BACK");
         break;
     }
 
     case OW_SHELL_BRIEFING: {
-        int32_t box_h = ph - 128;
-        int32_t cols = (pw - 44) / 8;
-        int32_t max_lines = (box_h > 12) ? ((box_h - 12) / 11) : 0;
-        const char *p = shell->brief_buf;
-        int32_t line_no = 0, drawn = 0;
-
-        if (cols < 1) cols = 1;
-        if (box_h < 0) box_h = 0;
-
-        sh_fb_text(font, shell->fb, fb_w, fb_h, px + 14, py + 12,
-                   "MISSION BRIEFING // ORDERS & INTEL", c_title, (pw - 24) / 8);
-        sh_fb_bevel(shell->fb, fb_w, fb_h, px + 16, row_y, pw - 32, box_h,
-                    sh_rgb565(8, 14, 18), c_lo, c_hi);
-
-        while (*p != '\0' && drawn < max_lines) {
-            char row_buf[128];
-            int32_t len = 0;
-            while (*p != '\0' && *p != '\n' && len < cols && len < (int32_t)sizeof(row_buf) - 1) {
-                if (*p != '\r') row_buf[len++] = *p;
-                p++;
-            }
-            if (*p == '\n') p++;
-            row_buf[len] = '\0';
-            if (line_no >= shell->brief_scroll) {
-                sh_fb_text(font, shell->fb, fb_w, fb_h, px + 24, row_y + 8 + drawn * 11,
-                           row_buf, c_txt, cols);
-                drawn++;
-            }
-            line_no++;
-        }
-
-        sh_add_button(shell, font, px + 16, py + ph - 52, (pw - 48) / 3, 30, 0, "DEPLOY MISSION");
-        sh_add_button(shell, font, px + 24 + (pw - 48) / 3, py + ph - 52, (pw - 48) / 3, 30, 1, "LOADOUT");
-        sh_add_button(shell, font, px + 32 + 2 * ((pw - 48) / 3), py + ph - 52, (pw - 48) / 3, 30, 2, "BACK");
+        int32_t box_h = ph > 128 ? ph - 128 : 0;
+        int32_t button_w = (pw - 48) / 3;
+        int overview = shell->brief_loaded_kind != OW_BRIEF_ACCEPT;
+        snprintf(line, sizeof line, "BRIEFING    /    %s    /    PGUP  PGDN", sh_solo_stem(shell));
+        sh_fb_text(font, shell->fb, fb_w, fb_h, px + 14, py + 12, line, c_title, (pw - 24) / 8);
+        sh_fb_bevel(shell->fb, fb_w, fb_h, px + 16, row_y, pw - 32, box_h, sh_rgb565(8, 14, 18), c_lo, c_hi);
+        shell->brief_scroll = sh_draw_text_box(shell, font, shell->brief_buf, px + 24, row_y + 8,
+                                               pw - 48, box_h - 16, shell->brief_scroll, c_txt);
+        sh_add_button(shell, font, px + 16, py + ph - 58, button_w, 30, 0,
+                      sh_loadout_available(shell) ? "ARMORY" : "DEPLOY");
+        sh_add_button(shell, font, px + 24 + button_w, py + ph - 58, button_w, 30, 1,
+                      overview ? "OBJECTIVES" : "OVERVIEW");
+        sh_add_button(shell, font, px + 32 + 2 * button_w, py + ph - 58, button_w, 30, 2, "BACK");
         break;
     }
 
@@ -2423,38 +2810,42 @@ int ow_shell_render(ow_shell *shell, struct ow_game *game,
     }
 
     case OW_SHELL_DEBRIEF: {
-        const ow_sim *sim = (game != NULL) ? ow_game_sim_const(game) : NULL;
-        int won = (sim != NULL && sim->mission_result == OW_MISSION_VICTORY);
+        const ow_sim *sim = game ? ow_game_sim_const(game) : NULL;
+        int won = sim && sim->mission_result == OW_MISSION_VICTORY;
+        int campaign = shell->sortie == SH_CAMPAIGN;
+        int32_t button_w = (pw - 48) / 3;
+        char report[OW_SH_BRIEF_CAP + 192];
+        char text[2 * OW_SH_BRIEF_CAP + 200];
+        report[0] = 0;
+        if (sim) sh_result_text(shell, sim, report, sizeof report);
+        snprintf(text, sizeof text, "%s\n\n%s", shell->brief_buf, report);
         sh_fb_text(font, shell->fb, fb_w, fb_h, px + 14, py + 12,
-                   won ? "DEBRIEFING // MISSION ACCOMPLISHED" : "DEBRIEFING // MISSION FAILED",
+                   won ? "DEBRIEFING    /    VICTORY" : "DEBRIEFING    /    MISSION FAILED",
                    won ? c_title : sh_rgb565(255, 96, 88), (pw - 24) / 8);
-        if (sim != NULL) {
-            snprintf(line, sizeof(line), "MISSION: %s | TIME: %lus | KILLS: %d | SCORE: %d",
-                     sim->mission_name, (unsigned long)(sim->sim_time_us / 1000000u),
-                     (int)sim->player.combat.kills, (int)sim->player.combat.score);
-            sh_fb_text(font, shell->fb, fb_w, fb_h, px + 16, row_y, line, c_warn, (pw - 32) / 8);
-        }
-        sh_fb_text(font, shell->fb, fb_w, fb_h, px + 16, row_y + 24, shell->brief_buf, c_txt, (pw - 32) / 8);
-        sh_add_button(shell, font, px + 48, row_y + 90,  pw - 96, 34, 0,
-                      won ? "NEXT CAMPAIGN MISSION" : "RETRY MISSION");
-        sh_add_button(shell, font, px + 48, row_y + 134, pw - 96, 34, 1, "REPLAY CURRENT MISSION");
-        sh_add_button(shell, font, px + 48, row_y + 178, pw - 96, 34, 2, "RETURN TO MAIN MENU");
+        shell->brief_scroll = sh_draw_text_box(shell, font, text, px + 24, row_y,
+                                               pw - 48, ph - 108, shell->brief_scroll, c_txt);
+        sh_add_button(shell, font, px + 16, py + ph - 58, button_w, 30, 0,
+                      !won ? "RETRY MISSION" : campaign ? "CONTINUE" : "OK");
+        sh_add_button(shell, font, px + 24 + button_w, py + ph - 58, button_w, 30, 1,
+                      campaign ? "SAVE" : "PLAY AGAIN");
+        sh_add_button(shell, font, px + 32 + 2 * button_w, py + ph - 58, button_w, 30, 2, "MAIN MENU");
         break;
     }
 
     case OW_SHELL_SKIRMISH: {
         const char *map = (shell->skirmish_count > 0u) ? shell->skirmish_maps[shell->skirmish_idx] : "mikhal1m";
         sh_fb_text(font, shell->fb, fb_w, fb_h, px + 14, py + 12,
-                   "SKIRMISH // MP MAPS & INSTANT ACTION", c_title, (pw - 24) / 8);
-        snprintf(line, sizeof(line), "AVAILABLE MAPS: %u (11 RETAIL NETMISN + FAN .MIS)", (unsigned)shell->skirmish_count);
+                   "SINGLE MISSION / SKIRMISH", c_title, (pw - 24) / 8);
+        snprintf(line, sizeof(line), "AVAILABLE MAPS  %u", (unsigned)shell->skirmish_count);
         sh_fb_text(font, shell->fb, fb_w, fb_h, px + 16, row_y, line, c_sub, (pw - 32) / 8);
         row_y += 28;
+        int exercise = ow_vfs_stricmp(map, "ia01") == 0;
         snprintf(line, sizeof(line), "< MAP (%u/%u): %s >",
-                 (unsigned)(shell->skirmish_idx + 1u), (unsigned)shell->skirmish_count, map);
+                 (unsigned)(shell->skirmish_idx + 1u), (unsigned)shell->skirmish_count, exercise ? "IA01 - SINGLE MISSION" : map);
         sh_add_button(shell, font, px + 32, row_y + 0,   pw - 64, 34, 0, line);
         snprintf(line, sizeof(line), "< GAME MODE: %s >", k_mp_mode_names[shell->skirmish_mode % 6u]);
-        sh_add_button(shell, font, px + 32, row_y + 44,  pw - 64, 34, 1, line);
-        sh_add_button(shell, font, px + 32, row_y + 88,  pw - 64, 34, 2, "LAUNCH SKIRMISH");
+        sh_add_button(shell, font, px + 32, row_y + 44,  pw - 64, 34, 1, exercise ? "SOLO EXERCISE" : line);
+        sh_add_button(shell, font, px + 32, row_y + 88,  pw - 64, 34, 2, exercise ? "MISSION BRIEFING" : "LAUNCH SKIRMISH");
         sh_add_button(shell, font, px + 32, row_y + 132, pw - 64, 34, 3, "BACK TO MAIN MENU");
         break;
     }
@@ -2611,6 +3002,9 @@ int ow_shell_serialize_state_json(const ow_shell *shell, char *out_buf, size_t o
     char esc_draft[200];
     char esc_mission[132];
     char esc_spt[160];
+    char detail[288] = "";
+    const ow_campaign_save *profile;
+    int spt_active;
     char esc_upd_ver[80];
     char esc_upd_msg[256];
     int n;
@@ -2623,8 +3017,29 @@ int ow_shell_serialize_state_json(const ow_shell *shell, char *out_buf, size_t o
 
     sh_json_escape(shell->status_msg, esc_status, sizeof(esc_status));
     sh_json_escape(shell->chat_draft, esc_draft, sizeof(esc_draft));
-    sh_json_escape(sh_campaign_stem(shell, shell->campaign_idx), esc_mission, sizeof(esc_mission));
-    sh_json_escape(shell->spt.loaded ? shell->spt.script_path : "", esc_spt, sizeof(esc_spt));
+    profile = shell->screen == OW_SHELL_CAMPAIGN ? &shell->slots[shell->slot]
+              : shell->screen == OW_SHELL_LOADOUT ? &shell->kit : &shell->save;
+    spt_active = shell->spt.loaded && shell->spt_loaded_screen == (int)shell->screen;
+    if (shell->screen == OW_SHELL_CAMPAIGN) {
+        snprintf(detail, sizeof detail, "\"save_slot\":%u,\"slot_status\":%d,",
+                 (unsigned)shell->slot + 1u, shell->slot_status[shell->slot]);
+    } else if (shell->screen == OW_SHELL_ENLIST) {
+        char name[48];
+        sh_json_escape(shell->new_name, name, sizeof name);
+        snprintf(detail, sizeof detail, "\"pilot\":\"%s\",\"confirm_replace\":%s,",
+                 name, shell->confirm_replace ? "true" : "false");
+    } else if (shell->screen == OW_SHELL_BRIEFING || shell->screen == OW_SHELL_DEBRIEF) {
+        snprintf(detail, sizeof detail, "\"brief_kind\":%d,\"brief_scroll\":%d,",
+                 shell->brief_loaded_kind, shell->brief_scroll);
+    }
+    if (shell->sortie == SH_CAMPAIGN ||
+        (shell->screen == OW_SHELL_CAMPAIGN && shell->slot_status[shell->slot] > 0)) {
+        size_t nfields = strlen(detail);
+        snprintf(detail + nfields, sizeof detail - nfields, "\"completed_mask\":%u,\"tech\":%u,",
+                 (unsigned)profile->completed_mask, (unsigned)profile->unlocked_tech);
+    }
+    sh_json_escape(sh_solo_stem(shell), esc_mission, sizeof esc_mission);
+    sh_json_escape(spt_active ? shell->spt.script_path : "", esc_spt, sizeof(esc_spt));
     sh_json_escape(shell->upd_snap.release.tag_name, esc_upd_ver, sizeof(esc_upd_ver));
     sh_json_escape(shell->upd_snap.status_text, esc_upd_msg, sizeof(esc_upd_msg));
 
@@ -2632,6 +3047,7 @@ int ow_shell_serialize_state_json(const ow_shell *shell, char *out_buf, size_t o
                  "{\"active\":%s,\"screen\":\"%s\",\"screen_id\":%d,"
                  "\"selected_item\":%d,\"campaign_index\":%u,"
                  "\"campaign_mission\":\"%s\",\"suit_class\":%d,"
+                 "%s"
                  "\"gender\":%d,\"mp_mode\":%u,\"audio_vol_pct\":%d,"
                  "\"scoreboard_open\":%s,\"chat_open\":%s,"
                  "\"chat_draft\":\"%s\",\"status\":\"%s\","
@@ -2644,17 +3060,18 @@ int ow_shell_serialize_state_json(const ow_shell *shell, char *out_buf, size_t o
                  (int)shell->selected_idx,
                  (unsigned)shell->campaign_idx,
                  esc_mission,
-                 (int)shell->save.suit_class,
-                 (int)shell->save.gender,
+                 (int)profile->suit_class,
+                 detail,
+                 shell->screen == OW_SHELL_ENLIST ? shell->new_gender : (int)profile->gender,
                  (unsigned)shell->skirmish_mode,
                  (int)shell->audio_vol_pct,
                  shell->scoreboard_open ? "true" : "false",
                  shell->chat_open ? "true" : "false",
                  esc_draft,
                  esc_status,
-                 shell->spt.loaded ? "true" : "false",
+                 spt_active ? "true" : "false",
                  esc_spt,
-                 shell->spt.loaded ? (int)shell->spt.focus_id : -1,
+                 spt_active ? (int)shell->spt.focus_id : -1,
                  ow_updater_ui_state_name(shell->upd_snap.state),
                  esc_upd_ver,
                  esc_upd_msg);
