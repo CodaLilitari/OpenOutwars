@@ -2537,22 +2537,14 @@ int ow_combat_pickup_check(ow_sim *sim, int player_slot)
 
 void ow_combat_respawn_player(ow_sim *sim, int player_slot)
 {
-    ow_combat_ctx *ctx;
-    ow_sim_remote_player *rp;
-    const ow_suit_spec *sp;
+    const ow_sim_remote_player *rp;
     int32_t spawn_pos[3] = { 0, 0, 128 };
     int found_spawn = 0;
-    uint32_t i, s;
+    uint32_t i;
 
     if (sim == NULL || !combat_valid_slot(player_slot)) return;
-    ctx = combat_ctx_get(sim);
-    if (ctx == NULL) return;
-
     rp = &sim->players[player_slot];
     if (!rp->active) return;
-
-    sp = ow_suit_get(rp->combat.suit_class);
-    if (sp == NULL) sp = ow_suit_get(OW_SUIT_SCOUT);
 
     /* Choose spawn point: 0xAF1 objects, team base in CTF, or player unit spawn */
     {
@@ -2583,6 +2575,24 @@ void ow_combat_respawn_player(ow_sim *sim, int player_slot)
         spawn_pos[2] += (sim->has_dpc && sim->dpc.raw_data != NULL) ? OW_COL_FEET_CLEARANCE : 0;
         found_spawn = 1;
     }
+
+    ow_combat_respawn_at(sim, player_slot, spawn_pos);
+}
+
+void ow_combat_respawn_at(ow_sim *sim, int player_slot, const int32_t spawn_pos[3])
+{
+    ow_combat_ctx *ctx;
+    ow_sim_remote_player *rp;
+    const ow_suit_spec *sp;
+    uint32_t s;
+
+    if (sim == NULL || !combat_valid_slot(player_slot) || spawn_pos == NULL) return;
+    ctx = combat_ctx_get(sim);
+    if (ctx == NULL) return;
+    rp = &sim->players[player_slot];
+    if (!rp->active) return;
+    sp = ow_suit_get(rp->combat.suit_class);
+    if (sp == NULL) sp = ow_suit_get(OW_SUIT_SCOUT);
 
     rp->alive           = 1;
     rp->hp              = sp->max_hp;
@@ -2659,8 +2669,9 @@ void ow_combat_mp_rules_step(ow_sim *sim, uint32_t dt_ms)
     dt_ms    = combat_clamp_dt_ms(dt_ms);
     dt_ticks = combat_ms_to_ticks(dt_ms);
 
-    /* 1. Respawn & SP death countdown timers */
-    for (i = 0u; i < OW_SIM_MAX_PLAYERS; i++) {
+    /* The host owns respawn timers. Clients receive only the outcome,
+     * so their zero timers must not bring a dead slot back to life. */
+    for (i = 0u; !sim->mp_client && i < OW_SIM_MAX_PLAYERS; i++) {
         ow_sim_remote_player *rp = &sim->players[i];
         if (!rp->active || rp->alive) continue;
 
@@ -3339,8 +3350,11 @@ int ow_combat_step_players(ow_sim *sim, uint32_t dt_ms)
         sim->player.combat.cloak_ticks                          = (int32_t)ct;
     }
 
-    /* Step all active players (0x428980 body tick, jets, glider, fall damage, weapons, pickups) */
+    /* A client predicts its own live pilot. Other slots already follow
+     * interpolated host snapshots; stepping them again also moves the
+     * sound and cloud that use the last position when a pilot dies. */
     for (i = 0u; i < OW_SIM_MAX_PLAYERS; i++) {
+        if (sim->mp_client && ((int32_t)i != sim->local_player_slot || !sim->players[i].alive)) continue;
         if (sim->players[i].active) {
             sim->players[i].combat.flash = 0; /* 0x47188D */
             combat_step_player(sim, ctx, (int)i, dt_ms, dt_ticks, dt_s);

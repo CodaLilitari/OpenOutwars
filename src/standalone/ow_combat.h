@@ -275,6 +275,9 @@ void ow_combat_mp_rules_step(ow_sim *sim, uint32_t dt_ms);
 /* Force respawn of a dead player slot at a valid spawn point. */
 void ow_combat_respawn_player(ow_sim *sim, int player_slot);
 
+/* Same reset with an authoritative spawn point, including on a client. */
+void ow_combat_respawn_at(ow_sim *sim, int player_slot, const int32_t spawn_pos[3]);
+
 /* Whether somebody at pos stands in a fire (burn_zone_check, 0x433A14), and
  * who threw it. Every update costs him a point: a player at the end of his own
  * (0x4706C6), the members of the squads at the end of theirs (0x453E16). */

@@ -685,6 +685,7 @@ static void test_host_client_loopback_session(void)
 
     /* 1. Handshake & spawn */
     step_pair(host, hsim, cli, csim, hub, 6);
+    OW_ASSERT(!hsim->mp_client && csim->mp_client);
     OW_ASSERT_EQ_INT(ow_net_session_is_connected(cli), 1);
     OW_ASSERT_EQ_INT(ow_net_session_local_slot(cli), 1);
     OW_ASSERT_EQ_INT(hsim->players[1].active, 1);
@@ -781,6 +782,8 @@ static void test_host_client_loopback_session(void)
         OW_ASSERT_EQ_INT(csim->players[1].hp, hsim->players[1].hp);
         OW_ASSERT_EQ_INT(csim->players[1].armor, hsim->players[1].armor);
 
+        /* A reporting client must not add the remote blast for itself. */
+        csim->effects.albums[OW_FX_CLOUD].count[OW_CLOUD_BLAST] = 15;
         /* Lethal hit -> KILL_EVENT + SCORE_SYNC */
         OW_ASSERT_EQ_INT(ow_net_session_host_apply_damage(host, hsim, 0, 1, 150, 110, 17, dir), 0);
         step_pair(host, hsim, cli, csim, hub, 4);
@@ -789,6 +792,22 @@ static void test_host_client_loopback_session(void)
         OW_ASSERT_EQ_INT(hsim->players[0].combat.kills, 1);
         OW_ASSERT_EQ_INT(csim->players[0].combat.kills, 1);
         OW_ASSERT_EQ_INT(csim->players[1].combat.deaths, 1);
+        OW_ASSERT_EQ_INT(csim->effects.clouds[0].on, 0);
+        ow_sim_step(csim, 33u); /* no authoritative respawn yet */
+        OW_ASSERT_EQ_INT(csim->players[1].alive, 0);
+
+        /* If the client predicted the death too, its body, camera
+         * and timers must come back with the host's live snapshot. */
+        csim->players[1].combat.body.dead = 1u;
+        csim->players[1].combat.body.death_timer_4610 = 32;
+        csim->players[1].combat.respawn_ticks = 32;
+        ow_sim_sync_slot_to_local_player(csim);
+        ow_combat_respawn_player(hsim, 1);
+        step_pair(host, hsim, cli, csim, hub, 2);
+        OW_ASSERT(csim->players[1].alive && csim->player.hp > 0);
+        OW_ASSERT_EQ_INT(csim->player.combat.body.dead, 0);
+        OW_ASSERT_EQ_INT(csim->player.combat.body.death_timer_4610, 0);
+        OW_ASSERT_EQ_INT(csim->player.combat.respawn_ticks, 0);
     }
 
     /* 4. CTF Flag Take & Capture (+10 team score) */
@@ -831,6 +850,47 @@ static void test_host_client_loopback_session(void)
     OW_ASSERT(ow_net_session_serialize_chat_json(cli, jbuf, sizeof(jbuf)) > 0);
     OW_ASSERT(strstr(jbuf, "Nice run!") != NULL);
 
+    /* 0x46754C..0x4675BD. The first report that another pilot died
+     * explodes at the old position. The next snapshot must not repeat it. */
+    {
+        int32_t last[3];
+        uint32_t i, heard = 0;
+        const ow_fx_cloud *cloud = &csim->effects.clouds[0];
+        OW_ASSERT(csim->players[0].active && csim->players[0].hp > 0);
+        OW_ASSERT_EQ_INT(cloud->on, 0);
+        memcpy(last, csim->players[0].pos, sizeof last);
+        csim->audio_event_count = 0u; /* this test has no mixer to drain the queue */
+        OW_ASSERT_EQ_INT(ow_net_session_host_apply_damage(host, hsim, 1, 0, 250, 200, 17, NULL), 0);
+        step_pair(host, hsim, cli, csim, hub, 4);
+        for (i = 0u; i < csim->audio_event_count; i++) {
+            const ow_sim_audio_event *ev = &csim->audio_events[i];
+            if (ev->op == OW_SOUND_BEGINS && !ev->voice && ev->sfx_id == 0x4F) {
+                OW_ASSERT(ev->positional && memcmp(ev->pos, last, sizeof last) == 0);
+                heard++;
+            }
+        }
+        OW_ASSERT_EQ_U32(heard, 1u);
+        OW_ASSERT(csim->players[0].hp <= 0 && !csim->players[0].alive);
+        OW_ASSERT_EQ_INT(cloud->on, 1);
+        OW_ASSERT_EQ_INT(cloud->kind, OW_CLOUD_BLAST);
+        OW_ASSERT_EQ_INT(cloud->size, 0x80);
+        OW_ASSERT(memcmp(cloud->pos, last, sizeof last) == 0);
+        OW_ASSERT_EQ_INT(csim->effects.clouds[1].on, 0);
+        ow_sim_step(csim, 33u);
+        OW_ASSERT(!csim->players[0].alive);
+
+        /* Repeat with a client that still has a live slot and only
+         * receives the regular snapshot of the fallen player. */
+        csim->players[0].alive = 1;
+        csim->players[0].hp = 25;
+        memcpy(last, csim->players[0].pos, sizeof last);
+        step_pair(host, hsim, cli, csim, hub, 3);
+        OW_ASSERT(!csim->players[0].alive);
+        OW_ASSERT(csim->effects.clouds[1].on && csim->effects.clouds[1].kind == OW_CLOUD_BLAST);
+        OW_ASSERT(memcmp(csim->effects.clouds[1].pos, last, sizeof last) == 0);
+        OW_ASSERT_EQ_INT(csim->effects.clouds[2].on, 0);
+    }
+
     /* 6. Mission change */
     OW_ASSERT_EQ_INT(ow_net_session_host_change_mission(host, hsim, "rag2m", "", OW_MP_MODE_FFA, 99u), 0);
     step_pair(host, hsim, cli, csim, hub, 3);
@@ -853,6 +913,7 @@ static void test_host_client_loopback_session(void)
     hsim->players[1].pos[2] = 55;
     ow_net_session_disconnect(cli);
     step_pair(host, hsim, cli, csim, hub, 3);
+    OW_ASSERT_EQ_INT(csim->mp_client, 0);
     OW_ASSERT_EQ_INT(hsim->players[1].active, 0);
     OW_ASSERT_EQ_INT(hsim->ctf_flags[0].state, OW_FLAG_DROPPED);
     OW_ASSERT_EQ_INT(hsim->ctf_flags[0].carrier_slot, -1);

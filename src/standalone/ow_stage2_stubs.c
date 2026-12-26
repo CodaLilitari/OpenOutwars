@@ -215,6 +215,11 @@ void ow_combat_respawn_player(ow_sim *sim, int player_slot)
     (void)sim; (void)player_slot;
 }
 
+void ow_combat_respawn_at(ow_sim *sim, int player_slot, const int32_t spawn_pos[3])
+{
+    (void)sim; (void)player_slot; (void)spawn_pos;
+}
+
 const ow_combat_state *ow_combat_get_state(const ow_sim *sim)
 {
     (void)sim;

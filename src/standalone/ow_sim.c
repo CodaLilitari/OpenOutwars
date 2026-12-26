@@ -643,6 +643,7 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
     ow_mission_timer_reset(&sim->mission_timer);
     sim->has_clock_target       = 0;
     sim->clock_target_us        = 0;
+    sim->mp_client              = 0u;
     sim->mp_mode                = (uint8_t)((sim->mission.multiplayer &&
                                              sim->mission.game_type >= 0 &&
                                              sim->mission.game_type <= 5)

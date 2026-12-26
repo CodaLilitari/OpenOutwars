@@ -487,6 +487,7 @@ typedef struct ow_sim {
     /* Stage 2 additive simulation state (zero breaking changes to Phase 4 fields above) */
     int32_t              physics_mode; /* ow_sim_physics_mode */
     uint8_t              mp_mode;      /* ow_mp_mode (0..5) */
+    uint8_t              mp_client;    /* host supplies remote motion and respawns */
     int32_t              local_player_slot; /* 0..7 (default 0) */
     int32_t              mp_score_limit;
     int32_t              mp_team_scores[2];

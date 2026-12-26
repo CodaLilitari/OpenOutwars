@@ -2266,6 +2266,7 @@ void ow_game_net_disconnect(ow_game *game)
 {
     if (game != NULL && game->net_session != NULL) {
         ow_net_session_disconnect(game->net_session);
+        game->sim.mp_client = 0u;
     }
 #if defined(OW_STANDALONE_HAVE_NET) && OW_STANDALONE_HAVE_NET
     if (game != NULL && game->net != NULL) {
