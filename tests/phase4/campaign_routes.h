@@ -1217,6 +1217,129 @@ static void rag06(void)
         fail("demolition or timed escape incomplete");
 }
 
+static void jug01(void)
+{
+    /* Use the plasma cannon before the lab groups reach the first alarm. */
+    for (int i = 0; i < 4; ++i) engage(1, i, FIRE(1), 71, 4);
+    for (int i = 0; i < 4; ++i) engage(3, i, FIRE(1), 83, 6);
+
+    /* Resupply at spawn and stop the runners heading for the next alarm. */
+    walk(-448, 73, 1.3, 145, 1);
+    walk(-448, 73, 0.75, 6, 0);
+    for (int i = 0; i < 3; ++i) engage(2, i, FIRE(1), 82, 8);
+    for (int i = 0; i < 2; ++i) engage(4, i, FIRE(1), 86, 4);
+    walk(-431, 56, 1.3, 145, 1);
+    walk(-431, 56, 0.75, 6, 0);
+    walk(-443, 8, 1.3, 145, 1);
+    walk(-443, 8, 0.75, 6, 0);
+    walk(-429, 44, 1.3, 145, 1);
+    walk(-429, 44, 0.75, 6, 0);
+
+    /* Take the lab corridor. Engage the fourth group with the pulse rifle. */
+    walk(-562, 262, 6, 246, 0);
+    walk(-650, 519, 6, 246, 0);
+    walk(-730, 526, 6, 246, 0);
+    walk(-772, 554, 6, 246, 0);
+    walk(-786, 610, 6, 246, 0);
+    walk(-786, 764, 6, 192, 0);
+    walk(-740, 812, 6, 192, 0);
+    rest(212);
+    walk(-703, 953, 6, 162, 0);
+    walk(-696, 1013, 6, 162, 0);
+    walk(-776, 1014, 6, 162, 0);
+    for (int i = 0; i < 2; ++i) engage(7, i, PRIMARY, 87, 3);
+
+    /* Drop through the shaft, cross the bridge and clear both catwalks. */
+    fly_to(-791, 1212, -289, 5, 24, 204);
+    fly_to(-791, 1238, -406, 3, 1, 126);
+    rest(86);
+    fly_to(-619, 1239, -427, 4, 1, 196);
+    rest(33);
+    fly_to(-617, 1416, -524, 5, 1, 198);
+    fly_to(-484, 1556, -554, 5, 5, 194);
+    walk(-381, 1562, 6, 109, 0);
+    for (int i = 0; i < 2; ++i) engage(8, i, PRIMARY, 77, 3);
+    for (int i = 0; i < 2; ++i) engage(9, i, FIRE(1), 80, 6);
+
+    /* Jet across the gap and stop the final alarm runners. */
+    fly_to(-297, 1848, -642, 5, 29, 256);
+    for (int i = 0; i < 2; ++i) engage(10, i, PRIMARY, 79, 5);
+    walk(-297, 1988, 6, 138, 1);
+    rest(174);
+
+    /* Take the western catwalk. Target the escorts and leave the Mastermind alive. */
+    fly_to(-336, 2146, -578, 4, 19, 197);
+    walk(-335, 2279, 6, 113, 1);
+    fly_to(-359, 2449, -653, 5, 7, 184);
+    engage(14, 0, FIRE(1), 198, 2);
+    engage(13, 0, FIRE(1), 161, 2);
+    if (sim->counters[0] != 9 || sim->counters[1] || !sim->units[12].alive ||
+        sim->trigger_fire_count[14] || sim->trigger_fire_count[28] ||
+        sim->trigger_fire_count[30]) fail("alarm, escape or Mastermind lost");
+}
+
+static void jug02(void)
+{
+    /* Bank toward the engineers and fire rockets at the first pursuing flyers. */
+    rest(310);
+    send_controls(0, 307, 151);
+    rest(136);
+    send_controls(JETS, 169, 74);
+    hold(JETS, 211);
+    send_controls(FIRE(3), -181, 10);
+    hold(FIRE(3), 55);
+    rest(122);
+
+    /* Glide ahead, then fold the wings and clear the defenders at the crossing. */
+    send_controls(0, -65, 0);
+    rest(751);
+    hold(OW_SIM_ACT_GLIDER, 1);
+    for (int i = 0; i < 3; ++i) engage(4, i, FIRE(3), 52, 2);
+    rest(131);
+
+    /* Launch again and cover the engineers against both hopper ambushes. */
+    move_to(-302, 5450, 0, 6, 0, 139, 0, 0, JETS);
+    hold(OW_SIM_ACT_GLIDER, 1);
+    rest(454);
+    send_controls(0, 0, 226);
+    rest(291);
+    send_controls(0, 300, 0);
+    rest(153);
+    hold(OW_SIM_ACT_GLIDER, 1);
+    for (int i = 0; i < 2; ++i) engage(10, i, FIRE(3), 55, 3);
+    walk(-93, 5578, 6, 284, 1);
+    for (int i = 0; i < 2; ++i) engage(9, i, FIRE(3), 47, 3);
+    for (int i = 0; i < 2; ++i) engage(9, i, FIRE(1), 77, 2);
+
+    /* Follow the team to the reactor approach. The first arrival ends the mission. */
+    move_to(53, 8551, 0, 6, 0, 137, 0, 0, JETS);
+    hold(OW_SIM_ACT_GLIDER, 1);
+    rest(426);
+    send_controls(0, 0, 232);
+    rest(1203);
+    if (!sim->units[1].alive || !sim->units[12].alive || !sim->units[13].alive ||
+        sim->counters[3] || sim->units[4].alive || sim->units[9].alive ||
+        sim->units[10].alive || sim->counters[0] < 1)
+        fail("engineer lost or support incomplete");
+}
+
+static void jug03(void)
+{
+    /* Pull up into the open passage and fly through to the chamber. */
+    rest(417);
+    send_controls(JETS, 0, 333);
+    hold(JETS, 142);
+    rest(219);
+
+    /* Fold the wings over the Queen. Switch rifles as the automatic burst ends. */
+    hold(JETS, 306);
+    hold(OW_SIM_ACT_GLIDER, 1);
+    rest(80);
+    engage(1, 0, FIRE(1), 540, 0);
+    engage(1, 0, PRIMARY, 242, 0);
+    if (sim->units[1].alive || sim->trigger_fire_count[4]) fail("Queen or timer");
+}
+
 static const route routes[] = {
     {"mik01", 0, 33, mik01},
     {"oasis1", 21, 33, oasis1},
@@ -1236,5 +1359,8 @@ static const route routes[] = {
     {"rag03", 25, 33, rag03},
     {"rag04", 7, 40, rag04},
     {"rag05", 20, 33, rag05},
-    {"rag06", 14, 40, rag06}
+    {"rag06", 14, 40, rag06},
+    {"jug01", 20, 33, jug01},
+    {"jug02", 14, 33, jug02},
+    {"jug03", 1, 33, jug03}
 };
