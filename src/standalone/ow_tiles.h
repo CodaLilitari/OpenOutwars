@@ -90,8 +90,9 @@ void ow_tiles_begin_panel(ow_tiles *t, uint16_t *picture, int32_t width, int32_t
  * covered dots. bottom is the last row (inclusive), as in ow_tiles_begin. */
 void ow_tiles_scene(ow_tiles *t, int32_t bottom);
 
-/* 0x4F996C: use the reduced-detail texture loop for full opaque rows. */
-void ow_tiles_pair_rows(ow_tiles *t, int enabled);
+/* As in ow_mesh_frame, 0 high, 1 medium, 2 low. The two lower settings
+ * share full opaque rows. Only low disables the shadow pass. */
+void ow_tiles_reduction(ow_tiles *t, int reduction);
 
 /* What the numbers of textures and lights stand for */
 void ow_tiles_use(ow_tiles *t, const ow_tiles_texture *textures, int32_t texture_count,

@@ -79,7 +79,7 @@ static void test_texture_rows(void)
         p.flags = OW_POLY_TEXTURED | OW_POLY_CLEAR | (mode == 1 ? OW_POLY_KEYED : 0u);
         ow_tiles_begin(t, pixels, 24, 24, 17, 0, 23, 0, 16);
         ow_tiles_use(t, &texture, 1, NULL, 0);
-        ow_tiles_pair_rows(t, mode != 2);
+        ow_tiles_reduction(t, mode != 2);
         ow_tiles_draw(t, &p);
         for (i = 0; i < 17; i++) {
             OW_ASSERT_EQ_INT(pixels[24 * i + 6], (i & 7) + 1);
@@ -87,6 +87,38 @@ static void test_texture_rows(void)
             OW_ASSERT_EQ_INT(pixels[24 * i + 17], (i & 7) + 1);
         }
         for (i = 24 * 17; i < 24 * 18; i++) OW_ASSERT_EQ_INT(pixels[i], 0);
+    }
+    ow_tiles_free(t);
+}
+
+/* At x = 512, half an ulp changes which side of a texel we sample.
+ * 0x4FC36D spills dx to a float for the UV calculation. The path at
+ * 0x4FCB17 keeps it in the x87 register with shadows disabled. */
+static void test_tile_origin(void)
+{
+    static const int32_t rect[4][2] = {{512, 512}, {1024, 512}, {1024, 1024}, {512, 1024}};
+    uint16_t pixels[16 * 16] = {0}, plain[256] = {17, 31};
+    uint8_t indices[8 * 8] = {0, 1};
+    ow_tiles_texture texture = {indices, plain, 8u, 8u};
+    ow_tiles *t = ow_tiles_new();
+    ow_poly p = {0};
+    int level;
+    OW_ASSERT(t != NULL);
+    p.count = 4;
+    memcpy(p.corners, rect, sizeof rect);
+    p.flags = OW_POLY_TEXTURED | OW_POLY_DEEP;
+    p.nearest = p.farthest = p.plane[OW_PLANE_NEAR][0] = 1.0f;
+    p.range = 65536.0f;
+    p.from[0] = -1.0f / 32768.0f;
+    p.plane[OW_PLANE_U][0] = 512.0f * 32768.0f + 4096.0f;
+    p.plane[OW_PLANE_U][1] = -32768.0f;
+    ow_tiles_use(t, &texture, 1, NULL, 0);
+    for (level = 2; level >= 0; level--) {
+        pixels[0] = 0;
+        ow_tiles_reduction(t, level);
+        ow_tiles_begin(t, pixels, 16, 16, 16, 0, 15, 0, 15);
+        ow_tiles_draw(t, &p);
+        OW_ASSERT_EQ_INT(pixels[0], level == 2 ? 17 : 31);
     }
     ow_tiles_free(t);
 }
@@ -482,6 +514,7 @@ int main(void)
     OW_RUN_TEST(test_detach);
     OW_RUN_TEST(test_tile_restart);
     OW_RUN_TEST(test_texture_rows);
+    OW_RUN_TEST(test_tile_origin);
     OW_RUN_TEST(test_panel_coverage);
     OW_RUN_TEST(test_pickup_view);
     OW_RUN_TEST(test_cockpit);

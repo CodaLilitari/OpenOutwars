@@ -118,7 +118,7 @@ const uint16_t *ow_classic_draw_frame(ow_classic *c, ow_sim *sim, uint64_t time,
     if (c->tiles == NULL || c->picture == NULL || !ow_classic_polygons(c, sim, time)) return NULL;
     for (i = 0u; i < OW_MESH_LAMPS; i++) lamps[i] = c->scene.frame.lamps[i].shine;
     for (i = 0u; i < (uint32_t)OW_SCENE_WIDTH * OW_SCENE_HEIGHT; i++) c->picture[i] = empty;
-    ow_tiles_pair_rows(c->tiles, c->scene.frame.reduction != 0u);
+    ow_tiles_reduction(c->tiles, c->scene.frame.reduction);
     if (cockpit) {
         if (c->panel_tick == 0u)
             memset(c->picture + OW_SCENE_WIDTH * OW_SCENE_HEIGHT, 0,

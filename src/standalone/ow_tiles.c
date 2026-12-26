@@ -63,7 +63,7 @@ struct ow_tiles {
     int             touched;
     uint16_t       *picture;
     int32_t         pitch, height;
-    int             pair_rows;
+    int             reduction;
     int32_t         extra_column; /* slot 2 has one column of tiles with surface offset zero */
     const ow_tiles_texture *textures;
     int32_t         texture_count;
@@ -335,7 +335,7 @@ static void tl_texture(ow_tiles *t)
                 /* 0x510E65, 0x511079, 0x511100. A full even row without
                  * colour keys is also written to the next line. Partial
                  * coverage and keyed textures still sample each row. */
-                if (t->pair_rows && !t->keyed && !(r & 1) && bits == 255u && t->pitch >= DOTS &&
+                if (t->reduction && !t->keyed && !(r & 1) && bits == 255u && t->pitch >= DOTS &&
                     dots - t->picture < (ptrdiff_t)t->pitch * (t->height - 1)) {
                     memcpy(dots + t->pitch, dots, DOTS * sizeof *dots);
                     dots += t->pitch;
@@ -567,7 +567,7 @@ static void tl_deep_corner(const ow_tiles *t, tile *one, const deep *d, const fl
 
 /* Which dots of a tile are drawn now, and which behind a shadow. Returns
  * whether there are any. */
-static int tl_deep_tile(ow_tiles *t, tile *one, int shadow)
+static int tl_deep_tile(ow_tiles *t, tile *one, int shadow, int simple)
 {
     uint32_t now[2];
     int h;
@@ -579,19 +579,24 @@ static int tl_deep_tile(ow_tiles *t, tile *one, int shadow)
         }
         return 0;
     }
+    if (simple) {
+        memcpy(one->now, now, sizeof now);
+        t->queue[t->queued++] = one;
+        return 1;
+    }
     if (((now[0] & one->shade[0]) | (now[1] & one->shade[1])) != 0u) t->behind[t->behinds++] = one;
     for (h = 0; h < 2; h++) one->now[h] = shadow ? now[h] : now[h] & ~one->shade[h];
     if ((one->now[0] | one->now[1]) != 0u) t->queue[t->queued++] = one;
     return 1;
 }
 
-/* 0x4FC22C, 0x4FCF3C: a texture with its depth */
+/* 0x4FC22C, 0x4FC9EC, 0x4FCF3C: a texture with its depth */
 static void tl_deep(ow_tiles *t, const ow_poly *p)
 {
     const int clear = (p->flags & OW_POLY_CLEAR) != 0u, shadow = (p->flags & OW_POLY_SHADOW) != 0u;
     const float scale = (float)(1u << t->shift);
     int32_t y, first, last, i;
-    int k, planes;
+    int k, simple;
     deep d;
     memset(&d, 0, sizeof d);
     d.p    = p;
@@ -604,7 +609,9 @@ static void tl_deep(ow_tiles *t, const ow_poly *p)
         d.bright = lamp->bright;
         d.weaker = lamp->weaker;
     }
-    planes = d.lit ? OW_PLANES : 0;
+    /* 0x4FA44F: without shadows or special lighting, the original
+     * still computes fog but never inspects the shadow masks. */
+    simple = d.lit && t->reduction == 2 && (p->flags & 0x4080u) == 0u;
     for (k = 0; k < OW_PLANES; k++) {
         const float by = k == OW_PLANE_V ? scale : 1.0f;
         for (i = 0; i < 3; i++) d.a[k][i] = (float)((double)by * p->plane[k][i]);
@@ -614,15 +621,17 @@ static void tl_deep(ow_tiles *t, const ow_poly *p)
     for (y = t->top; y <= t->bottom; y++) {
         float at[OW_PLANES];
         double dx, dy;
-        if (!tl_row(t, y, d.lit, &first, &last)) continue;
+        if (!tl_row(t, y, d.lit && !simple, &first, &last)) continue;
         dx = (double)(int32_t)((uint32_t)(first - y * ACROSS) << 8) - p->from[0];
         dy = (double)(int32_t)((uint32_t)y << 8) - p->from[1];
         at[OW_PLANE_NEAR] = (float)((dy * d.a[OW_PLANE_NEAR][2] + dx * d.a[OW_PLANE_NEAR][1]) + d.a[OW_PLANE_NEAR][0]);
-        if (planes != 0) dx = (float)dx;
+        /* Only 0x4FC22C stores and reloads dx between depth and UV
+         * (0x4FC36D, 0x4FC39E). The other two keep it in the x87. */
+        if (d.lit && !simple) dx = (float)dx;
         for (k = 0; k < OW_PLANE_NEAR; k++) at[k] = (float)((dy * d.a[k][2] + dx * d.a[k][1]) + d.a[k][0]);
         for (i = first; i <= last; i++) {
             tile *one = &t->tiles[i];
-            const int some = tl_deep_tile(t, one, shadow);
+            const int some = tl_deep_tile(t, one, shadow, simple);
             if (some) {
                 if (one->stamp != t->stamp) tl_deep_corner(t, one, &d, at, 0);
                 tl_deep_corner(t, one + ACROSS, &d, at, 1);
@@ -778,9 +787,9 @@ void ow_tiles_use(ow_tiles *t, const ow_tiles_texture *textures, int32_t texture
     t->lamp_count    = lamp_count;
 }
 
-void ow_tiles_pair_rows(ow_tiles *t, int enabled)
+void ow_tiles_reduction(ow_tiles *t, int reduction)
 {
-    t->pair_rows = enabled;
+    t->reduction = reduction;
 }
 
 void ow_tiles_draw(ow_tiles *t, const ow_poly *p)
