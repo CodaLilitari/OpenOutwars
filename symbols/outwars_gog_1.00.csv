@@ -163,6 +163,7 @@ address,name,kind,confidence,comment
 0041E18C,rule_master_hold_run,func,confirmed,"run of the ""hold"" rule of the master (1000) (+0x178): the targeting, the steering (mode 1) and the cliff rule on: it wanders, turning at 0xE3; ported src/standalone/ow_hy_boss_rules.c, checked by tools/emulate_hydrans.py"
 0041E368,rule_master_freeze_run,func,confirmed,"run of the ""freeze"" rule of the master (1000) (+0x178): the targeting, the steering and the cliff rule off; stands for 32 * (1 + r%5) frames (state 1), or for r%0x400 below 0x80 turns by up to 89 degrees (state 7); ported src/standalone/ow_hy_boss_rules.c, checked by tools/emulate_hydrans.py"
 0041E59C,proj_linear_step,func,confirmed,"EAX proj, stack0 dt_sec, stack1 gravity (ret 8): snapshots pos to prev (+0x0C..+0x14), applies optional gravity (u8[m+0x14]!=0) to vz, and integrates pos += trunc(v*dt_sec); reimplemented src/hook/mission.c"
+0041E6EC,campaign_load,func,confirmed,"EAX is the campaign buffer. Read outwars.cmp into +0x40, divide the byte count by 416 and store count, first and last at +0x3100, +0x3104 and +0x3108"
 0041EF00,input_tree_init,func,confirmed,"Register the 320-byte sequence table with 0x41EFD4 and initialize flags at 0x647418 and 0x64750C; reimplemented src/hook/mission.c"
 0041EFD4,action_cheat_dispatch,func,confirmed,"EAX action_id (0..32): gated by 0x4D94F8()==0 && [0x527B34]==0; plays snd_req 0x68 via 0x4AE6B4, caches 0x472714 into [0x647524], locates local slot (+0x10!=0 && +0x00==0), gates SP via 0x455578 into F[0], and switches on 33 cheat/debug actions (toggling 0x647418[0..65], weapons/gliders/invulnerability/stealth/teleport/triggers/BIGBROTHER/DEREK7, HUD 0x4740E4, audio 0x487A10, returning 0x4D94F8()); reimplemented src/hook/mission.c"
 0042018C,action_flags_reset,func,confirmed,"Clear 28 action dwords beginning at 0x647418 and return 0x70; reimplemented src/hook/mission.c"
@@ -959,6 +960,7 @@ address,name,kind,confidence,comment
 004B6A94,sound_emitter_set_pos,func,confirmed,"Update 12-byte emitter pos at 0xF8BB5C + slot*24 if active byte 0xF8BB68+slot*24 != 0 (returns 0 else 0xFF); reimplemented src/hook/mission.c"
 004B6B40,sound_emitter_end,func,confirmed,"DL a place of 0xF8BB54, BL 1 (kept at +0x06): its structure is destroyed. If it has not ended before, sound 0x54 bursts now (0x4F and 0x4E, heard everywhere), any other is ended for everybody; with 0x8E byte 0xF89C73 says that rag02's generator is gone; ported src/standalone/ow_sounds.c (ow_sound_of_structure_ends)"
 004B6D95,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
+004B6DA8,campaign_play_movies,func,confirmed,"EAX is the stage. Compare the three bytes at campaign record +0x11C, +0x15D and +0x19E, using the filename 64 bytes before each match"
 004B6E9C,main_menu_event_handler,func,confirmed,"shelldb\main.spt handler (4 stack args, ret 0x10; only arg0 low byte read): commands 0xA-0xB set byte [0xF850B0]=1, 0xC brackets sound_play ([0xFA265C]=0x7A) with 0x4CD22C, 0x11 builds the outwars.chm help path (0x4CE368, name 0x524037) and calls the GOG help thunk gog_help_shellexecute with (0x50150C(0x1356430), buf, 0xB, 0); reimplemented src/hook/spt.c"
 004B6F0F,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
 004B6FF5,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
@@ -970,6 +972,7 @@ address,name,kind,confidence,comment
 004BAD31,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
 004BBD8C,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
 004BF960,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
+004C138B,,comment,confirmed,"Only result 4 advances the campaign. At the last index clear 0xA04604 and return 0x4B7048, otherwise select the next 416-byte record"
 004C161C,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
 004C16E0,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
 004C2680,,comment,confirmed,"GOG: former WinHelpA call, now calls gog_help_shellexecute"
@@ -1962,6 +1965,8 @@ address,name,kind,confidence,comment
 005395FC,g_skeletons,data,likely,"8 tables of 0x4C bytes, one per marine model id 100-450: node pointers by bone number, then a bound flag at +0x48"
 0053985C,g_motionPool,data,likely,"every loaded motion frame: vectors of 3 x i16 and 2 padding bytes, up to 136,000"
 0064325C,g_motionPoolUsed,data,likely,vectors used in g_motionPool
+006434CC,g_campaignRecords,data,confirmed,"outwars.cmp records, 416 bytes each. The first 64 bytes hold the mission stem. See 0x4B6DA8 and 0x4C13E8"
+00646594,g_campaignLast,data,confirmed,"Last campaign index, inclusive. Compared to the current index at 0x4C13A3"
 0064752C,g_environmentDpc,data,likely,the loaded environment .dpc
 006488E8,g_viewOutside,data,confirmed,"byte; the view to come back to from the close one (places 0x1645)"
 0064AF40,g_watching,data,likely,"i32; which player he watches in a network game, 0 for himself; a key for a view clears it"
@@ -2050,6 +2055,9 @@ address,name,kind,confidence,comment
 00A03904,g_missionTimeLimit,data,likely,"the countdown: the .mis Time Allotted x 1,000,000 (the game reads it as seconds; the Mission Builder saves its minutes box there), or (minutes x 60 + seconds) x 1,000,000 from action kind 7; nonzero enables the timer"
 00A040A0,g_gpcPath,data,likely,path of the mission .GPC group file
 00A04120,g_rpcPath,data,likely,path of the mission .RPC ramp file
+00A04604,g_campaignIndex,data,confirmed,"Zero-based index into g_campaignRecords, used at 0x4B6DE4 and incremented on victory at 0x4C13D1"
+00A04624,g_shellMissionMode,data,likely,"Byte. Campaign movies require zero at 0x4C12F0 and 0x4C4E95, mode 1 takes a separate path at 0x4C1364"
+00A04625,g_shellMissionResult,data,confirmed,"Byte. Results 1, 2 and 5 select movie stages 8 and 9. Result 4 advances at 0x4C138B"
 00A04628,g_setupDetailLevel,data,likely,"setup screen detail level, 0 to 2, 2 = most detail; mission_start reads it as +0x60 of 0xA045C8"
 00A04634,g_playerRoster,data,confirmed,"28 bytes each: the player, then his squadmates: id, sex, suit, five weapons, +0x14 the hit points"
 00F84C18,g_screen,data,likely,"the one shell Screen reused by all 20 shell_screen_load callers; fields in docs/data-files.md (.SPT), in use to +0x498"

@@ -1,0 +1,119 @@
+# Single-player campaign
+
+## Retail order and transitions
+
+The supplied GOG 1.0 `outwars.exe` has SHA-256
+`484c7dc19a6f45e81af6a85e617761e01ec64ea784b17c45f8274fccf8f6a4c3`.
+Its `outwars.cmp` has SHA-256
+`1e8f63b2f3ee9b8d21a87b7b7ade41fa24ecc92385d6f338a8f77c4d5ae65dd1`.
+All addresses below are virtual addresses in that executable. See the
+[symbol map](../symbols/outwars_gog_1.00.csv).
+
+* `0x41E6EC` reads the file and divides its length by `0x1A0`. The 10,816
+  bytes give **26 campaign missions**, indexed from 0 through 25. The disc
+  changes from 1 to 2 at Rag01. The order below follows these records.
+* The shell checks the game mode at `0x4C12F0` and `0x4C1364`. For the
+  campaign, result 4 at `0x4C138B` advances the index at `0xA04604` by one,
+  copies the next name and disc, or resets the index and returns to the menu
+  at the end. Loss leaves the index alone. There is no alternate victory
+  branch here. A mission can have several internal routes to its goal.
+* **IA01** is a separate exercise. See the heading in `misn/ia01.txt`,
+  the `ia01` fallback at `0x52098C` and the absence of an IA01 record in
+  `outwars.cmp`. Keep its results independent of story completion.
+* The six little-endian integers at record offset `0xC4` include briefing
+  (`0x4BFA56`), debriefing (`0x4C126D`) and equipment (`0x4BFD8F`) gates
+  at indices 0, 1 and 2. Index 4 gives the technology tier (`0x4C2EA9`)
+  and 5 the squad size setting (`0x4BFB7A`). Mik01 bypasses briefing,
+  Dead04 bypasses debriefing, and Mik01, Rag02, Jug03 and Dead04 have
+  fixed equipment. The meaning of index 3 remains open.
+
+### Movie cues
+
+`0x4B6DA8` reads three slots starting at record offset `0xDC` with stride
+65. Each has a 64-byte name followed by a stage byte. The last byte of
+the record at `0x19F` is outside the slots. The three comparisons use
+`0x6435E8 + 416 * index + 65 * slot`. The following calls establish when
+each named movie is due. Stages with empty slots have no movie in this CMP.
+
+| Stage | Call | Point in the game | Missions with a cue |
+| --- | --- | --- | --- |
+| 1 | `0x4BEE23` | Before world title | None |
+| 2 | `0x4BEF05` | Before mission title | Oasis1, Anub01, Dead01 |
+| 3 | `0x4BF9FB` | Before briefing | None |
+| 4 | `0x4BFDDD` | After briefing | None |
+| 5 | `0x4C4D66` | Before deployment | Oasis4, Rag01, Jug01 |
+| 6 | `0x4C4EBF` | On victory | Dead04 |
+| 7 | `0x4C1326` | After victory debrief | Mik01, Oasis7, Anub05, Rag06, Jug03 |
+| 8 | `0x4C4EBF` | On loss (results 1, 2 or 5) | Jug03, Dead01, Dead04 |
+| 9 | `0x4C1317` | After loss debrief | None |
+
+The briefing portraits in `movies/` use separate files. The parser tests
+in [test_ai_campaign_all_missions.c](../tests/phase4/test_ai_campaign_all_missions.c)
+check all 78 slots, the last slot boundary, unterminated names and a nonzero
+pad byte. Decoding, sound and on-screen presentation require separate checks.
+
+## Mission verification
+
+Set `OW_TEST_GAME_DIR` to the directory containing the supplied GOG files.
+With the standalone tests enabled, build the `test_campaign_play` target
+and run it from the build tree. Use `test_campaign_play dead04` to run
+one mission or run it without arguments for all 27. The corresponding
+CTest is `phase4_campaign_play`. It skips with code 77 without game data.
+
+[The routes](../tests/phase4/campaign_routes.h) use feedback from a
+read-only view of the game. [The driver](../tests/phase4/test_campaign_play.c)
+applies keys and mouse deltas through `ow_game_set_input` and
+`ow_game_step`. It then reloads the mission and plays back only those
+inputs. Both passes require a living player, the original mission's
+completion trigger, a victory result, the same number of steps and the
+same final simulation hash. Several routes check additional objectives
+to catch shortcuts or losses that the exit test would miss.
+
+The reference run at `556b9da` used native Windows x64, seed 42, high
+detail, the mission's starting suit and weapons, and a fixed 33 ms step
+except for **Rag04 and Rag06**, both at 40 ms throughout. The jet pack
+and gravity depend on timing (see `ow_body_core.c`). The 26 missions took
+206,641 steps and the exercise took 5,759, repeated once from fresh loads.
+The last column gives the first ten hex digits of each reported SHA-256
+for comparison. Each row records a successful automated route, with
+health measured at the result tick. This run uses neither menus nor a
+renderer and gives no evidence of how a human would fare at other speeds.
+
+| Mission | Steps | HP | Trigger | Route or completion condition | Hash |
+| --- | ---: | ---: | ---: | --- | --- |
+| Mik01 | 1267 | 50 | 0 | Reach the exit navigation point | `e937d9c4a1` |
+| Oasis1 | 5852 | 50 | 21 | Touch the pillars and finish the course | `5aa9c1490e` |
+| Oasis2 | 4664 | 50 | 8 | Hit the targets and mine both silos | `c0109e0cb1` |
+| Oasis3 | 1414 | 11 | 6 | Clear the opposition | `055ffd00f6` |
+| Oasis4 | 5025 | 41 | 5 | Reach Alpha and the dropship | `b1474f7612` |
+| Oasis5 | 11026 | 49 | 32 | Hold until the evacuation ship reaches its waypoint | `70714454ad` |
+| Oasis6 | 5338 | 2 | 15 | Set three charges and escape in time | `a788f18dce` |
+| Oasis7 | 7906 | 23 | 5 | Take the keycard and reach the roof | `94df23a3cf` |
+| Anub01 | 8891 | 32 | 5 | Reach all nine beacons | `66433a45a3` |
+| Anub02 | 11011 | 14 | 0 | Destroy five silos and protect the science ship | `dbde78c279` |
+| Anub03 | 15436 | 26 | 12 | Cover the strike that breaches the tunnel | `91ddd50fc4` |
+| Anub04 | 13066 | 35 | 29 | Clear the mine, cache and tunnel and exit | `7a10d762cb` |
+| Anub05 | 3658 | 8 | 1 | Enter the lair and kill the Queen | `534737a53b` |
+| Rag01 | 10303 | 9 | 14 | Rescue La Diabla and demolish the tunnel | `fb51c9918e` |
+| Rag02 | 13811 | 26 | 2 | Destroy the generator and gun | `aaf0cae7c0` |
+| Rag03 | 9885 | 23 | 25 | Account for twelve squads | `f2d091c184` |
+| Rag04 | 10289 | 21 | 7 | Extract Russell, collect the data and defeat the berserker | `46dec7075c` |
+| Rag05 | 19853 | 44 | 20 | Evacuate both trucks, protect both SAMs and engage the last drop | `79aef3fe55` |
+| Rag06 | 8742 | 11 | 14 | Start demolition and escape | `e5c67da3a2` |
+| Jug01 | 4671 | 37 | 20 | Eliminate the guards while sparing the Mastermind | `6b7913b357` |
+| Jug02 | 4804 | 17 | 14 | Cover the engineers until the first arrives | `8d86445579` |
+| Jug03 | 1821 | 18 | 1 | Kill the Queen | `f242c1554a` |
+| Dead01 | 3320 | 6 | 8 | Stop the four attacking groups before the engine fails | `3c9ffc3bbb` |
+| Dead02 | 5010 | 12 | 7 | Retrieve the inertial dampener and return to the exit | `72fc47d75c` |
+| Dead03 | 10435 | 11 | 7 | Destroy all five heat sinks, crest the vent and enter | `63759d718c` |
+| Dead04 | 9143 | 41 | 2 | Disable six fields, arm the bomb and destroy the rail car | `aea6a2033f` |
+| IA01 (separate) | 5759 | 12 | 7 | Collect timed mines, demolish two silos and destroy the SAM launcher | `6245104dc8` |
+
+Read the trigger and action tables in the corresponding `misn/*.mis`
+with [mis_tool.py](../tools/mis_tool.py) for the exact tests. In particular,
+Rag03 starts counter 0 at 12 even though a later wave can add a thirteenth
+group. Rag05 can count damage to the last airborne group. Jug02 checks
+the first arrival, while this route also checks that all three engineers
+survived. Jug03 ends on the Queen's death. Dead04 starts its timer at the
+console and ends on the rail car's destruction. Neither mission has a
+further player-controlled extraction after that victory trigger.

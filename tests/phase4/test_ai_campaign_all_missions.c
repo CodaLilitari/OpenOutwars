@@ -1069,6 +1069,12 @@ static void test_campaign_cmp_saves_and_briefings(void)
     wr_le32(cmp_buf + 0x0D4u, 0u); /* params[4] tech = 0 */
     wr_le32(cmp_buf + 0x0D8u, 0u); /* params[5] wingmen = 0 */
     memcpy(cmp_buf + 0x0DCu, "mikhal01.avi", 12u);
+    cmp_buf[0x11Cu] = 7u;
+    memset(cmp_buf + 0x11Du, 'b', 64u);
+    cmp_buf[0x15Du] = 8u;
+    memcpy(cmp_buf + 0x15Eu, "other.avi", 9u);
+    cmp_buf[0x19Eu] = 9u;
+    cmp_buf[0x19Fu] = 123u;
 
     /* Record 1: oasis1 (disc 1, tech 1, wingmen 0) */
     memcpy(cmp_buf + OW_CMP_RECORD_BYTES + 0x000u, "oasis1", 6u);
@@ -1087,6 +1093,17 @@ static void test_campaign_cmp_saves_and_briefings(void)
     OW_ASSERT_EQ_U32(cmp.count, 3u);
     OW_ASSERT_STREQ(cmp.records[0].mission_name, "mik01");
     OW_ASSERT_STREQ(cmp.records[0].movies[0], "mikhal01.avi");
+    OW_ASSERT_EQ_INT(cmp.records[0].movies[0][64], 7);
+    OW_ASSERT_EQ_INT((int)strlen(cmp.records[0].movies[1]), 63);
+    OW_ASSERT_EQ_INT(cmp.records[0].movies[1][64], 8);
+    OW_ASSERT_STREQ(cmp.records[0].movies[2], "other.avi");
+    OW_ASSERT_EQ_INT(cmp.records[0].movies[2][64], 9);
+    OW_ASSERT_EQ_INT(cmp.records[0].pad_byte, 123);
+    OW_ASSERT_EQ_INT(ow_cmp_movie_stage(&cmp.records[0], 1), OW_CMP_LOSS);
+    OW_ASSERT_EQ_INT(ow_cmp_movie_stage(&cmp.records[0], 3), OW_CMP_NO_MOVIE);
+    OW_ASSERT_EQ_INT(ow_cmp_movie_stage(NULL, 0), OW_CMP_NO_MOVIE);
+    cmp.records[0].movies[0][64] = 99;
+    OW_ASSERT_EQ_INT(ow_cmp_movie_stage(&cmp.records[0], 0), OW_CMP_NO_MOVIE);
     OW_ASSERT_EQ_INT(cmp.records[2].params[4], 2);
     OW_ASSERT_EQ_INT(cmp.records[2].params[5], 2);
 
@@ -2053,6 +2070,23 @@ static void test_real_gog_campaign_and_all_40_missions(void)
     OW_ASSERT_STREQ(cmp.records[21].movies[1], "jug03_b.avi");
     OW_ASSERT_STREQ(cmp.records[25].mission_name, "dead04");
     OW_ASSERT_EQ_INT(cmp.records[25].params[4], 4);
+    {
+        /* Scene stage is the final byte of each movie slot. Unused slots
+         * and the last record byte do not schedule any movie. */
+        static const uint8_t stages[26][3] = {
+            {7}, {2}, {0}, {0}, {5}, {0}, {0}, {7},
+            {2}, {0}, {0}, {0}, {7}, {5}, {0}, {0}, {0}, {0}, {7},
+            {5}, {0}, {7, 8}, {2, 8}, {0}, {0}, {6, 8}
+        };
+        for (i = 0u; i < cmp.count; i++) {
+            const ow_cmp_record *rec = &cmp.records[i];
+            for (uint32_t m = 0u; m < OW_CMP_MOVIE_SLOTS; ++m) {
+                OW_ASSERT_EQ_INT(rec->movies[m][64], stages[i][m]);
+                OW_ASSERT_EQ_INT(ow_cmp_movie_stage(rec, m), stages[i][m]);
+                OW_ASSERT_EQ_INT(rec->movies[m][0] != 0, stages[i][m] != 0);
+            }
+        }
+    }
 
     /* Load undef*.txt reference strings to ensure every SP mission loads authentic text */
     OW_ASSERT_EQ_INT(ow_campaign_load_briefing(vfs, "undef", OW_BRIEF_MISSION, undef_txt[0], sizeof(undef_txt[0])), 0);

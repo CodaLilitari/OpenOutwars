@@ -392,38 +392,8 @@ static void sh_refresh_catalogs(ow_shell *sh, ow_game *game)
     sh->has_cmp = 0;
     memset(&sh->campaign, 0, sizeof(sh->campaign));
 
-    if (vfs != NULL) {
-        if (ow_cmp_load_vfs(vfs, "outwars.cmp", &sh->campaign) == 0 && sh->campaign.count > 0u) {
-            sh->has_cmp = 1;
-        } else {
-            /* Direct 416-byte record parse fallback if Stage 2 Campaign module is not linked yet */
-            uint8_t *buf = NULL;
-            size_t sz = 0u;
-            if (ow_vfs_read_all(vfs, "outwars.cmp", &buf, &sz) == OW_VFS_OK) {
-                uint32_t cnt = (uint32_t)(sz / OW_CMP_RECORD_BYTES);
-                if (cnt > OW_CMP_MAX_MISSIONS) cnt = OW_CMP_MAX_MISSIONS;
-                if (cnt > 0u) {
-                    memcpy(sh->campaign.records, buf, (size_t)cnt * OW_CMP_RECORD_BYTES);
-                    sh->campaign.count = cnt;
-                    sh->has_cmp = 1;
-                }
-                ow_vfs_free(buf);
-            }
-        }
-        /* Defensively force NUL termination on all fixed string fields of every .CMP record. */
-        if (sh->has_cmp) {
-            uint32_t r, m;
-            for (r = 0u; r < sh->campaign.count && r < OW_CMP_MAX_MISSIONS; r++) {
-                ow_cmp_record *rec = &sh->campaign.records[r];
-                rec->mission_name[sizeof(rec->mission_name) - 1u] = '\0';
-                rec->world_pcx[sizeof(rec->world_pcx) - 1u]       = '\0';
-                rec->mission_pcx[sizeof(rec->mission_pcx) - 1u]   = '\0';
-                for (m = 0u; m < OW_CMP_MOVIE_SLOTS; m++) {
-                    rec->movies[m][OW_CMP_MOVIE_NAME_CAP - 1u] = '\0';
-                }
-            }
-        }
-    }
+    if (vfs && ow_cmp_load_vfs(vfs, "outwars.cmp", &sh->campaign) == 0)
+        sh->has_cmp = 1;
 
     sh->skirmish_count = 0u;
     if (vfs != NULL) {

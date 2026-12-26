@@ -176,9 +176,9 @@ int ow_cmp_parse(const uint8_t *data, size_t size, ow_cmp_campaign *out)
             rec->params[j] = cmp_le32s(src + 0x0C4u + (size_t)j * 4u);
         }
         for (j = 0u; j < OW_CMP_MOVIE_SLOTS; j++) {
-            cmp_copy_fixed_str(rec->movies[j], OW_CMP_MOVIE_NAME_CAP,
-                               src + 0x0DCu + (size_t)j * OW_CMP_MOVIE_NAME_CAP,
-                               OW_CMP_MOVIE_NAME_CAP);
+            const uint8_t *slot = src + 0x0DCu + (size_t)j * OW_CMP_MOVIE_BYTES;
+            cmp_copy_fixed_str(rec->movies[j], OW_CMP_MOVIE_NAME_CAP, slot, OW_CMP_MOVIE_NAME_CAP);
+            rec->movies[j][OW_CMP_MOVIE_NAME_CAP] = (char)slot[OW_CMP_MOVIE_NAME_CAP];
         }
         rec->pad_byte = src[0x19Fu];
 
