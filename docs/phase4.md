@@ -189,6 +189,10 @@ openoutwars --game-dir /path/to/outwars-gog --mission Mik01 \
 openoutwars --headless --game-dir /path/to/outwars-gog --mission Mik01 \
   --seed 42 --replay mik01_walk.csv --capture-png /tmp/mik01.png --print-state
 
+# Classic software after the first update, at its native size
+openoutwars --headless --game-dir /path/to/outwars-gog --mission Mik01 \
+  --visual-mode classic_sw --frames 1 --seed 42 --capture-png /tmp/mik01-sw.png
+
 # External / fan-made mission (read-only)
 openoutwars --headless --game-dir /path/to/outwars-gog \
   --mission abyss --mission-file /path/to/owup/netmisn/abyss.mis --seed 99 --frames 60
@@ -266,29 +270,34 @@ OW_NO_UPDATE_CHECK=1 openoutwars --shell
 
 `openoutwars-mcp` implements MCP `2024-11-05` over stdio (auto-detecting newline-delimited JSON and `Content-Length:` framing) with Draft 2020-12 JSON Schemas for all seven engine hooks:
 
-1. `load_mission(game_dir, mission_name, mission_file?, seed?, headless?)`
+1. `load_mission(game_dir, mission_name, mission_file?, seed?, headless?, detail?)`
 2. `step_frames(count, dt_ms?)`
 3. `send_input(keys?, mouse_dx?, mouse_dy?, actions?)`
 4. `read_state()`
-5. `run_replay(replay_csv, is_path?, game_dir?, mission_name?, mission_file?, seed?, dt_ms?, stop_on_end?)`
+5. `run_replay(replay_csv, is_path?, game_dir?, mission_name?, mission_file?, seed?, dt_ms?, stop_on_end?, detail?)`
 6. `capture_frame(out_png, visual_mode?, width?, height?)`
-7. `compare_trace(game_dir, trace_path, continuous=false)`
+7. `compare_trace(game_dir, trace_path, continuous=false, detail?)`
+
+Set `detail` to `low`, `medium` or `high` **before** advancing the game. Changing what the picture draws can change the next random number. `load_mission` and `compare_trace` default to `high`. An inline or file replay keeps the current setting unless given another one. The replies to these three calls and `capture_frame` include the selected level. A capture reads the picture collected by the last update.
+
+For a CPU capture, use the mission camera after at least one update, outside the menus. Request `classic_sw` at 640 × 480. A different size, an explicit camera override or another visual mode uses the general renderer. PNG captures include the standalone text layer. See [the raw frame checks](renderer.md#drawing-the-cockpit) for comparisons before text.
 
 #### Drive the simulation
 
 Use `openoutwars-mcp` as a local stdio server, with no required arguments. The same dispatcher accepts one flat JSON command per line through `openoutwars --json-control`. Use paths visible to the engine process. A typical session looks like this.
 
 ```jsonl
-{"cmd":"load_mission","game_dir":"/games/outwars","mission_name":"Mik01","seed":42}
+{"cmd":"load_mission","game_dir":"/games/outwars","mission_name":"Mik01","seed":42,"detail":"high"}
 {"cmd":"send_input","keys":["W","G"]}
 {"cmd":"step_frames","count":3,"dt_ms":33}
 {"cmd":"send_input","keys":[]}
 {"cmd":"read_state"}
+{"cmd":"capture_frame","out_png":"/tmp/mik01-sw.png","visual_mode":"classic_sw","width":640,"height":480}
 {"cmd":"compare_trace","game_dir":"/games/outwars","trace_path":"traces/original/Jug01_idle.owtr"}
 {"cmd":"read_state"}
 ```
 
-Physical key names in `keys` use the same controls as numeric DirectInput scan codes, and `actions` takes names (`forward`, `nose_up`, `aim_left`, `weapon_3`, `fire_weapon_2`, `quick_turn`), names of keys, or a number with the bits `OW_SIM_ACT_*`. The schema has all of them. To switch the lantern, send the action `light` or the key `L`, then release it before the next press. The name preserves bit 54 even in clients with limited JSON number precision. `mouse_dx` and `mouse_dy` are counts of the mouse, to the right and towards the player: each turns him by 0.176°, or moves his aim by half of that. They count for one frame. `send_input` returns all bits together as `actions`, and under `unknown` each name that there is not. The snapshot includes the original `seed`, current `rng_state` and each unit's `type_id`, `active_order` index, `is_player` and `lod_materialized`.
+Physical key names in `keys` use the same controls as numeric DirectInput scan codes, and `actions` takes names (`forward`, `nose_up`, `aim_left`, `weapon_3`, `fire_weapon_2`, `quick_turn`), names of keys, or a number with the bits `OW_SIM_ACT_*`. The schema has all of them. To switch the lantern, send the action `light` or the key `L`, then release it before the next press. `read_state` reports `player.lantern_on` as a boolean in Anub04 and ANUB05 and `null` when the player has no lantern. The name preserves bit 54 even in clients with limited JSON number precision. `mouse_dx` and `mouse_dy` are counts of the mouse, to the right and towards the player: each turns him by 0.176°, or moves his aim by half of that. They count for one frame. `send_input` returns all bits together as `actions`, and under `unknown` each name that there is not. The snapshot includes the original `seed`, current `rng_state` and each unit's `type_id`, `active_order` index, `is_player` and `lod_materialized`.
 
 `player.view` in the snapshot is the player's view: `first`, `near`, `far`, `helicopter`, `drop` or `close`. The action `camera` goes on to the next of the first five, and from the last to the first.
 
@@ -305,6 +314,8 @@ Physical key names in `keys` use the same controls as numeric DirectInput scan c
 Read `result.structuredContent` in MCP or the top-level object in plain JSON. A successful comparison can report `report.matched=false`. Inspect `report.first_div_tick`, `first_div_detail` and `category_first_div` in the [CLI report](traces.md). Parse, mount and execution errors return an error message.
 
 Check `report.load.rng` and `report.draws` separately. `rng_coverage.synchronized_ticks` counts starts from recorded `r=` values. By default the replayer sets every available start. With `continuous` true, it takes only the first frame's `r=` if present. Both modes check the frame's final state before the next tick. Verify `report.frame_rng.continuous`, `synchronized_ticks`, `alike`, `compared` and `first_div` to establish agreement. The denominator for `report.draws.alike` remains the sum of `rng_coverage.recorded_ends` (explicit `e=`, before rendering) and `rng_coverage.next_starts` (the next `r=` when there is no `e=`). A frame without a following start has no boundary check.
+
+For a negative control, compare `traces/original/Jug01_idle.owtr` with `continuous` true and `detail` set to `medium`. The recording uses high detail. The first RNG disagreement precedes the first gameplay disagreement. Repeat at high detail to check all 900 ticks and 899 boundaries. See `test_mcp_real_gog_mik01_and_capture` in `tests/phase4/test_mcp_server.c`.
 
 ---
 

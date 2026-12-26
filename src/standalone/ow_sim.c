@@ -1876,7 +1876,7 @@ int ow_sim_serialize_state_json(const ow_sim *sim, char *out_buf, size_t out_cap
              "\"angles\":[%.2f,%.2f,%.2f],\"hp\":%d,\"armor\":%d,\"grounded\":%s,"
              "\"jets_enabled\":%s,\"view\":\"%s\",\"last_hf_hit\":%s,\"last_hf_depth\":%d,"
              "\"last_hf_push\":[%d,%d,%d],\"last_ground_z\":%d,"
-             "\"suit_class\":%d,\"active_weapon_slot\":%d,\"jet_fuel\":%d,\"glider_active\":%s},",
+             "\"suit_class\":%d,\"active_weapon_slot\":%d,\"jet_fuel\":%d,\"glider_active\":%s,",
              (int)sim->player.unit_index,
              (int)sim->player.pos[0], (int)sim->player.pos[1], (int)sim->player.pos[2],
              (double)sim->player.vel[0], (double)sim->player.vel[1], (double)sim->player.vel[2],
@@ -1894,6 +1894,9 @@ int ow_sim_serialize_state_json(const ow_sim *sim, char *out_buf, size_t out_cap
              (int)sim->player.jet_fuel,
              sim->player.combat.glider_active ? "true" : "false");
     jw_raw(&w, tmp);
+    jw_raw(&w, "\"lantern_on\":");
+    jw_raw(&w, sim->effects.lantern < 0 ? "null" : sim->effects.lantern_off ? "false" : "true");
+    jw_raw(&w, "},");
     jw_target_and_squad(&w, sim);
 
     /* Flags */

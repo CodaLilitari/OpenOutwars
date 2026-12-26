@@ -216,6 +216,11 @@ static void test_mcp_protocol_and_synthetic_tools(void)
     OW_ASSERT(strstr(resp, "\"capture_frame\"") != NULL);
 
     OW_ASSERT(strstr(resp, "\"compare_trace\"") != NULL);
+    OW_ASSERT(strstr(resp, "\"detail\":{\"type\":\"string\",\"enum\":[\"low\",\"medium\",\"high\"]") != NULL);
+    OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(
+        srv, "{\"cmd\":\"compare_trace\",\"game_dir\":\".\",\"trace_path\":\"fake\",\"detail\":\"tiny\"}",
+        resp, sizeof(resp)), 1);
+    OW_ASSERT(strstr(resp, "detail must be") != NULL);
     OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(
         srv, "{\"cmd\":\"compare_trace\",\"game_dir\":\".\",\"trace_path\":\"fake\",\"continuous\":1}",
         resp, sizeof(resp)), 1);
@@ -244,12 +249,19 @@ static void test_mcp_protocol_and_synthetic_tools(void)
         snprintf(req, sizeof(req),
                  "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\","
                  "\"params\":{\"name\":\"load_mission\",\"arguments\":{"
-                 "\"mission_name\":\"mcp_synth\",\"mission_file\":\"%s\",\"seed\":77,\"headless\":true}}}",
+                 "\"mission_name\":\"mcp_synth\",\"mission_file\":\"%s\",\"seed\":77,\"headless\":true,\"detail\":\"low\"}}}",
                  esc_mis);
     }
     OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv, req, resp, sizeof(resp)), 1);
     OW_ASSERT(strstr(resp, "\"isError\":false") != NULL);
     OW_ASSERT(strstr(resp, "\"ok\":true") != NULL);
+
+    OW_ASSERT(strstr(resp, "\"detail\":\"low\"") != NULL);
+    OW_ASSERT_EQ_INT(ow_game_get_detail_level(ow_mcp_server_game(srv)), 0);
+    OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv,
+        "{\"cmd\":\"load_mission\",\"mission_name\":\"nosuch\",\"detail\":1}", resp, sizeof resp), 1);
+    OW_ASSERT(strstr(resp, "detail must be") != NULL);
+    OW_ASSERT_EQ_INT(ow_game_get_detail_level(ow_mcp_server_game(srv)), 0);
 
     /* Physical key names and numeric DIKs must give identical controls. */
     {
@@ -328,14 +340,18 @@ static void test_mcp_protocol_and_synthetic_tools(void)
     OW_ASSERT(strstr(resp, "\"target\":null,\"squad\":{\"members\":0,\"alive\":0,\"order\":\"rejoin\","
                            "\"cease_fire\":false,\"menu\":false}") != NULL);
 
+    OW_ASSERT(strstr(resp, "\"lantern_on\":null") != NULL);
+
     /* 7. run_replay inline CSV */
     OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(
         srv, "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\","
              "\"params\":{\"name\":\"run_replay\",\"arguments\":{"
              "\"replay_csv\":\"frame,actions_hex,mouse_dx,mouse_dy,dt_ms\\n0,0x01,0,0,33\\n120,0x00,0,0,33\\n\","
-             "\"seed\":77}}}",
+             "\"seed\":77,\"detail\":\"medium\"}}}",
         resp, sizeof(resp)), 1);
     OW_ASSERT(strstr(resp, "\"victory\":true") != NULL);
+    OW_ASSERT(strstr(resp, "\"detail\":\"medium\"") != NULL);
+    OW_ASSERT_EQ_INT(ow_game_get_detail_level(ow_mcp_server_game(srv)), 1);
     OW_ASSERT(strstr(resp, "\"state_hash\":") != NULL);
 
     /* 8. Regression: run_replay huge frame cap (>100000) rejected immediately */
@@ -521,6 +537,29 @@ static void test_mcp_real_gog_mik01_and_capture(void)
     {
         char esc_dir[2048];
         json_escape_str(saved_game_dir, esc_dir, sizeof(esc_dir));
+        /* Key and action reach the same lantern. Holding the button cannot
+         * toggle it again before it has been released. */
+        snprintf(req, sizeof req,
+                 "{\"cmd\":\"load_mission\",\"game_dir\":\"%s\",\"mission_name\":\"Anub04\",\"detail\":\"low\"}",
+                 esc_dir);
+        OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv, req, resp1, sizeof resp1), 1);
+        OW_ASSERT(strstr(resp1, "\"detail\":\"low\"") != NULL);
+        {
+            static const char *inputs[] = {"{}", "{\"keys\":[\"L\"]}", "{\"keys\":[\"L\"]}",
+                                           "{}", "{\"actions\":[\"light\"]}"};
+            int i;
+            for (i = 0; i < 5; ++i) {
+                snprintf(req, sizeof req,
+                         "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\","
+                         "\"params\":{\"name\":\"send_input\",\"arguments\":%s}}", inputs[i]);
+                OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv, req, resp1, sizeof resp1), 1);
+                OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv,
+                    "{\"cmd\":\"step_frames\",\"count\":1}", resp1, sizeof resp1), 1);
+                OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv,
+                    "{\"cmd\":\"read_state\"}", resp1, sizeof resp1), 1);
+                OW_ASSERT(strstr(resp1, i == 0 || i == 4 ? "\"lantern_on\":true" : "\"lantern_on\":false") != NULL);
+            }
+        }
         snprintf(req, sizeof(req),
                  "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\","
                  "\"params\":{\"name\":\"load_mission\",\"arguments\":{"
@@ -530,6 +569,7 @@ static void test_mcp_real_gog_mik01_and_capture(void)
     OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv, req, resp1, sizeof(resp1)), 1);
     OW_ASSERT(strstr(resp1, "\"isError\":false") != NULL);
     OW_ASSERT(strstr(resp1, "\"environment\":\"mik01.dpc\"") != NULL);
+    OW_ASSERT(strstr(resp1, "\"detail\":\"high\"") != NULL);
 
 #ifdef OW_TEST_TRACES_DIR
     /* Comparing another mission must preserve the loaded game and input. */
@@ -560,10 +600,24 @@ static void test_mcp_real_gog_mik01_and_capture(void)
         OW_ASSERT(strstr(resp2, "\"draws\":{\"first_div\":-1,\"alike\":899}") != NULL);
         snprintf(req, sizeof req,
                  "{\"cmd\":\"compare_trace\",\"game_dir\":\"%s\",\"trace_path\":\"%s\","
+                 "\"continuous\":true,\"detail\":\"medium\"}", esc, path);
+        OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv, req, resp2, sizeof resp2), 1);
+        OW_ASSERT(strstr(resp2, "\"synchronized_ticks\":1,") != NULL);
+        OW_ASSERT(strstr(resp2, "\"continuous\":true") != NULL);
+        OW_ASSERT(strstr(resp2, "\"detail\":\"medium\"") != NULL);
+        /* Negative control. Medium uses fewer draws than this high-detail
+         * recording. Even a bad comparison must leave our Mik01 untouched. */
+        OW_ASSERT(strstr(resp2, "\"matched\":false") != NULL);
+        OW_ASSERT(strstr(resp2, "\"first_div_tick\":839,") != NULL);
+        OW_ASSERT(strstr(resp2, "\"first_div\":820") != NULL);
+        OW_ASSERT_EQ_INT(ow_game_get_detail_level(active), 2);
+        snprintf(req, sizeof req,
+                 "{\"cmd\":\"compare_trace\",\"game_dir\":\"%s\",\"trace_path\":\"%s\","
                  "\"continuous\":true}", esc, path);
         OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv, req, resp2, sizeof resp2), 1);
         OW_ASSERT(strstr(resp2, "\"synchronized_ticks\":1,") != NULL);
         OW_ASSERT(strstr(resp2, "\"continuous\":true") != NULL);
+        OW_ASSERT(strstr(resp2, "\"detail\":\"high\"") != NULL);
         OW_ASSERT(strstr(resp2, "\"matched\":true") != NULL);
         OW_ASSERT(strstr(resp2, "\"alike\":899") != NULL);
         OW_ASSERT(ow_mcp_server_game(srv) == active);
