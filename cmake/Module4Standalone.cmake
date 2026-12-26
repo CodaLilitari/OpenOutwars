@@ -342,6 +342,10 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
         add_test(NAME phase4_classic COMMAND test_classic)
         set_tests_properties(phase4_classic PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy")
 
+        add_executable(test_picture_parts tests/phase4/test_picture_parts.c)
+        target_link_libraries(test_picture_parts PRIVATE ow_standalone_core ow_warnings)
+        add_test(NAME phase4_picture_parts COMMAND test_picture_parts)
+
         add_executable(test_panel tests/phase4/test_panel.c)
         target_link_libraries(test_panel PRIVATE ow_standalone_core ow_warnings)
         add_test(NAME phase4_panel COMMAND test_panel)
