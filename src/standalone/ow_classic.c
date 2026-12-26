@@ -2,6 +2,7 @@
 #include "standalone/ow_classic.h"
 
 #include "standalone/ow_sim.h"
+#include "renderer/ow_visual_mode.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -65,9 +66,15 @@ static void cl_frame(ow_classic *c, const ow_sim *sim, uint64_t time)
     const ow_mis_atmosphere_raw *raw = &sim->mission.atmo_raw;
     const uint32_t beat = (uint32_t)time / 2441u * 100u;
     ow_mesh_frame *f = &c->scene.frame;
-    f->end = (float)(sim->camera.reach > 0 ? sim->camera.reach : (int32_t)raw->clip_range);
-    f->fog = (float)(sim->camera.fog > 0 ? sim->camera.fog : (int32_t)raw->fog_range);
-    f->foggy = raw->fog_on != 0u;
+    const double scale = ow_detail_range_scale((uint32_t)OW_DETAIL_HIGH - f->reduction);
+    /* A scripted camera supplies its own distances after the detail keys.
+     * Clip is converted at 0x46D82C/0x46D8C2. Software fog goes through
+     * a float first, then the same conversion at 0x4E7EC6. */
+    f->end = (float)(sim->camera.reach > 0 ? sim->camera.reach
+                    : ow_detail_truncate((int32_t)raw->clip_range * scale));
+    f->fog = (float)(sim->camera.fog > 0 ? sim->camera.fog
+                    : ow_detail_truncate((float)((int32_t)raw->fog_range * scale)));
+    f->foggy = raw->fog_on != 0u && !f->fog_disabled;
     f->fog_colour = c->textures.fog_colour;
     f->waves[0] = (int32_t)(beat / 20u % 4095u); /* 0x4D4F2B */
     f->waves[1] = (int32_t)(beat / 29u % 4095u);
@@ -111,6 +118,7 @@ const uint16_t *ow_classic_draw_frame(ow_classic *c, ow_sim *sim, uint64_t time,
     if (c->tiles == NULL || c->picture == NULL || !ow_classic_polygons(c, sim, time)) return NULL;
     for (i = 0u; i < OW_MESH_LAMPS; i++) lamps[i] = c->scene.frame.lamps[i].shine;
     for (i = 0u; i < (uint32_t)OW_SCENE_WIDTH * OW_SCENE_HEIGHT; i++) c->picture[i] = empty;
+    ow_tiles_pair_rows(c->tiles, c->scene.frame.reduction != 0u);
     if (cockpit) {
         if (c->panel_tick == 0u)
             memset(c->picture + OW_SCENE_WIDTH * OW_SCENE_HEIGHT, 0,

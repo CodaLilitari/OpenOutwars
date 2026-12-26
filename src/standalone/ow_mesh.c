@@ -581,6 +581,22 @@ static int mh_marked(const uint8_t *node, int32_t *depth)
     return (mh_u16(node + 0x1A) & 0x7FF8u) != 0u;
 }
 
+/* 0x4D593D. Distant textures at reduced detail are a single colour.
+ * The red byte indexes a dot, and its plain palette entry is expanded
+ * back into RGB (0x4E813C) before the fog is applied. */
+static void mh_distant(work *w)
+{
+    const ow_tiles_texture *t;
+    uint32_t dot, rgb;
+    if (!w->f->reduction || w->nearest < (w->f->reduction == 2 ? 5000.0f : 7500.0f)) return;
+    t = &w->f->textures[w->texture].picture;
+    dot = w->colour >> 16;
+    if (!t->plain || dot >= (uint64_t)t->width * t->height) return;
+    rgb = t->plain[t->dots[dot]];
+    w->colour = (rgb & 0xF800u) << 8 | (rgb & 0x07E0u) << 5 | (rgb & 31u) << 3;
+    w->flags &= ~OW_POLY_TEXTURED;
+}
+
 /* A polygon of the mesh, or nothing */
 static int mh_draw(work *w, uint32_t bytes, ow_mesh_list *list)
 {
@@ -618,12 +634,16 @@ static int mh_draw(work *w, uint32_t bytes, ow_mesh_list *list)
     w->colour = mh_u32(poly + 0x18) & 0xFFFFFFu;
     if (dots == 0u)
         w->flags &= ~(OW_POLY_TEXTURED | OW_POLY_DEEP);
-    else if (!mh_textured(w, mh_u16(poly + tag) + (uint32_t)w->mesh->model->textures))
-        return 1;
+    else {
+        if (!mh_textured(w, mh_u16(poly + tag) + (uint32_t)w->mesh->model->textures)) return 1;
+        mh_distant(w);
+    }
     for (i = 0; i < w->count; i++) mh_project(w->f, w->list[i]);
     mh_fog(w);
     if (w->kind == DARK || w->owner->shadow) w->flags |= OW_POLY_SHADOW;
-    if (w->f->lit && (w->flags & OW_POLY_TEXTURED) != 0u && w->f->textures[w->texture].lit) mh_lamps(w);
+    if (w->f->reduction == 2 && (w->flags & OW_POLY_SHADOW) != 0u) return 1;
+    if (!w->f->reduction && w->f->lit && (w->flags & OW_POLY_TEXTURED) != 0u &&
+        w->f->textures[w->texture].lit) mh_lamps(w);
     return mh_give(w, depth, given, list);
 }
 
@@ -664,6 +684,7 @@ int ow_mesh_draw(const ow_mesh_frame *frame, const ow_mesh_seen *mesh, ow_mesh_l
     uint32_t left = mh_begin(&w, frame, mesh->model, mesh->node), bytes;
     w.mesh = mesh;
     w.owner = &frame->owners[mesh->owner];
+    if (frame->reduction == 2 && (w.owner->sky || w.owner->shadow)) return 1; /* 0x4D505B, 0x4D508C */
     list->clear = w.owner->sky || !frame->foggy;
     mh_basis(&w, frame->turns[mesh->turn], mesh->at, mesh->shift);
     for (; left > 0u && (bytes = mh_next(&w)) != 0u; left--) {

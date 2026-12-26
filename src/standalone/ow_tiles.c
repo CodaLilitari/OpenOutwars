@@ -62,7 +62,8 @@ struct ow_tiles {
     int32_t         top, bottom;  /* the rows that the edges have touched */
     int             touched;
     uint16_t       *picture;
-    int32_t         pitch;
+    int32_t         pitch, height;
+    int             pair_rows;
     int32_t         extra_column; /* slot 2 has one column of tiles with surface offset zero */
     const ow_tiles_texture *textures;
     int32_t         texture_count;
@@ -330,6 +331,17 @@ static void tl_texture(ow_tiles *t)
                     } else {
                         dots[c] = one->list[colour];
                     }
+                }
+                /* 0x510E65, 0x511079, 0x511100. A full even row without
+                 * colour keys is also written to the next line. Partial
+                 * coverage and keyed textures still sample each row. */
+                if (t->pair_rows && !t->keyed && !(r & 1) && bits == 255u && t->pitch >= DOTS &&
+                    dots - t->picture < (ptrdiff_t)t->pitch * (t->height - 1)) {
+                    memcpy(dots + t->pitch, dots, DOTS * sizeof *dots);
+                    dots += t->pitch;
+                    r++;
+                    a.at[0] += a.down[0];
+                    a.at[1] += a.down[1];
                 }
                 a.at[0] += a.down[0];
                 a.at[1] += a.down[1];
@@ -688,6 +700,7 @@ void ow_tiles_begin(ow_tiles *t, uint16_t *picture, int32_t pitch, int32_t width
     int r;
     t->picture = picture;
     t->pitch   = pitch;
+    t->height  = height;
     t->extra_column = -1;
     t->dots[0] = left;
     t->dots[1] = right < width ? right : width - 1;
@@ -763,6 +776,11 @@ void ow_tiles_use(ow_tiles *t, const ow_tiles_texture *textures, int32_t texture
     t->texture_count = texture_count;
     t->lamps         = lamps;
     t->lamp_count    = lamp_count;
+}
+
+void ow_tiles_pair_rows(ow_tiles *t, int enabled)
+{
+    t->pair_rows = enabled;
 }
 
 void ow_tiles_draw(ow_tiles *t, const ow_poly *p)

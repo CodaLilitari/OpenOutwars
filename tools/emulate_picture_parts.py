@@ -123,10 +123,21 @@ def meshes(emu: eul.Emu) -> list[int]:
                                           0x306 if tex else 4, 0x2062A514))
         emu.mu.mem_write(poly + 28, struct.pack("<9H", 1, 0, 62, 0, 62, 63, 1, 63, 0x4000))
     result = []
-    for n, z in enumerate((87, 414, 753, 1181, 9834, 23995, 26012, 1300, 710, 21865, 103, 4055, 610, 21835)):
-        emu.w32(mesh, (0x1C84 if 8 <= n < 12 else 0x1C89 if n >= 12 else 0) << 16)
+    depths = (87, 414, 753, 1181, 9834, 23995, 26012, 1300, 710, 21865, 103, 4055, 610, 21835,
+              5016, 5017, 5018, 7516, 7517, 7518)
+    for n, z in enumerate(depths):
+        # Closest corner is z - 17. Sample just below, at and just
+        # above both texture cutoffs (0x4D593D).
+        if n >= 14:
+            emu.w32(0x52D1DC, 1)
+            emu.mu.mem_write(0x52D1E0, struct.pack("<f", 5000 if n < 17 else 7500))
+            emu.mu.mem_write(0x52D1D8, struct.pack("<f", 9000))
+            emu.mu.mem_write(0x52D414, struct.pack("<f", 16000))
+            emu.mu.mem_write(emu.r32(0x12888F8) + 0x62, bytes([9]))
+            emu.mu.mem_write(emu.r32(0x1288904) + 18, struct.pack("<H", 0x75D4))
+        emu.w32(mesh, (0x1C84 if 8 <= n < 12 else 0x1C89 if 12 <= n < 14 else 0) << 16)
         emu.w32(0x52D410, n & 1)
-        emu.mu.mem_write(seen, struct.pack("<I4iI", mesh, 70, -33, z, 5, owner))
+        emu.mu.mem_write(seen, struct.pack("<I4iI", mesh, 70, -33, z, 5 if n < 14 else 0, owner))
         emu.w32(renderer + 0x8008, packets)
         emu.call(0x4F31A8, renderer, 4096)
         emu.call(0x4D4EA4, renderer, seen, 1, pose, (0,))

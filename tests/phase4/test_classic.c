@@ -5,6 +5,7 @@
 #include "standalone/ow_collide.h"
 #include "standalone/ow_hy_rules.h"
 #include "standalone/ow_game.h"
+#include "renderer/ow_visual_mode.h"
 #include "standalone/ow_shell.h"
 
 #include <stdlib.h>
@@ -50,6 +51,44 @@ static void test_tile_restart(void)
     for (i = 0; i < 64 * 32; i++)
         if (fb[i] != full.colour) break;
     OW_ASSERT_EQ_U32(i, 64 * 32);
+}
+
+/* The fast loop at 0x510D20 shares samples on a full opaque row
+ * only. The two edge tiles here are partial. The last row is unpaired. */
+static void test_texture_rows(void)
+{
+    static const int32_t rect[4][2] = {{640, 512}, {1152, 512}, {1152, 1056}, {640, 1056}};
+    uint16_t pixels[24 * 18], plain[256] = {0};
+    uint8_t indices[8 * 8];
+    ow_tiles_texture texture = {indices, plain, 8u, 8u};
+    ow_tiles *t = ow_tiles_new();
+    ow_poly p = {0};
+    int i, mode;
+    OW_ASSERT(t != NULL);
+    for (i = 0; i < 8; i++) {
+        memset(indices + 8 * i, i, 8u);
+        plain[i] = (uint16_t)(i + 1);
+    }
+    p.count = 4;
+    memcpy(p.corners, rect, sizeof rect);
+    memcpy(p.at, rect, sizeof p.at);
+    p.uv[1][0] = p.uv[2][0] = 16 * 4096;
+    p.uv[2][1] = 17 * 4096;
+    for (mode = 0; mode < 3; mode++) {
+        memset(pixels, 0, sizeof pixels);
+        p.flags = OW_POLY_TEXTURED | OW_POLY_CLEAR | (mode == 1 ? OW_POLY_KEYED : 0u);
+        ow_tiles_begin(t, pixels, 24, 24, 17, 0, 23, 0, 16);
+        ow_tiles_use(t, &texture, 1, NULL, 0);
+        ow_tiles_pair_rows(t, mode != 2);
+        ow_tiles_draw(t, &p);
+        for (i = 0; i < 17; i++) {
+            OW_ASSERT_EQ_INT(pixels[24 * i + 6], (i & 7) + 1);
+            OW_ASSERT_EQ_INT(pixels[24 * i + 10], (i & (mode == 0 ? 6 : 7)) + 1);
+            OW_ASSERT_EQ_INT(pixels[24 * i + 17], (i & 7) + 1);
+        }
+        for (i = 24 * 17; i < 24 * 18; i++) OW_ASSERT_EQ_INT(pixels[i], 0);
+    }
+    ow_tiles_free(t);
 }
 
 /* The scene can reach the end of a tile that straddles the panel.
@@ -353,6 +392,36 @@ static void test_capture(void)
     OW_ASSERT_STREQ(a.sha256_hex, b.sha256_hex);
 }
 
+/* Read the live software view after switching settings, and again across
+ * a reload. The mission's own ranges and the camera override stay intact. */
+static void test_software_settings(void)
+{
+    ow_sim *sim;
+    const ow_mesh_frame *frame;
+    if (!game) return;
+    OW_ASSERT_EQ_INT(ow_game_set_detail_level(game, OW_DETAIL_MEDIUM), 0);
+    OW_ASSERT_EQ_INT(ow_game_load_mission(game, "Jug01", NULL, 1u), 0);
+    sim = ow_game_sim(game);
+    OW_ASSERT_EQ_INT(ow_game_step(game, 33u), 0);
+    OW_ASSERT(ow_game_software_view(game, 0u, 0) != NULL);
+    frame = &sim->picture.scene->frame;
+    OW_ASSERT(frame->end == 825.0f && frame->fog == 1050.0f && frame->foggy);
+    ow_game_set_fog_enabled(game, 0);
+    OW_ASSERT_EQ_INT(ow_game_set_detail_level(game, OW_DETAIL_LOW), 0);
+    OW_ASSERT_EQ_INT(ow_game_step(game, 33u), 0);
+    OW_ASSERT(ow_game_software_view(game, 0u, 0) != NULL);
+    OW_ASSERT(frame->end == 550.0f && frame->fog == 700.0f && !frame->foggy);
+    ow_game_set_fog_enabled(game, 1);
+    OW_ASSERT(ow_game_software_view(game, 0u, 0) != NULL);
+    OW_ASSERT(frame->foggy);
+    OW_ASSERT_EQ_INT(ow_game_set_detail_level(game, OW_DETAIL_HIGH), 0);
+    OW_ASSERT_EQ_INT(ow_game_step(game, 33u), 0);
+    OW_ASSERT(ow_game_software_view(game, 0u, 0) != NULL);
+    OW_ASSERT(frame->end == 1100.0f && frame->fog == 1400.0f && frame->foggy);
+    OW_ASSERT_EQ_U32(sim->mission.atmo_raw.clip_range, 1100u);
+    OW_ASSERT_EQ_U32(sim->mission.atmo_raw.fog_range, 1400u);
+}
+
 static uint32_t queen_word(const uint8_t *p)
 {
     return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
@@ -412,11 +481,13 @@ int main(void)
 {
     OW_RUN_TEST(test_detach);
     OW_RUN_TEST(test_tile_restart);
+    OW_RUN_TEST(test_texture_rows);
     OW_RUN_TEST(test_panel_coverage);
     OW_RUN_TEST(test_pickup_view);
     OW_RUN_TEST(test_cockpit);
 #if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
     OW_RUN_TEST(test_capture);
+    OW_RUN_TEST(test_software_settings);
     OW_RUN_TEST(test_queen_models);
     if (game != NULL) {
         ow_game_destroy(game);

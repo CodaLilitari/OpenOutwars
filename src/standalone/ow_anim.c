@@ -480,7 +480,10 @@ static uint32_t an_detail(const an_look *look, uint32_t node, const an_place *pl
     uint32_t far, i;
     if (look->all) return 0u;
     for (i = 0u; i < 3u; i++) middle[i] = an_i32(m->raw + node + 4u + i * 4u);
-    far = ow_dpc_eval_lod_metric(place->at, middle, place->shift, 4095, look->rough);
+    /* 0x52D21C is 2248 at both lower settings. The distance used to
+     * reject an entire branch of the hierarchy keeps its own range. */
+    far = ow_dpc_eval_lod_metric(place->at, middle, place->shift,
+                                 look->scene && look->scene->frame.reduction ? 2248 : 4095, look->rough);
     for (i = 0u; i < count; i++) {
         const uint32_t record = an_follow(m, node + HEAD[DETAIL] + i * 4u);
         const uint8_t *r = record != NONE ? an_bytes(m, record, 8u) : NULL;

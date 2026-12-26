@@ -114,6 +114,8 @@ typedef struct ow_mesh_frame {
     uint32_t fog_colour; /* 0x52D2AC */
     uint8_t  foggy;      /* 0x52D410: if there is any */
     uint8_t  lit;        /* 0x52D2A0: whether lamps count */
+    uint8_t  reduction;  /* Detail Level in the registry: 0 high, 1 medium, 2 low */
+    uint8_t  fog_disabled; /* the player's setting, separate from the mission */
     int32_t  waves[2];   /* 0x1291D5C, 0x1291D60: how far the water is, in 4096ths of a turn */
     const int32_t (*turns)[9];
     const ow_mesh_owner   *owners;

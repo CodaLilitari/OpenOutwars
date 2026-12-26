@@ -224,12 +224,14 @@ static uint32_t mesh_state(const ow_mesh_list *l)
 
 static void test_meshes(void)
 {
-    static const int32_t depths[] = {87, 414, 753, 1181, 9834, 23995, 26012, 1300, 710, 21865, 103, 4055, 610, 21835};
+    static const int32_t depths[] = {87, 414, 753, 1181, 9834, 23995, 26012, 1300, 710, 21865, 103, 4055, 610, 21835,
+                                     5016, 5017, 5018, 7516, 7517, 7518};
     static const int32_t turn[1][9] = {{4096, 0, 0, 0, 4096, 0, 0, 0, 4096}};
     static const int16_t points[4][3] = {{-790, -450, -17}, {681, -529, 82}, {731, 699, 143}, {-591, 438, 44}};
     static const uint16_t uv[] = {1, 0, 62, 0, 62, 63, 1, 63, 0x4000};
     static const ow_mesh_owner owner = {0};
-    static const uint8_t pixels[64 * 64] = {0};
+    static uint8_t pixels[64 * 64];
+    static uint16_t plain[256];
     uint8_t raw[512] = {0};
     ow_mesh_model model = {raw, sizeof raw, 0, 0};
     ow_mesh_seen seen = {&model, 0u, {70, -33, 0}, 5, 0, 0};
@@ -277,7 +279,17 @@ static void test_meshes(void)
     OW_ASSERT_EQ_SIZE(sizeof expected_meshes / sizeof expected_meshes[0], sizeof depths / sizeof depths[0]);
     for (n = 0; n < sizeof depths / sizeof depths[0]; n++) {
         uint32_t h;
-        put16(raw + 2, n < 8 ? 0 : n < 12 ? 0x1C84 : 0x1C89);
+        if (n >= 14) {
+            /* Try each side of 5000 and 7500, with and without fog. */
+            seen.shift = 0;
+            frame.reduction = n < 17 ? 2 : 1;
+            frame.end = 9000.0f;
+            frame.fog = 16000.0f;
+            pixels[0x62] = 9;
+            plain[9] = 0x75D4;
+            texture.picture.plain = plain;
+        }
+        put16(raw + 2, n < 8 || n >= 14 ? 0 : n < 12 ? 0x1C84 : 0x1C89);
         seen.at[2] = depths[n];
         frame.foggy = (uint8_t)(n & 1u);
         list.count = 0;
@@ -289,6 +301,8 @@ static void test_meshes(void)
     /* The plain triangle survives if a model is missing its texture.
      * The texture number is nine bits wide regardless of table size. */
     put16(raw + 2, 0);
+    frame.reduction = 0;
+    seen.shift = 5;
     seen.at[2] = 1181;
     frame.foggy = 0;
     list.count = 0;

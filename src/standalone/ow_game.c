@@ -345,6 +345,17 @@ void ow_game_config_defaults(ow_game_config *cfg)
     ow_game_get_controls(NULL, &cfg->controls);
 }
 
+/* The hierarchy needs the detail setting when the next update collects
+ * the scene, before the first request to draw it. */
+static void game_software_settings(ow_game *game)
+{
+    if (game->classic != NULL) {
+        ow_mesh_frame *f = &game->classic->scene.frame;
+        f->reduction = (uint8_t)((uint32_t)OW_DETAIL_HIGH - game->detail_level);
+        f->fog_disabled = (uint8_t)!game->fog_enabled;
+    }
+}
+
 const uint16_t *ow_game_software_view(ow_game *g, uint64_t water_time_us, int cockpit)
 {
     if (g == NULL || g->classic == NULL || g->sim.picture.scene != &g->classic->scene ||
@@ -1401,6 +1412,7 @@ int ow_game_load_mission(ow_game *game, const char *mission_name,
     ow_classic_free(game->classic);
     game->classic = game->sim.has_dpc ? ow_classic_new() : NULL;
     if (game->classic != NULL) ow_classic_watch(game->classic, &game->sim);
+    game_software_settings(game);
     game->sim.net_ctx = game->net_session;
     { /* when it is over depends on how long it is */
         const int32_t track = ow_music_whole_track(&game->sim);
@@ -1597,6 +1609,7 @@ int ow_game_set_detail_level(ow_game *game, int32_t detail_level)
         return -1;
     }
     game->detail_level = (uint32_t)detail_level;
+    game_software_settings(game);
     game_compute_active_atmo(game, &game->active_atmo, &game->last_zfar);
     game->has_active_atmo = 1;
     if (game->render_scene != NULL) {
@@ -1620,6 +1633,7 @@ void ow_game_set_fog_enabled(ow_game *game, int enabled)
 {
     if (game == NULL) return;
     game->fog_enabled = enabled ? 1u : 0u;
+    game_software_settings(game);
     game_compute_active_atmo(game, &game->active_atmo, &game->last_zfar);
     game->has_active_atmo = 1;
     if (game->render_scene != NULL) {
