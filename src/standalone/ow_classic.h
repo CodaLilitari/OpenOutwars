@@ -25,12 +25,14 @@ extern "C" {
 
 struct ow_sim;
 
+enum { OW_PANEL_HEIGHT = 480 };
+
 typedef struct ow_classic {
     ow_scene     scene;    /* what the simulation is asked for (ow_classic_watch) */
     ow_textures  textures;
     ow_mesh_list list;     /* the last picture's polygons */
     ow_tiles    *tiles;
-    uint16_t    *picture;  /* OW_SCENE_WIDTH by OW_SCENE_HEIGHT dots, 5 bits red, 6 green and 5 blue */
+    uint16_t    *picture;  /* RGB565, with room for the full-height panel */
     uint32_t     begun;    /* the mission whose textures these are (ow_picture.h) */
 } ow_classic;
 
@@ -48,6 +50,10 @@ int ow_classic_polygons(ow_classic *c, struct ow_sim *sim, uint64_t time);
 
 /* The same as a picture, or NULL */
 const uint16_t *ow_classic_draw(ow_classic *c, struct ow_sim *sim, uint64_t time);
+
+/* The software panel before text. After ow_classic_draw, pass a 640 x 480
+ * buffer with the scene on top and 76 empty rows below it. */
+void ow_classic_cockpit(const ow_classic *c, const struct ow_sim *sim, uint16_t *pixels);
 
 #ifdef __cplusplus
 }

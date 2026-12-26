@@ -19,7 +19,9 @@
  * again and let the tool say what is not the same:
  *   python3 tools/emulate_game.py again GAME_DIR traces/emulated/FILE.txt --only NAME --out DIR
  *   python3 tools/emulate_game.py compare GAME_DIR BUILD/openoutwars DIR/NAME.owtr */
+#include "renderer/ow_sha256.h"
 #include "standalone/ow_game.h"
+#include "standalone/ow_scene.h"
 #include "standalone/ow_trace_replay.h"
 
 #include <stdint.h>
@@ -204,7 +206,51 @@ static char *next_recording(char *text, recording *r, int *good)
 
 /* ---- the engine ----------------------------------------------------------- */
 
+typedef struct picture_check {
+    const char *name;
+    uint32_t update, time_us;
+    const char *sha256;
+} picture_check;
+
+static const picture_check PICTURES[] = {
+#include "picture_golden.h"
+};
+
+/* Compare the view above the panel. It is little endian in GOG 1.0.
+ * Use the time of its water animation, sampled separately from the
+ * frame and mission clocks. Reading a second time must not step it. */
+static void check_picture(ow_game *game, const picture_check *test)
+{
+    static uint8_t bytes[OW_SCENE_WIDTH * OW_SCENE_HEIGHT * 2];
+    char actual[OW_SHA256_HEX_SIZE];
+    const ow_sim *sim = ow_game_sim_const(game);
+    const uint32_t seed = sim->rng_state;
+    const uint16_t *view = ow_game_software_view(game, test->time_us, 0);
+    size_t i;
+    CHECK(view != NULL, "%s: no picture at %u", test->name, (unsigned)test->update);
+    if (!view) return;
+    for (i = 0u; i < sizeof bytes / 2; i++) {
+        bytes[2u * i] = (uint8_t)view[i];
+        bytes[2u * i + 1u] = (uint8_t)(view[i] >> 8);
+    }
+    ow_sha256_hex(bytes, sizeof bytes, actual);
+    CHECK(strcmp(test->sha256, actual) == 0, "%s: picture after %u is %s, expected %s",
+          test->name, (unsigned)test->update, actual, test->sha256);
+    if (test->update == 20u) {
+        view = ow_game_software_view(game, test->time_us, 0);
+        for (i = 0; view != NULL && i < sizeof bytes / 2; i++)
+            if (view[i] != (uint16_t)(bytes[2u * i] | bytes[2u * i + 1u] << 8)) break;
+        CHECK(view != NULL && i == sizeof bytes / 2, "%s: repeated draw differs", test->name);
+    }
+    CHECK(sim->rng_state == seed, "%s: drawing changed the random numbers", test->name);
+}
+
+static size_t checked_scenes;
+
 typedef struct watcher {
+    ow_game *game;
+    const picture_check *next;
+    size_t remaining;
     const recording *r;
     uint32_t at, other, first;      /* updates so far, how many were not the same, and the first of them */
     uint32_t pictures, picture;     /* the same for the pictures after them */
@@ -286,6 +332,11 @@ static void watch(void *user, const ow_trace_frame *fr)
     w->sum = fnv_sounds(fnv(fnv_sounds(fnv(w->sum, w->line), fr->sounds[0]), " "), fr->sounds[1]);
     w->sum = fnv(fnv_sounds(fnv(w->sum, " "), fr->sounds[2]), "\n");
     w->at++;
+    if (w->remaining != 0u && w->at == w->next->update) {
+        check_picture(w->game, w->next++);
+        w->remaining--;
+        checked_scenes++;
+    }
     if ((w->at % HEARD == 0u || w->at == w->r->count) && w->r->heard_n > 0u &&
         (uint16_t)(w->sum ^ w->sum >> 16) != w->r->heard[(w->at - 1u) / HEARD] && w->unheard++ == 0u)
         w->silent = (w->at - 1u) / HEARD * HEARD;
@@ -374,6 +425,7 @@ static void play(const char *game_dir, const recording *r)
         CHECK(0, "%s: the mission does not load", r->name);
         free(trace.frames);
         ow_game_destroy(game);
+        if (r->change[0] != '\0') remove(changed);
         return;
     }
     for (i = 0u; i < r->count; i++) {
@@ -392,11 +444,19 @@ static void play(const char *game_dir, const recording *r)
     }
     memset(&w, 0, sizeof w);
     w.r = r;
+    w.game = game;
+    for (i = 0u; i < sizeof PICTURES / sizeof PICTURES[0]; i++) {
+        if (strcmp(PICTURES[i].name, r->name) == 0) {
+            if (w.next == NULL) w.next = &PICTURES[i];
+            w.remaining++;
+        }
+    }
     ow_trace_diff_opts_defaults(&opts);
     opts.continuous = getenv("OW_RECORDINGS_CONTINUOUS") != NULL;
     opts.frame = watch;
     opts.frame_user = &w;
     CHECK(ow_trace_replay_diff(ow_game_sim(game), &trace, &opts, &rep) == 0, "%s: no replay", r->name);
+    CHECK(w.remaining == 0u, "%s: did not check all scenes", r->name);
     CHECK(rep.load_rng == 1, "%s: another number of random numbers as it loads", r->name);
     CHECK(rep.frame_rng_alike + 1u == r->count && rep.frame_rng_compared == rep.frame_rng_alike,
           "%s: only %u matching frame boundaries", r->name, (unsigned)rep.frame_rng_alike);
@@ -462,6 +522,10 @@ int main(void)
         free(text);
     }
     if (game_dir == NULL) printf("SKIP the missions themselves (OW_TEST_GAME_DIR unset)\n");
-    printf("recordings: %u missions, %u updates played, %d checks, %d failed\n", played, updates, g_checks, g_bad);
+    if (game_dir != NULL && (!only || !*only)) {
+        CHECK(checked_scenes == sizeof PICTURES / sizeof PICTURES[0], "some scenes have no recording");
+    }
+    printf("recordings: %u missions, %u updates played, %u scenes, %d checks, %d failed\n",
+           played, updates, (unsigned)checked_scenes, g_checks, g_bad);
     return g_bad != 0;
 }

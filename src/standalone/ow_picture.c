@@ -180,6 +180,14 @@ static void picture_marks(ow_sim *sim, const ow_anim_view *view)
     }
 }
 
+/* 0x46DDA8. Keep the unscaled mission values in ow_sim_pickup for
+ * collision and respawn. The drawing record uses |metres| * 32. */
+static int32_t picture_range(int32_t metres)
+{
+    const uint32_t magnitude = metres < 0 ? 0u - (uint32_t)metres : (uint32_t)metres;
+    return (int32_t)(magnitude << 5);
+}
+
 /* 0x46E184: what lies about, up to where it is still to be seen. All of it is
  * as large as the first one. */
 static void picture_items(ow_sim *sim, const ow_anim_view *view)
@@ -189,7 +197,7 @@ static void picture_items(ow_sim *sim, const ow_anim_view *view)
     int k;
     for (i = 0u; i < sim->pickup_count; i++) {
         const ow_sim_pickup *item = &sim->pickups[i];
-        const int32_t edge = (int32_t)(0u - (uint32_t)item->collision_range);
+        const int32_t edge = (int32_t)(0u - (uint32_t)picture_range(item->collision_range));
         int32_t from[3], away[3], d[3];
         ow_mesh_sprite s;
         int row = 0;
@@ -197,7 +205,7 @@ static void picture_items(ow_sim *sim, const ow_anim_view *view)
             from[k] = (int32_t)(0u - (uint32_t)view->at[k]);
             away[k] = (int32_t)((uint32_t)view->at[k] + (uint32_t)item->pos[k]);
         }
-        if (!item->active || item->hidden || ow_proj_dist_approx(from, item->pos) > item->visible_range) continue;
+        if (!item->active || item->hidden || ow_proj_dist_approx(from, item->pos) > picture_range(item->visible_range)) continue;
         ow_col_mat3_mul_vec_t(view->side, away, d);
         if (d[0] < edge || d[1] < edge || d[2] < edge) continue;
         ow_col_mat3_mul_vec_t(view->height, away, d);
@@ -206,7 +214,7 @@ static void picture_items(ow_sim *sim, const ow_anim_view *view)
         memset(&s, 0, sizeof s);
         memcpy(s.at, item->pos, sizeof s.at);
         memcpy(s.to, item->pos, sizeof s.to);
-        s.wide = s.high = sim->pickups[0].collision_range;
+        s.wide = s.high = picture_range(sim->pickups[0].collision_range);
         s.behind = 4;
         ow_fx_show(&sim->effects, view->scene, OW_FX_ITEM, row, 0, &s);
     }

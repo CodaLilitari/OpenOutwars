@@ -108,6 +108,7 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
         src/standalone/ow_effects.c
         src/standalone/ow_looks.c
         src/standalone/ow_classic.c
+        src/standalone/ow_cockpit.c
         src/standalone/ow_mesh.c
         src/standalone/ow_tiles.c
         src/standalone/ow_textures.c
@@ -335,6 +336,11 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
             target_link_libraries(test_hy_steer PRIVATE ow_standalone_core ow_warnings)
             add_test(NAME phase4_hy_steer COMMAND test_hy_steer)
         endif()
+
+        add_executable(test_classic tests/phase4/test_classic.c)
+        target_link_libraries(test_classic PRIVATE ow_standalone_core ow_warnings)
+        add_test(NAME phase4_classic COMMAND test_classic)
+        set_tests_properties(phase4_classic PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy")
 
         add_executable(test_panel tests/phase4/test_panel.c)
         target_link_libraries(test_panel PRIVATE ow_standalone_core ow_warnings)

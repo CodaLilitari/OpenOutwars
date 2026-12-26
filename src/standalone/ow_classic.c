@@ -8,13 +8,8 @@
 
 ow_classic *ow_classic_new(void)
 {
-    ow_classic *c = calloc(1u, sizeof *c);
-    if (c == NULL) return NULL;
-    c->tiles = ow_tiles_new();
-    c->picture = calloc((size_t)OW_SCENE_WIDTH * OW_SCENE_HEIGHT, sizeof *c->picture);
-    if (c->tiles != NULL && c->picture != NULL) return c;
-    ow_classic_free(c);
-    return NULL;
+    /* Every game can collect a scene. Only software draws need raster storage. */
+    return calloc(1u, sizeof(ow_classic));
 }
 
 void ow_classic_free(ow_classic *c)
@@ -105,7 +100,9 @@ const uint16_t *ow_classic_draw(ow_classic *c, ow_sim *sim, uint64_t time)
     const uint32_t under = cl_rgb(sim->mission.atmosphere.bg_rgb);
     const uint16_t empty = (uint16_t)((under >> 8 & 0xF800u) | (under >> 5 & 0x7E0u) | (under >> 3 & 31u));
     uint32_t i;
-    if (!ow_classic_polygons(c, sim, time)) return NULL;
+    if (c->tiles == NULL) c->tiles = ow_tiles_new();
+    if (c->picture == NULL) c->picture = calloc((size_t)OW_SCENE_WIDTH * OW_PANEL_HEIGHT, sizeof *c->picture);
+    if (c->tiles == NULL || c->picture == NULL || !ow_classic_polygons(c, sim, time)) return NULL;
     for (i = 0u; i < OW_MESH_LAMPS; i++) lamps[i] = c->scene.frame.lamps[i].shine;
     for (i = 0u; i < (uint32_t)OW_SCENE_WIDTH * OW_SCENE_HEIGHT; i++) c->picture[i] = empty;
     ow_tiles_begin(c->tiles, c->picture, OW_SCENE_WIDTH, OW_SCENE_WIDTH, OW_SCENE_HEIGHT, 0, OW_SCENE_WIDTH - 1, 0,

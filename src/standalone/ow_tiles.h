@@ -83,6 +83,9 @@ void      ow_tiles_free(ow_tiles *t);
 void ow_tiles_begin(ow_tiles *t, uint16_t *picture, int32_t pitch, int32_t width, int32_t height,
                     int32_t left, int32_t right, int32_t top, int32_t bottom);
 
+/* Full-width panel views, first the background and then the overlay. */
+void ow_tiles_begin_panel(ow_tiles *t, uint16_t *picture, int32_t width, int32_t height, int overlay);
+
 /* What the numbers of textures and lights stand for */
 void ow_tiles_use(ow_tiles *t, const ow_tiles_texture *textures, int32_t texture_count,
                   const ow_tiles_lamp *lamps, int32_t lamp_count);

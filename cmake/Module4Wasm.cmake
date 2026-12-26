@@ -45,6 +45,7 @@ if(EMSCRIPTEN AND OW_ENABLE_WASM)
         src/standalone/ow_effects.c
         src/standalone/ow_looks.c
         src/standalone/ow_classic.c
+        src/standalone/ow_cockpit.c
         src/standalone/ow_mesh.c
         src/standalone/ow_tiles.c
         src/standalone/ow_textures.c

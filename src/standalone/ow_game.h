@@ -215,6 +215,13 @@ struct ow_audio_bridge  *ow_game_audio_bridge(ow_game *game);
 struct ow_render_scene  *ow_game_render_scene(ow_game *game);
 struct ow_updater       *ow_game_updater(ow_game *game);
 
+/* The current RGB565 software view, without a graphics device. A scene
+ * is 640 x 404, or 640 x 480 with the cockpit (before the text layer).
+ * water_time_us controls the animated waves. The returned storage belongs
+ * to the game until another draw, load or destroy. NULL before the first
+ * picture or if the view is unavailable. */
+const uint16_t *ow_game_software_view(ow_game *game, uint64_t water_time_us, int cockpit);
+
 /* Offscreen/active frame capture to PNG + SHA-256 receipt.
  * If visual_mode < 0, keeps the current visual mode.
  * If width/height <= 0, uses the visual mode's default resolution. */

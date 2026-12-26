@@ -1,0 +1,250 @@
+/* A picture can be requested after the last update, repeatedly, without a
+ * graphics device. Exercise the actual game/capture path, including reload. */
+#include "../phase3/ow_test.h"
+#include "standalone/ow_classic.h"
+#include "standalone/ow_game.h"
+#include "standalone/ow_shell.h"
+
+#include <stdlib.h>
+
+static void test_detach(void)
+{
+    static ow_sim sim;
+    ow_classic *c = ow_classic_new();
+    OW_ASSERT(c != NULL);
+    OW_ASSERT(c->tiles == NULL && c->picture == NULL);
+    ow_sim_init(&sim);
+    ow_classic_watch(c, &sim);
+    OW_ASSERT(sim.picture.scene == &c->scene);
+    ow_picture_reset(&sim);
+    OW_ASSERT(sim.picture.scene == &c->scene);
+    ow_classic_leave(c, &sim);
+    OW_ASSERT(sim.picture.scene == NULL);
+    ow_classic_free(c);
+    ow_sim_destroy(&sim);
+}
+
+/* The last corner crosses a tile boundary by 1/32 of a pixel. It
+ * touches a tile outside the final span. No mask from the old picture
+ * should cut into the first full rectangle of an independent redraw. */
+static void test_tile_restart(void)
+{
+    ow_tiles *t = ow_tiles_new();
+    uint16_t fb[64 * 32] = {0};
+    ow_poly sliver = {0}, full = {0};
+    static const int32_t thin[4][2] = {{1035, 1409}, {2279, 847}, {2131, 945}, {1023, 1409}};
+    static const int32_t rect[4][2] = {{512, 512}, {2560, 512}, {2560, 1536}, {512, 1536}};
+    int i;
+    OW_ASSERT(t != NULL);
+    sliver.count = full.count = 4;
+    memcpy(sliver.corners, thin, sizeof thin);
+    memcpy(full.corners, rect, sizeof rect);
+    full.colour = 0x1254;
+    ow_tiles_begin(t, fb, 64, 64, 32, 0, 63, 0, 31);
+    ow_tiles_draw(t, &sliver);
+    ow_tiles_begin(t, fb, 64, 64, 32, 0, 63, 0, 31);
+    ow_tiles_draw(t, &full);
+    ow_tiles_free(t);
+    for (i = 0; i < 64 * 32; i++)
+        if (fb[i] != full.colour) break;
+    OW_ASSERT_EQ_U32(i, 64 * 32);
+}
+
+/* The mission stores ranges in metres. The scene uses 32 units per
+ * metre. A negative visible range starts hidden, but after a reveal
+ * its magnitude is still the viewing distance. */
+static void test_pickup_view(void)
+{
+    static ow_sim sim;
+    ow_classic *c = ow_classic_new();
+    ow_sim_pickup *item = &sim.pickups[1];
+    OW_ASSERT(c != NULL);
+    ow_sim_init(&sim);
+    ow_classic_watch(c, &sim);
+    sim.pickup_count = 2;
+    sim.pickups[0].collision_range = -2;
+    item->active = 1;
+    item->item_id = 2600;
+    item->visible_range = 300;
+    item->collision_range = 3;
+    item->pos[1] = 9600;
+    ow_picture_step(&sim);
+    OW_ASSERT_EQ_U32(c->scene.sprite_count, 1u);
+    OW_ASSERT_EQ_U32(c->scene.sprites[0].wide, 64u);
+    OW_ASSERT_EQ_U32(c->scene.sprites[0].high, 64u);
+    item->pos[1]++;
+    ow_picture_step(&sim);
+    OW_ASSERT_EQ_U32(c->scene.sprite_count, 0u);
+    item->visible_range = -300;
+    item->pos[1] = 5000;
+    item->hidden = 1;
+    ow_picture_step(&sim);
+    OW_ASSERT_EQ_U32(c->scene.sprite_count, 0u);
+    item->hidden = 0;
+    ow_picture_step(&sim);
+    OW_ASSERT_EQ_U32(c->scene.sprite_count, 1u);
+    ow_classic_leave(c, &sim);
+    ow_classic_free(c);
+    ow_sim_destroy(&sim);
+}
+
+/* 0x4f9fc4 handles panel packets front to back. Its upper edges
+ * are inclusive, but a solid rectangle's right and bottom are out. */
+static void test_cockpit(void)
+{
+    static ow_sim sim;
+    static uint16_t fb[640 * 480];
+    ow_panel *p = &sim.picture.panel;
+    ow_classic *c = ow_classic_new();
+    uint32_t rng;
+
+    OW_ASSERT(c != NULL);
+    ow_sim_init(&sim);
+    ow_classic_watch(c, &sim);
+    c->tiles = ow_tiles_new();
+    OW_ASSERT(c->tiles != NULL);
+    sim.has_dpc = 1;
+    p->bars[0].maximum = 50;
+    p->bars[0].value = 25;
+    p->shapes[0].kind = 2;
+    p->shapes[0].x = 60;
+    p->shapes[0].y = 425;
+    p->shapes[0].size = 1;
+    p->shapes[0].rgb[0] = 248u;
+    p->shapes[1].kind = 4;
+    p->shapes[1].x = 70;
+    p->shapes[1].y = 425;
+    p->shapes[1].size = 19;
+    memset(p->shapes[1].rgb, 100, 3);
+    p->shape_count = 2;
+    rng = sim.rng_state;
+    memset(fb, 0x33, sizeof fb);
+    ow_classic_cockpit(c, &sim, fb);
+    OW_ASSERT_EQ_U32(fb[425 * 640 + 59], 0xF800u);
+    OW_ASSERT_EQ_U32(fb[425 * 640 + 60], 0x632Cu);
+    OW_ASSERT_EQ_U32(fb[425 * 640 + 61], 0xF800u);
+    OW_ASSERT_EQ_U32(fb[425 * 640 + 50], 0u);
+    OW_ASSERT_EQ_U32(fb[434 * 640 + 591], 0u);
+    OW_ASSERT_EQ_U32(fb[435 * 640 + 591], 0x1462u);
+    OW_ASSERT_EQ_U32(fb[467 * 640 + 602], 0x1462u);
+    OW_ASSERT_EQ_U32(fb[468 * 640 + 602], 0x3333u);
+    OW_ASSERT_EQ_U32(fb[467 * 640 + 603], 0x3333u);
+    OW_ASSERT_EQ_U32(fb[100 * 640 + 100], 0x3333u);
+    /* Number every texel by its row. The moving layer can cover the base,
+     * and the two shifted view flags leave the final tile without the
+     * horizontal edge mask. Check both sides of the join. */
+    {
+        static uint8_t dots[128 * 128];
+        static uint16_t plain[256];
+        ow_dpc_hud_sprite *base = &sim.dpc.hud_art.panels[4];
+        ow_dpc_hud_sprite *rim = &sim.dpc.hud_art.panels[7];
+        int row;
+        for (row = 0; row < 128; row++) {
+            memset(dots + row * 128, row, 128);
+            plain[row] = (uint16_t)row;
+        }
+        c->textures.count = 1;
+        c->textures.pictures[0].dots = dots;
+        c->textures.pictures[0].plain = plain;
+        c->textures.pictures[0].width = c->textures.pictures[0].height = 128;
+        base->valid = rim->valid = 1;
+        base->tex_slot = rim->tex_slot = 0;
+        base->du = rim->du = 127;
+        base->v0 = rim->dv = 51;
+        base->dv = 76;
+        ow_classic_cockpit(c, &sim, fb);
+        OW_ASSERT_EQ_U32(fb[435 * 640 + 591], 0x1462u);
+        OW_ASSERT_EQ_U32(fb[404 * 640 + 631], 51u);
+        OW_ASSERT_EQ_U32(fb[404 * 640 + 632], 50u);
+        OW_ASSERT_EQ_U32(fb[407 * 640 + 639], 53u);
+        OW_ASSERT_EQ_U32(fb[408 * 640 + 639], 55u);
+        c->textures.count = 0;
+    }
+    OW_ASSERT_EQ_U32(sim.rng_state, rng);
+    ow_classic_leave(c, &sim);
+    ow_classic_free(c);
+    sim.has_dpc = 0;
+    ow_sim_destroy(&sim);
+}
+
+#if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
+static ow_game *game;
+static const char *output = "classic-capture-test.png";
+
+static void test_capture(void)
+{
+    const char *dir = getenv("OW_TEST_GAME_DIR");
+    char before[OW_SHA256_HEX_SIZE], after[OW_SHA256_HEX_SIZE];
+    ow_capture_receipt a, b, other;
+    ow_game_config cfg;
+    ow_sim *sim;
+    uint32_t rng;
+    int i;
+
+    if (!dir || !*dir) {
+        puts("  SKIP captures without OW_TEST_GAME_DIR");
+        return;
+    }
+    ow_game_config_defaults(&cfg);
+    cfg.game_dir = dir;
+    cfg.offscreen = cfg.headless = 1;
+    cfg.enable_audio = cfg.enable_input = 0;
+    cfg.renderer_name = "none";
+    cfg.visual_mode = OW_VMODE_CLASSIC_D3D;
+    OW_ASSERT_EQ_INT(ow_game_create(&cfg, &game), 0);
+    OW_ASSERT_EQ_INT(ow_game_load_mission(game, "Jug01", NULL, 1u), 0);
+    sim = ow_game_sim(game);
+    OW_ASSERT(ow_game_software_view(game, 0u, 0) == NULL);
+    for (i = 0; i < 3; i++) (void)ow_game_step(game, 33u);
+    rng = sim->rng_state;
+    ow_sim_compute_state_hash(sim, before);
+    OW_ASSERT_EQ_INT(ow_game_capture_frame(game, output, OW_VMODE_CLASSIC_SW, 0, 0, &a), 0);
+    OW_ASSERT_EQ_INT(a.width, 640);
+    OW_ASSERT_EQ_INT(a.height, 480);
+    OW_ASSERT(a.non_black_pct > 40.0f);
+    OW_ASSERT_STREQ(ow_game_renderer_name(game), "headless");
+    OW_ASSERT_EQ_INT(ow_game_get_visual_mode(game), OW_VMODE_CLASSIC_D3D);
+    OW_ASSERT_EQ_INT(ow_game_capture_frame(game, output, OW_VMODE_CLASSIC_SW, 0, 0, &b), 0);
+    OW_ASSERT_STREQ(a.sha256_hex, b.sha256_hex);
+    ow_game_set_hud_hidden(game, 1);
+    OW_ASSERT_EQ_INT(ow_game_capture_frame(game, output, OW_VMODE_CLASSIC_SW, 0, 0, &b), 0);
+    OW_ASSERT(strcmp(a.sha256_hex, b.sha256_hex) != 0);
+    ow_game_set_hud_hidden(game, 0);
+    ow_game_set_hud_style(game, OW_HUD_STYLE_ENHANCED);
+    OW_ASSERT_EQ_INT(ow_game_capture_frame(game, output, OW_VMODE_CLASSIC_SW, 0, 0, &other), 0);
+    OW_ASSERT(strcmp(a.sha256_hex, other.sha256_hex) != 0);
+    OW_ASSERT(strcmp(b.sha256_hex, other.sha256_hex) != 0);
+    ow_game_set_hud_style(game, OW_HUD_STYLE_AUTO);
+    ow_sim_compute_state_hash(sim, after);
+    OW_ASSERT_STREQ(before, after);
+    OW_ASSERT_EQ_U32(sim->rng_state, rng);
+    OW_ASSERT_EQ_INT(ow_game_set_visual_mode(game, OW_VMODE_CLASSIC_SW, 0, 0), 0);
+    OW_ASSERT_EQ_INT(ow_game_capture_frame(game, output, -1, 0, 0, &b), 0);
+    OW_ASSERT_STREQ(a.sha256_hex, b.sha256_hex);
+    OW_ASSERT_EQ_INT(ow_game_load_mission(game, "Mik01", NULL, 1u), 0);
+    (void)ow_game_step(game, 33u);
+    OW_ASSERT_EQ_INT(ow_game_capture_frame(game, output, -1, 0, 0, &other), 0);
+    OW_ASSERT(other.non_black_pct > 40.0f);
+    OW_ASSERT(strcmp(a.sha256_hex, other.sha256_hex) != 0);
+    OW_ASSERT_EQ_INT(ow_game_load_mission(game, "Jug01", NULL, 1u), 0);
+    for (i = 0; i < 3; i++) (void)ow_game_step(game, 33u);
+    OW_ASSERT_EQ_INT(ow_game_capture_frame(game, output, -1, 0, 0, &b), 0);
+    OW_ASSERT_STREQ(a.sha256_hex, b.sha256_hex);
+}
+#endif
+
+int main(void)
+{
+    OW_RUN_TEST(test_detach);
+    OW_RUN_TEST(test_tile_restart);
+    OW_RUN_TEST(test_pickup_view);
+    OW_RUN_TEST(test_cockpit);
+#if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
+    OW_RUN_TEST(test_capture);
+    if (game != NULL) {
+        ow_game_destroy(game);
+        (void)remove(output);
+    }
+#endif
+    OW_TEST_FINISH("phase4_classic");
+}

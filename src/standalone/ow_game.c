@@ -3,6 +3,7 @@
 #include "platform/ow_dik_map.h"
 #include "platform/ow_rebind.h"
 #include "renderer/ow_visual_mode.h"
+#include "standalone/ow_classic.h"
 #include "standalone/ow_combat.h"
 #include "standalone/ow_dpc_walk.h"
 #include "standalone/ow_net_proto.h"
@@ -15,6 +16,7 @@
 #if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
 #include "platform/ow_platform.h"
 #include "renderer/ow_renderer.h"
+#include "renderer/ow_2d_layer.h"
 #include "renderer/ow_tex_cache.h"
 #endif
 
@@ -115,6 +117,7 @@ struct ow_game {
 
     /* Stage 2 modular subsystems (NULL or no-op stubs in Wave 0) */
     ow_render_scene   *render_scene;
+    ow_classic        *classic;
     ow_audio_bridge   *audio_bridge;
     ow_shell          *shell;
     ow_hud            *hud;
@@ -340,6 +343,21 @@ void ow_game_config_defaults(ow_game_config *cfg)
     cfg->hide_hud      = 0;
     cfg->hud_style     = OW_HUD_STYLE_AUTO;
     ow_game_get_controls(NULL, &cfg->controls);
+}
+
+const uint16_t *ow_game_software_view(ow_game *g, uint64_t water_time_us, int cockpit)
+{
+    if (g == NULL || g->classic == NULL || g->sim.picture.scene != &g->classic->scene ||
+        !g->sim.loaded || !g->sim.has_dpc || g->sim.tick == 0u ||
+        g->sim.picture.level.raw == NULL || g->classic->scene.frame.turns == NULL) return NULL;
+    if (!ow_classic_draw(g->classic, &g->sim, water_time_us)) return NULL;
+    if (cockpit) {
+        uint16_t *fb = g->classic->picture;
+        memset(fb + OW_SCENE_WIDTH * OW_SCENE_HEIGHT, 0,
+               (size_t)OW_SCENE_WIDTH * (OW_PANEL_HEIGHT - OW_SCENE_HEIGHT) * sizeof *fb);
+        ow_classic_cockpit(g->classic, &g->sim, fb);
+    }
+    return g->classic->picture;
 }
 
 #if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
@@ -660,6 +678,25 @@ static void game_draw_dpc_fallback(ow_game *g, const ow_camera *cam)
     }
 }
 
+/* ow_picture_step has already gathered the scene, including all the parts
+ * that advance the simulation's random stream. Present it without another
+ * update. A custom inspection camera or a map without a scene still uses
+ * the general renderer. */
+static const uint16_t *game_software_frame(ow_game *g, const ow_camera *cam)
+{
+    const uint16_t *pixels;
+    if (g->visual_mode != OW_VMODE_CLASSIC_SW || g->has_camera_override || g->hud == NULL) return NULL;
+    ow_hud_set_visual_mode(g->hud, g->visual_mode);
+    ow_hud_set_style(g->hud, g->hud_style);
+    pixels = ow_game_software_view(g, g->sim.sim_time_us,
+                                   !g->hide_hud && ow_hud_effective_style(g->hud) == OW_HUD_STYLE_CLASSIC);
+    if (pixels == NULL) return NULL;
+    g->has_last_render_stats = 0;
+    ow_hud_set_res_strings(g->hud, g->res_strings);
+    ow_hud_set_camera(g->hud, cam);
+    return ow_hud_software(g->hud, &g->sim, g->shell, g->classic, g->hide_hud);
+}
+
 static void game_render_frame(ow_game *g, uint32_t dt_ms)
 {
     float zfar = 32000.0f;
@@ -674,15 +711,22 @@ static void game_render_frame(ow_game *g, uint32_t dt_ms)
     if (g->renderer == NULL || (!g->sim.loaded && !in_shell_menu)) {
         return;
     }
-    if (g->has_tpc && !g->textures_uploaded) {
-        game_upload_textures(g);
-    }
-
     game_compute_active_atmo(g, &g->active_atmo, &zfar);
     g->has_active_atmo = 1;
     g->last_zfar       = zfar;
     ow_game_camera(g, &cam);
 
+    if (!in_shell_menu && fb_w == OW_SCENE_WIDTH && fb_h == OW_PANEL_HEIGHT) {
+        const uint16_t *frame = game_software_frame(g, &cam);
+        if (frame != NULL) {
+            ow_renderer_begin_frame(g->renderer);
+            ow_renderer_upload_2d_rgb565(g->renderer, frame, fb_w, fb_h, fb_w * 2, 0);
+            ow_renderer_end_frame(g->renderer);
+            ow_renderer_present(g->renderer);
+            return;
+        }
+    }
+    if (g->has_tpc && !g->textures_uploaded) game_upload_textures(g);
     if (g->sim.loaded) {
         ow_renderer_set_atmosphere(g->renderer, &g->active_atmo);
     }
@@ -1097,6 +1141,10 @@ void ow_game_destroy(ow_game *g)
         ow_shell_shutdown(g->shell);
         g->shell = NULL;
     }
+    if (g->classic != NULL) {
+        ow_classic_leave(g->classic, &g->sim);
+        ow_classic_free(g->classic);
+    }
     if (g->hud != NULL) {
         ow_hud_shutdown(g->hud);
         g->hud = NULL;
@@ -1354,6 +1402,12 @@ int ow_game_load_mission(ow_game *game, const char *mission_name,
         if (have_dpc) ow_dpc_free(dpc);
         goto done;
     }
+    /* ow_sim_load replaces the simulation, even its mission counter. Bind
+     * a fresh collector before the first update, including for a headless
+     * game that may request its first software picture much later. */
+    ow_classic_free(game->classic);
+    game->classic = game->sim.has_dpc ? ow_classic_new() : NULL;
+    if (game->classic != NULL) ow_classic_watch(game->classic, &game->sim);
     game->sim.net_ctx = game->net_session;
     { /* when it is over depends on how long it is */
         const int32_t track = ow_music_whole_track(&game->sim);
@@ -2025,6 +2079,7 @@ int ow_game_capture_frame(ow_game *game, const char *out_png,
     size_t npix, i, non_black = 0u;
     double sum_r = 0.0, sum_g = 0.0, sum_b = 0.0;
     int rc = -1;
+    int used_renderer = 0;
 
     if (game == NULL || !game->sim.loaded || out_png == NULL || out_png[0] == '\0') {
         return -1;
@@ -2046,29 +2101,36 @@ int ow_game_capture_frame(ow_game *game, const char *out_png,
     w = game->visual.width;
     h = game->visual.height;
 
-    /* Lazily create offscreen renderer (honoring --renderer gl3|sdl3gpu) if started headless */
+    npix = (size_t)w * (size_t)h;
+    rgba = (uint8_t *)malloc(npix * 4u);
+    if (rgba == NULL) goto restore;
+
+    if (target_mode == OW_VMODE_CLASSIC_SW && w == OW_SCENE_WIDTH && h == OW_PANEL_HEIGHT &&
+        (!game->shell || !ow_shell_is_active(game->shell) || ow_shell_get_screen(game->shell) == OW_SHELL_IN_GAME)) {
+        ow_camera cam;
+        const uint16_t *frame;
+        ow_game_camera(game, &cam);
+        frame = game_software_frame(game, &cam);
+        if (frame != NULL) {
+            ow_2d_convert_rgb565_to_rgba(frame, w, h, w * 2, 0, rgba);
+            goto measured;
+        }
+    }
+
+    /* Lazily create an offscreen renderer for the other modes. */
+    used_renderer = 1;
     if (game->renderer == NULL) {
         const char *rpref = (game->renderer_pref[0] != '\0' && !ci_eq(game->renderer_pref, "none"))
                           ? game->renderer_pref : "gl3";
-        if (game_create_renderer(game, rpref, 1) != 0) {
-            goto restore;
-        }
+        if (game_create_renderer(game, rpref, 1) != 0) goto restore;
         game->textures_uploaded = 0;
     } else {
         (void)ow_renderer_set_visual_mode(game->renderer, &game->visual);
     }
-
     game_render_frame(game, OW_SIM_DEFAULT_DT_MS);
+    if (ow_renderer_readback_rgba(game->renderer, rgba, w, h) != 0) goto restore;
 
-    npix = (size_t)w * (size_t)h;
-    rgba = (uint8_t *)malloc(npix * 4u);
-    if (rgba == NULL) {
-        goto restore;
-    }
-    if (ow_renderer_readback_rgba(game->renderer, rgba, w, h) != 0) {
-        goto restore;
-    }
-
+measured:
     for (i = 0u; i < npix; i++) {
         uint8_t r = rgba[i * 4u + 0u];
         uint8_t gg = rgba[i * 4u + 1u];
@@ -2102,7 +2164,8 @@ restore:
     free(rgba);
     game->visual_mode = prev_mode;
     game->visual      = prev_vis;
-    if (game->renderer != NULL) {
+    if (game->hud != NULL) ow_hud_set_visual_mode(game->hud, prev_mode);
+    if (used_renderer && game->renderer != NULL) {
         (void)ow_renderer_set_visual_mode(game->renderer, &game->visual);
     }
     return rc;

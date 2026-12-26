@@ -149,6 +149,12 @@ void ow_hud_set_res_strings(ow_hud *hud, const ow_pe_string_table *tbl);
 struct ow_camera;
 void ow_hud_set_camera(ow_hud *hud, const struct ow_camera *cam);
 
+/* Compose the 640 x 480 picture and panel in memory. Valid until the
+ * next draw or shutdown. No graphics context or texture uploads needed. */
+struct ow_classic;
+const uint16_t *ow_hud_software(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
+                                const struct ow_classic *software, int hidden);
+
 /* Render active HUD (Classic original Outwars HUD or Enhanced tactical HUD).
  * Returns 1 if Stage 2 rendered the HUD, 0 if stub (triggers Phase 4 fallback HUD). */
 int  ow_hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,

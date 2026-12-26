@@ -695,11 +695,29 @@ void ow_tiles_begin(ow_tiles *t, uint16_t *picture, int32_t pitch, int32_t width
             const int in = y >= t->view[0] && y <= t->view[1] && x >= t->view[2] && x <= t->view[3];
             t->in_view[y * ACROSS + x] = (uint8_t)in;
             if (!in) continue;
+            /* An edge can reach beyond the span that consumed its masks.
+             * Independent captures need fresh edges as well as fresh coverage. */
+            one->inside[0] = one->inside[1] = ALL;
             one->open[0]  = one->open[1] = x == t->view[3] ? side : ALL;
             one->shade[0] = one->shade[1] = 0u;
             for (r = 0; y == t->view[1] && over != 0u && r < DOTS; r++)
                 if ((uint32_t)r >= over) one->open[r / 4] &= ~(255u << (r % 4 * 8));
         }
+}
+
+/* 0x4F9D30 adds the view number once more to the edge flags pointer.
+ * Slot 1 ends at width - 1, slot 2 at width inclusive (0x4F9B24). With
+ * 640 dots, neither masks the rightmost tile. The span and open bits
+ * still include it, so the texture fills the whole tile at a join. */
+void ow_tiles_begin_panel(ow_tiles *t, uint16_t *picture, int32_t width, int32_t height, int overlay)
+{
+    const int slot = overlay ? 2 : 1;
+    const int32_t last = tl_tile_of(overlay ? width : width - 1) - slot;
+    int32_t x, y;
+    ow_tiles_begin(t, picture, width, width, height, 0, width - 1, 0, height - 1);
+    for (y = t->view[0]; y <= t->view[1]; y++)
+        for (x = last + 1; x <= t->view[3]; x++)
+            t->in_view[y * ACROSS + x] = 0;
 }
 
 void ow_tiles_use(ow_tiles *t, const ow_tiles_texture *textures, int32_t texture_count,
