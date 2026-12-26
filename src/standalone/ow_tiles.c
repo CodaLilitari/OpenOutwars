@@ -63,6 +63,7 @@ struct ow_tiles {
     int             touched;
     uint16_t       *picture;
     int32_t         pitch;
+    int32_t         extra_column; /* slot 2 has one column of tiles with surface offset zero */
     const ow_tiles_texture *textures;
     int32_t         texture_count;
     const ow_tiles_lamp *lamps;
@@ -266,6 +267,7 @@ static int tl_row(ow_tiles *t, int32_t y, int shades, int32_t *first, int32_t *l
 static uint16_t *tl_dots(const ow_tiles *t, const tile *one)
 {
     const int32_t at = (int32_t)(one - t->tiles);
+    if (at % ACROSS == t->extra_column) return t->picture;
     return t->picture + (ptrdiff_t)(at / ACROSS - 2) * DOTS * t->pitch + (at % ACROSS - 2) * DOTS;
 }
 
@@ -686,6 +688,7 @@ void ow_tiles_begin(ow_tiles *t, uint16_t *picture, int32_t pitch, int32_t width
     int r;
     t->picture = picture;
     t->pitch   = pitch;
+    t->extra_column = -1;
     t->dots[0] = left;
     t->dots[1] = right < width ? right : width - 1;
     t->dots[2] = top;
@@ -723,6 +726,19 @@ void ow_tiles_begin_panel(ow_tiles *t, uint16_t *picture, int32_t width, int32_t
     for (y = t->view[0]; y <= t->view[1]; y++)
         for (x = last + 1; x <= t->view[3]; x++)
             t->in_view[y * ACROSS + x] = 0;
+    /* At a whole tile boundary slot 2 admits the next column into
+     * the span. Its +0x24 offsets are all zero (0x4F9B24, 0x511980).
+     * Its pixels land in the top left tile without closing that tile.
+     * Only enable this where the destination holds a whole tile. */
+    if (overlay && width >= DOTS && height >= DOTS && width % DOTS == 0 && t->view[3] < ACROSS - 2) {
+        t->extra_column = ++t->view[3];
+        for (y = t->view[0]; y <= t->view[1]; y++) {
+            tile *one = &t->tiles[y * ACROSS + t->extra_column];
+            one->inside[0] = one->inside[1] = ALL;
+            one->open[0] = one->open[1] = ALL;
+            one->shade[0] = one->shade[1] = 0u;
+        }
+    }
 }
 
 /* 0x47AA8B selects slot zero while the 480-line buffer and existing
@@ -733,6 +749,8 @@ void ow_tiles_scene(ow_tiles *t, int32_t bottom)
     int32_t x, y;
     if (bottom < t->dots[3]) t->dots[3] = bottom;
     t->view[1] = tl_tile_of(t->dots[3]);
+    t->view[3] = tl_tile_of(t->dots[1]);
+    t->extra_column = -1;
     for (y = 0; y < DOWN; y++)
         for (x = 0; x < ACROSS; x++)
             t->in_view[y * ACROSS + x] = (uint8_t)tl_in_view(t, x, y);

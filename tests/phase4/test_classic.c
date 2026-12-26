@@ -214,6 +214,22 @@ static void test_cockpit(void)
         OW_ASSERT_EQ_U32(fb[404 * 640 + 632], 50u);
         OW_ASSERT_EQ_U32(fb[407 * 640 + 639], 53u);
         OW_ASSERT_EQ_U32(fb[408 * 640 + 639], 55u);
+        /* Slot 2 includes the extra column at x = 640. Its tiles
+         * have surface offset zero. The last strip of the right rim
+         * ends up in the corner but does not claim its coverage. */
+        OW_ASSERT_EQ_U32(fb[0], 47u);
+        OW_ASSERT_EQ_U32(fb[7 * 640 + 7], 53u);
+        OW_ASSERT_EQ_U32(fb[8], 0x3333u);
+        {
+            ow_poly scene = {0};
+            static const int32_t rect[4][2] = {{512, 512}, {768, 512}, {768, 768}, {512, 768}};
+            memcpy(scene.corners, rect, sizeof rect);
+            scene.count = 4;
+            scene.colour = 0x2D4Eu;
+            ow_tiles_draw(c->tiles, &scene);
+            OW_ASSERT_EQ_U32(fb[0], 0x2D4Eu);
+            OW_ASSERT_EQ_U32(fb[7 * 640 + 7], 0x2D4Eu);
+        }
         /* 0x47A9FD repaints the fixed pieces in batches. Between
          * them the last four rows of the scene's last tile persist. */
         sim.tick = 12;
