@@ -693,6 +693,36 @@ static void test_host_client_loopback_session(void)
     OW_ASSERT_EQ_INT(csim->players[0].active, 1);
     OW_ASSERT_EQ_INT(csim->players[1].active, 1);
 
+    /* Velocity alone cannot distinguish walking, running and turning.
+     * The host's choice must reach the remote slot even when still. */
+    {
+        ow_body_state saved = hsim->player.combat.body;
+        static const uint8_t clips[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 };
+        for (size_t k = 0; k < sizeof clips; k++) {
+            hsim->player.combat.body.posture = clips[k];
+            hsim->player.combat.body.jet_active = (uint8_t)(clips[k] == 11);
+            ow_net_loopback_hub_advance_ms(hub, 34u);
+            (void)ow_net_session_step(host, hsim, 34u);
+            (void)ow_net_session_step(cli, csim, 34u);
+            OW_ASSERT_EQ_INT(csim->players[0].combat.body.posture, clips[k]);
+            OW_ASSERT_EQ_INT(csim->players[0].combat.body.jet_active, clips[k] == 11);
+        }
+        hsim->player.combat.body.jet_active = 0u;
+        hsim->player.combat.body.posture = 11u;
+        ow_net_loopback_hub_advance_ms(hub, 34u);
+        (void)ow_net_session_step(host, hsim, 34u);
+        (void)ow_net_session_step(cli, csim, 34u);
+        OW_ASSERT_EQ_INT(csim->players[0].combat.body.posture, 11u);
+        OW_ASSERT_EQ_INT(csim->players[0].combat.body.jet_active, 0);
+        /* The idle and death clips use the old, empty upper nibble. */
+        hsim->player.combat.body.posture = 24u;
+        ow_net_loopback_hub_advance_ms(hub, 34u);
+        (void)ow_net_session_step(host, hsim, 34u);
+        (void)ow_net_session_step(cli, csim, 34u);
+        OW_ASSERT_EQ_INT(csim->players[0].combat.body.posture_rate, 0);
+        hsim->player.combat.body = saved;
+    }
+
     /* 2. Movement CLIENT_INPUT -> Host authoritative simulation -> WORLD_SNAPSHOT sync */
     start_x = hsim->players[1].pos[0];
     start_y = hsim->players[1].pos[1];

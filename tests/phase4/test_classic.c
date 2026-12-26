@@ -10,6 +10,51 @@
 
 #include <stdlib.h>
 
+/* No game files. Two slots share one model but select different clips.
+ * Also cover peers whose snapshots do not carry the motion nibble. */
+static void test_pilot_clocks(void)
+{
+    static ow_sim sim;
+    static ow_dpc_scene suit;
+    ow_mc_motion clips[30] = {0};
+    ow_mc_frame frames[2] = {0};
+    ow_sim_remote_player *one = &sim.players[1], *two = &sim.players[2];
+    ow_sim_init(&sim);
+    sim.mission.multiplayer = 1;
+    sim.mp_client = 1u;
+    sim.clock.dt_ticks = 2;
+    sim.mp_suits[1][0] = &suit;
+    sim.suit_motion[0] = clips;
+    clips[4].frame_count = clips[9].frame_count = 1;
+    clips[4].frames = &frames[0];
+    clips[9].frames = &frames[1];
+    frames[0].root_pos[2] = 27;
+    frames[1].root_pos[2] = -31;
+    one->active = one->alive = one->grounded = 1;
+    one->hp = one->max_hp = 50;
+    one->combat.suit_class = 1;
+    one->vel[1] = 32.0f;
+    *two = *one;
+    two->combat.body.posture_rate = 8;
+    two->combat.body.posture = 9;
+    ow_picture_step(&sim);
+    OW_ASSERT_EQ_INT(sim.pilot_picture[1].clip, 4);
+    OW_ASSERT_EQ_INT(sim.pilot_picture[2].clip, 9);
+    OW_ASSERT_EQ_INT(sim.pilot_picture[1].pose.pos[2], 27);
+    OW_ASSERT_EQ_INT(sim.pilot_picture[2].pose.pos[2], -31);
+    one->active = 0;
+    two->combat.suit_class = -1;
+    ow_picture_step(&sim);
+    OW_ASSERT(!sim.pilot_picture[1].suit && !sim.pilot_picture[2].suit);
+    two->combat.suit_class = 1;
+    two->combat.body.posture_rate = 0;
+    ow_picture_step(&sim);
+    OW_ASSERT_EQ_INT(sim.pilot_picture[2].pose.pos[2], 27);
+    ow_picture_reset(&sim);
+    OW_ASSERT(!sim.pilot_picture[2].suit);
+    ow_sim_destroy(&sim);
+}
+
 static void test_detach(void)
 {
     static ow_sim sim;
@@ -454,6 +499,117 @@ static void test_software_settings(void)
     OW_ASSERT_EQ_U32(sim->mission.atmo_raw.fog_range, 1400u);
 }
 
+/* A first person view with another pilot standing directly in front.
+ * Keep the view still and compare the collected meshes and real pixels. */
+static uint32_t pilot_meshes(const ow_scene *scene, const int32_t pos[3])
+{
+    uint32_t i, count = 0;
+    for (i = 0; i < scene->mesh_count; i++) {
+        int owner = scene->meshes[i].owner;
+        if (owner >= 0 && !scene->owners[owner].shadow &&
+            memcmp(scene->owners[owner].at, pos, sizeof scene->owners[owner].at) == 0) count++;
+    }
+    return count;
+}
+
+static void test_network_figures(void)
+{
+    static uint16_t empty[OW_SCENE_WIDTH * OW_SCENE_HEIGHT];
+    ow_sim *sim;
+    const uint16_t *pixels;
+    uint32_t rng;
+    int i;
+    ow_sim_remote_player *rp;
+    if (game == NULL) return;
+    OW_ASSERT_EQ_INT(ow_game_load_mission(game, "rag2m", NULL, 1u), 0);
+    sim = ow_game_sim(game);
+    OW_ASSERT(sim->mission.multiplayer);
+    OW_ASSERT_EQ_INT(ow_game_step(game, 33u), 0);
+    sim->camera.view = OW_VIEW_FIRST;
+    sim->camera.pos[2] += 500;
+    memset(sim->player.combat.body.view, 0, sizeof sim->player.combat.body.view);
+    sim->mp_client = 1u;
+    rp = &sim->players[1];
+    memset(rp, 0, sizeof *rp);
+    memcpy(rp->pos, sim->camera.pos, sizeof rp->pos);
+    rp->pos[1] += 420;
+    rp->pos[2] -= 48;
+    rp->max_hp = rp->hp = 100;
+    rp->alive = rp->grounded = 1;
+    rp->yaw_deg = 160.0f;
+    ow_picture_step(sim);
+    pixels = ow_game_software_view(game, 0u, 0);
+    OW_ASSERT(pixels != NULL);
+    memcpy(empty, pixels, sizeof empty);
+    OW_ASSERT_EQ_U32(pilot_meshes(sim->picture.scene, rp->pos), 0u);
+    rp->active = 1;
+    for (i = 0; i < 10; i++) {
+        rp->combat.suit_class = i / 2;
+        rp->combat.gender = i & 1;
+        ow_picture_step(sim);
+        OW_ASSERT(pilot_meshes(sim->picture.scene, rp->pos) > 0u);
+        rng = sim->rng_state;
+        pixels = ow_game_software_view(game, 0u, 0);
+        OW_ASSERT(pixels != NULL && memcmp(empty, pixels, sizeof empty) != 0);
+        OW_ASSERT_EQ_U32(rng, sim->rng_state);
+    }
+    {
+        /* Simultaneous poses in one model. A different slot can be the
+         * local pilot. His old row must never become a second figure. */
+        ow_sim_remote_player *second = &sim->players[2];
+        int32_t old[3];
+        const ow_pilot_picture *first = &sim->pilot_picture[1];
+        const ow_pilot_picture *other = &sim->pilot_picture[2];
+        *second = *rp;
+        second->pos[0] += 120;
+        second->combat.glider_active = 1;
+        second->grounded = 0;
+        rp->vel[1] = 60.0f;
+        ow_picture_step(sim);
+        OW_ASSERT(pilot_meshes(sim->picture.scene, rp->pos) > 0u);
+        OW_ASSERT(pilot_meshes(sim->picture.scene, second->pos) > 0u);
+        OW_ASSERT(first->suit && first->suit == other->suit);
+        OW_ASSERT_EQ_INT(first->clip, 4);
+        OW_ASSERT_EQ_INT(other->clip, 13);
+        OW_ASSERT(memcmp(&first->pose, &other->pose, sizeof first->pose) != 0);
+        memcpy(old, rp->pos, sizeof old);
+        rp->pos[0] -= 120;
+        second->alive = 0;
+        ow_picture_step(sim);
+        OW_ASSERT_EQ_U32(pilot_meshes(sim->picture.scene, old), 0u);
+        OW_ASSERT_EQ_U32(pilot_meshes(sim->picture.scene, second->pos), 0u);
+        OW_ASSERT(pilot_meshes(sim->picture.scene, rp->pos) > 0u);
+        sim->local_player_slot = 1;
+        sim->players[0].active = 0;
+        ow_picture_step(sim);
+        OW_ASSERT_EQ_U32(pilot_meshes(sim->picture.scene, rp->pos), 0u);
+        sim->local_player_slot = 0;
+        /* The host has already run the body controls. Take its actual
+         * posture and clock even when the reported velocity differs. */
+        sim->mp_client = 0;
+        rp->combat.body = sim->player.combat.body;
+        rp->combat.body.hidden = 0;
+        rp->combat.body.posture = 9u;
+        rp->combat.body.posture_rate = 8;
+        rp->combat.body.posture_time = 12;
+        memcpy(rp->combat.body.figure, rp->pos, sizeof rp->pos);
+        rp->combat.body.ground_z = OW_COL_NO_GROUND_Z;
+        ow_picture_step(sim);
+        OW_ASSERT(pilot_meshes(sim->picture.scene, rp->pos) > 0u);
+        OW_ASSERT_EQ_INT(first->clip, 9);
+        OW_ASSERT_EQ_INT(first->time, 12);
+        rp->combat.body.hidden = 1u;
+        ow_picture_step(sim);
+        OW_ASSERT_EQ_U32(pilot_meshes(sim->picture.scene, rp->pos), 0u);
+        rp->combat.body.hidden = 0;
+    }
+    rp->active = 0;
+    ow_picture_step(sim);
+    OW_ASSERT_EQ_U32(pilot_meshes(sim->picture.scene, rp->pos), 0u);
+    pixels = ow_game_software_view(game, 0u, 0);
+    OW_ASSERT(pixels != NULL && memcmp(empty, pixels, sizeof empty) == 0);
+}
+
 static uint32_t queen_word(const uint8_t *p)
 {
     return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
@@ -512,6 +668,7 @@ static void test_queen_models(void)
 int main(void)
 {
     OW_RUN_TEST(test_detach);
+    OW_RUN_TEST(test_pilot_clocks);
     OW_RUN_TEST(test_tile_restart);
     OW_RUN_TEST(test_texture_rows);
     OW_RUN_TEST(test_tile_origin);
@@ -522,6 +679,7 @@ int main(void)
     OW_RUN_TEST(test_capture);
     OW_RUN_TEST(test_software_settings);
     OW_RUN_TEST(test_queen_models);
+    OW_RUN_TEST(test_network_figures);
     if (game != NULL) {
         ow_game_destroy(game);
         (void)remove(output);

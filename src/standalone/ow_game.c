@@ -1289,18 +1289,25 @@ static void game_load_suits(ow_game *game, const ow_mis_mission *mis)
         "death3", "death4", "death5", "death6", "death7", "wait1", "wait3", "wait4",
         "wait7", "wait2", "wait5", "wait6", "wait8", "wait1"
     };
-    if (mis->multiplayer || mis->suit < 0 || mis->suit > 4) return;
+    if (!mis->multiplayer && (mis->suit < 0 || mis->suit >= (int)OW_SIM_SUIT_CLASSES)) return;
     for (int female = 0; female < 2; ++female) {
-        int16_t type = (int16_t)((mis->suit ? mis->suit : 1) * 100 + female * 50);
+        int first = mis->multiplayer ? 0 : mis->suit;
+        int last = mis->multiplayer ? (int)OW_SIM_SUIT_CLASSES - 1 : mis->suit;
         char key[32];
-        const char *name = ow_mis_suit_file(mis, mis->suit, female);
-        const uint8_t *data;
-        uint32_t length;
-        if (ow_ff_vfs_get_slice(game->archives.units_ff, name, &data, &length) == 1) {
-            game->sim.suit_radius[female] = ow_dpc_actor_radius(data, length, type);
-            game->sim.suit_model[female] = game_actor_model(game, name, data, length);
+        for (int suit = first; suit <= last; ++suit) {
+            const char *name = ow_mis_suit_file(mis, suit, female);
+            const uint8_t *data;
+            uint32_t length;
+            if (ow_ff_vfs_get_slice(game->archives.units_ff, name, &data, &length) != 1) continue;
+            if (mis->multiplayer) {
+                game->sim.mp_suits[suit][female] = game_actor_model(game, name, data, length);
+            } else {
+                int16_t type = (int16_t)((suit ? suit : 1) * 100 + female * 50);
+                game->sim.suit_radius[female] = ow_dpc_actor_radius(data, length, type);
+                game->sim.suit_model[female] = game_actor_model(game, name, data, length);
+            }
         }
-        /* the campaign's marines and the player himself move by them as well */
+        /* One set of motion clips per gender for every class. */
         if (!game->archives.motion_ff) continue;
         game->sim.suit_motion[female] = game->suit_motion[female];
         for (int slot = 0; slot < 30; ++slot) {

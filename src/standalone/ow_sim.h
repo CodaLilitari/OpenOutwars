@@ -40,6 +40,7 @@ extern "C" {
 
 /* Stage 2 additive capacity constants */
 #define OW_SIM_MAX_PLAYERS        8u
+#define OW_SIM_SUIT_CLASSES       5u
 #define OW_SIM_PLAYER_AREAS       24u /* 0xA026A2 list cap in player_spawn_finalize (0x482940) */
 #define OW_SIM_MAX_WEAPON_SLOTS   6u
 #define OW_SIM_MAX_CTF_FLAGS      2u
@@ -409,6 +410,14 @@ typedef struct ow_sim_projectile {
     float   pos_frac[3];
 } ow_sim_projectile;
 
+/* Two players may use the very same suit file at different moments
+ * in a motion. Only the skeleton, never the on-disk model, is per slot. */
+typedef struct ow_pilot_picture {
+    const ow_dpc_scene *suit;
+    ow_motion_pose      pose;
+    int32_t             clip, time;
+} ow_pilot_picture;
+
 typedef struct ow_sim {
     int            loaded;
     char           mission_name[OW_MIS_LABEL_CAP];
@@ -520,6 +529,11 @@ typedef struct ow_sim {
     void                *ai_ctx;       /* owned by ow_ai */
     void                *net_ctx;      /* optional back-pointer to ow_net_session */
     const ow_pe_string_table *res_strings; /* optional non-owning owres.dll string table */
+
+    /* The network roster can change suit and gender during a mission.
+     * Borrow the models from the game, as for the campaign's suit. */
+    const ow_dpc_scene *mp_suits[OW_SIM_SUIT_CLASSES][2];
+    ow_pilot_picture    pilot_picture[OW_SIM_MAX_PLAYERS];
 } ow_sim;
 
 /* Lifecycle */

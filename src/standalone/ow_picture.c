@@ -9,6 +9,7 @@
 #include "standalone/ow_proj_core.h"
 #include "standalone/ow_sim.h"
 
+#include <math.h>
 #include <string.h>
 
 static ow_anim_clock *picture_clock(ow_sim *sim)
@@ -26,6 +27,7 @@ void ow_picture_reset(ow_sim *sim)
     ow_anim_model_close(&p->level);
     for (i = 0u; i < p->model_count; i++) ow_anim_model_close(&p->models[i]);
     memset(p, 0, sizeof *p);
+    memset(sim->pilot_picture, 0, sizeof sim->pilot_picture);
     ow_panel_reset(&p->panel);
     p->scene = scene;
     p->missions = missions + 1u;
@@ -81,9 +83,9 @@ static int16_t picture_bent(int32_t angle)
 
 /* His torso turns to where he aims, and shots throw it about. The next pose can
  * begin with what is left of that. */
-static void picture_pose(ow_sim *sim, ow_body_state *body, ow_anim_model *model)
+static void picture_pose(ow_sim *sim, ow_body_state *body, ow_anim_model *model,
+                         ow_motion_pose *pose, int local)
 {
-    ow_motion_pose *pose = ow_ai_player_pose(sim);
     int16_t *hips, *torso;
     int i;
     if (pose == NULL) return;
@@ -95,7 +97,7 @@ static void picture_pose(ow_sim *sim, ow_body_state *body, ow_anim_model *model)
         torso[i] = (int16_t)(torso[i] + body->bent[i]);
         body->bent[i] = (int16_t)ow_body_approach_i32(body->bent[i], 0, 18, sim->clock.scale);
     }
-    if (sim->local_player_slot >= 0 && sim->local_player_slot < (int32_t)OW_SIM_MAX_PLAYERS)
+    if (local && sim->local_player_slot >= 0 && sim->local_player_slot < (int32_t)OW_SIM_MAX_PLAYERS)
         memcpy(sim->players[sim->local_player_slot].combat.body.bent, body->bent, sizeof body->bent);
     hips[0] = (int16_t)(hips[0] + body->pitch_tilt);
     ow_anim_model_pose(model, pose->pos, (const int16_t (*)[3])pose->turned);
@@ -104,40 +106,132 @@ static void picture_pose(ow_sim *sim, ow_body_state *body, ow_anim_model *model)
     torso[0] = (int16_t)(torso[0] + body->aim_off[0]);
 }
 
-static void picture_player(ow_sim *sim, ow_sim_player *player, const ow_dpc_scene *suit, const ow_anim_view *view)
+static void picture_figure(ow_sim *sim, const ow_anim_view *view, ow_anim_model *model, ow_body_state *body,
+                           ow_motion_pose *pose, int hurt, int flash, int local)
+{
+    ow_mesh_owner who;
+    ow_anim_view his;
+    ow_anim_model_show(model, OW_SUIT_HURT, hurt);
+    ow_anim_model_show(model, OW_SUIT_JETS, body->jet_active != 0u);
+    ow_anim_model_show(model, OW_SUIT_GLIDER, body->glider_active != 0u || body->glider_anim_cnt != 0);
+    ow_anim_model_show(model, OW_SUIT_WINGS, body->glider_anim_cnt);
+    ow_anim_model_show(model, OW_SUIT_FLASH, flash);
+    picture_pose(sim, body, model, pose, local);
+    memset(&who, 0, sizeof who);
+    memcpy(who.at, body->figure, sizeof who.at);
+    who.behind = -2;
+    who.fog = body->in_water != 0u ? OW_PICTURE_HAZE : 0;
+    ow_anim_look_at(view, body->figure, body->obj_rot, &who, &his);
+    ow_anim_walk(model, model->scene->root_offset, &his, picture_clock(sim));
+}
+
+static void picture_shadow(ow_sim *sim, const ow_anim_view *view, ow_anim_model *model, const ow_body_state *body)
+{
+    int32_t turned[9];
+    ow_mesh_owner who;
+    ow_anim_view his;
+    ow_col_angles_to_matrix(body->angles, turned); /* his figure is turned as he was before he met anything */
+    memset(&who, 0, sizeof who);
+    memcpy(who.at, body->figure, sizeof who.at);
+    who.at[2] = body->ground_z;
+    who.shadow = 1;
+    ow_anim_look_at(view, who.at, turned, &who, &his);
+    his.rough = 8;
+    ow_anim_walk(model, model->scene->root_offset, &his, picture_clock(sim));
+}
+
+static void picture_player(ow_sim *sim, ow_sim_player *player, const ow_dpc_scene *suit,
+                           const ow_anim_view *view, ow_motion_pose *pose)
 {
     ow_picture *p = &sim->picture;
     ow_body_state *body = &player->combat.body;
     const int shadow = p->figure || body->dead != 0u;
     ow_anim_model *model = ow_picture_model(sim, suit);
-    ow_mesh_owner who;
-    ow_anim_view his;
-    memset(&who, 0, sizeof who);
     p->figure = body->hidden == 0u && (body->dead != 0u || sim->camera.view != OW_VIEW_FIRST);
     if (model == NULL) return;
-    if (p->figure) {
-        ow_anim_model_show(model, OW_SUIT_HURT, player->hp < player->max_hp / 2);
-        ow_anim_model_show(model, OW_SUIT_JETS, body->jet_active != 0u);
-        ow_anim_model_show(model, OW_SUIT_GLIDER, body->glider_active != 0u || body->glider_anim_cnt != 0);
-        ow_anim_model_show(model, OW_SUIT_WINGS, body->glider_anim_cnt);
-        ow_anim_model_show(model, OW_SUIT_FLASH, player->combat.flash);
-        picture_pose(sim, body, model);
-        memcpy(who.at, body->figure, sizeof who.at);
-        who.behind = -2;
-        who.fog = body->in_water != 0u ? OW_PICTURE_HAZE : 0;
-        ow_anim_look_at(view, body->figure, body->obj_rot, &who, &his);
-        ow_anim_walk(model, suit->root_offset, &his, picture_clock(sim));
-    }
-    if (shadow) {
-        int32_t turned[9];
-        ow_col_angles_to_matrix(body->angles, turned); /* his figure is turned as he was before he met anything */
-        memset(&who, 0, sizeof who);
-        memcpy(who.at, body->figure, sizeof who.at);
-        who.at[2] = body->ground_z;
-        who.shadow = 1;
-        ow_anim_look_at(view, who.at, turned, &who, &his);
-        his.rough = 8;
-        ow_anim_walk(model, suit->root_offset, &his, picture_clock(sim));
+    if (p->figure)
+        picture_figure(sim, view, model, body, pose, player->hp < player->max_hp / 2, player->combat.flash, 1);
+    if (shadow) picture_shadow(sim, view, model, body);
+}
+
+/* A snapshot has the interpolated position and pilot angles. Its position
+ * is already in world space. Do not run the player's controls a second time. */
+static int16_t picture_angle(float degrees)
+{
+    return isfinite(degrees) ? (int16_t)lround(fmod((double)degrees, 360.0) * (4096.0 / 360.0)) : 0;
+}
+
+static void picture_snapshot(ow_body_state *body, const ow_sim_remote_player *rp)
+{
+    memset(body, 0, sizeof *body);
+    memcpy(body->figure, rp->pos, sizeof body->figure);
+    body->angles[0] = picture_angle(-rp->pitch_deg);
+    body->angles[2] = picture_angle(rp->yaw_deg);
+    ow_col_angles_to_matrix(body->angles, body->obj_rot);
+    body->glider_active = (uint8_t)(rp->combat.glider_active != 0);
+    body->glider_anim_cnt = body->glider_active ? 8 : 0;
+    body->ground_z = rp->grounded && rp->pos[2] >= INT32_MIN + OW_COL_FEET_CLEARANCE
+                   ? rp->pos[2] - OW_COL_FEET_CLEARANCE : OW_COL_NO_GROUND_Z;
+    if (rp->combat.body.posture_rate > 0 && rp->combat.body.posture < 14u) {
+        body->posture = rp->combat.body.posture;
+        body->jet_active = rp->combat.body.jet_active;
+    } else if (body->glider_active) body->posture = 13u;
+    else if (!rp->grounded) body->posture = 11u;
+    else if (fabsf(rp->vel[0]) > fabsf(rp->vel[1])) body->posture = rp->vel[0] < 0 ? 6u : 7u;
+    else if (rp->vel[1] != 0.0f) body->posture = rp->vel[1] < 0 ? 5u : 4u;
+}
+
+/* The original changes a network pilot's clip at 0x46773D and advances it
+ * at 0x4713E9. On the host the body already carries its exact motion clock.
+ * On a client keep a separate clock per remote slot. */
+static void picture_pilots(ow_sim *sim, const ow_anim_view *view)
+{
+    const int32_t dt = sim->clock.dt_ticks > 0 ? sim->clock.dt_ticks : 2;
+    uint32_t i;
+    for (i = 0; i < OW_SIM_MAX_PLAYERS; i++) {
+        ow_sim_remote_player *rp = &sim->players[i];
+        ow_pilot_picture *pilot = &sim->pilot_picture[i];
+        const int local = (int32_t)i == sim->local_player_slot;
+        ow_player_combat_ext *combat = local ? &sim->player.combat : &rp->combat;
+        const int female = combat->gender != 0;
+        const ow_mc_motion *motions = sim->suit_motion[female];
+        const ow_dpc_scene *suit;
+        ow_body_state received, *body = &combat->body;
+        const int snapshot = !local && (sim->mp_client || !body->initialized);
+        int clip;
+        if ((!local && (!rp->active || !rp->alive || rp->hp <= 0)) ||
+            (uint32_t)combat->suit_class >= OW_SIM_SUIT_CLASSES) {
+            pilot->suit = NULL;
+            continue;
+        }
+        suit = sim->mp_suits[combat->suit_class][female];
+        if (!suit) continue;
+        if (snapshot) {
+            picture_snapshot(&received, rp);
+            body = &received;
+        }
+        clip = body->posture;
+        if (pilot->suit != suit) {
+            memset(pilot, 0, sizeof *pilot);
+            pilot->suit = suit;
+        } else if (pilot->clip != clip) {
+            pilot->time = -ow_body_motion_delay(clip);
+        }
+        pilot->clip = clip;
+        if (motions && clip < 30 && motions[clip].frame_count) {
+            int rate = snapshot ? (clip == 6 || clip == 7 ? 11 : 8) : body->posture_rate;
+            int32_t time = snapshot ? pilot->time : body->posture_time - dt;
+            if (rate > 0 && rate <= 16)
+                pilot->time = ow_body_motion_pose(&pilot->pose, &motions[clip], clip, time, rate) + dt;
+        }
+        if (local) {
+            picture_player(sim, &sim->player, suit, view, &pilot->pose);
+        } else if (!body->hidden) {
+            ow_anim_model *model = ow_picture_model(sim, suit);
+            if (model == NULL) continue;
+            picture_figure(sim, view, model, body, &pilot->pose, rp->hp < rp->max_hp / 2, combat->flash, 0);
+            if (body->ground_z != OW_COL_NO_GROUND_Z) picture_shadow(sim, view, model, body);
+        }
     }
 }
 
@@ -257,7 +351,9 @@ void ow_picture_step(ow_sim *sim)
     view.range = range;
     ow_ai_picture(sim, &view, picture_clock(sim));
     ow_looks_collect(sim, &view, picture_clock(sim));
-    picture_player(sim, &sim->player, sim->suit_model[sim->player.combat.gender != 0], &view);
+    if (sim->mission.multiplayer) picture_pilots(sim, &view);
+    else picture_player(sim, &sim->player, sim->suit_model[sim->player.combat.gender != 0], &view,
+                        ow_ai_player_pose(sim));
     picture_marks(sim, &view);
     ow_anim_walk_restless(&p->level, picture_clock(sim));
     for (i = 0u; i < p->model_count; i++) ow_anim_walk_restless(&p->models[i], picture_clock(sim));

@@ -32,7 +32,7 @@ extern "C" {
 
 #define OW_COMBAT_WEAPON_COUNT       40u
 #define OW_COMBAT_PLAYER_WEAPONS     20u
-#define OW_COMBAT_SUIT_COUNT         5u
+#define OW_COMBAT_SUIT_COUNT         OW_SIM_SUIT_CLASSES
 #define OW_COMBAT_MAX_NAPALM         16u    /* 0x64A60C */
 
 #define OW_COMBAT_TICKS_PER_SEC      60u

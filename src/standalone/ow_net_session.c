@@ -1079,6 +1079,22 @@ static int alloc_slot_for_peer(ow_net_session *sess, ow_sim *sim, uint32_t peer_
     return -1;
 }
 
+/* 0x46773D changes motion independently of the pilot's movement.
+ * The upper half of the OWP2 state byte was unused. A zero keeps
+ * the velocity fallback for peers that do not send a motion. */
+static uint8_t snapshot_player_state(const ow_sim_remote_player *rp)
+{
+    const ow_body_state *body = &rp->combat.body;
+    uint32_t motion = 0;
+    if (body->posture_rate > 0 && body->posture < 14u)
+        motion = body->posture == 11u && body->jet_active ? 15u : (uint32_t)body->posture + 1u;
+    return (uint8_t)((rp->grounded ? 1u : 0u) |
+                     (rp->combat.glider_active ? 2u : 0u) |
+                     (rp->combat.cloak_ticks > 0 ? 4u : 0u) |
+                     (rp->combat.sensor_shield_ticks > 0 ? 8u : 0u) |
+                     (motion << 4));
+}
+
 static void cache_players_from_sim(ow_net_session *sess, const ow_sim *sim)
 {
     uint32_t i;
@@ -1112,10 +1128,7 @@ static void cache_players_from_sim(ow_net_session *sess, const ow_sim *sim)
         dst->active_weapon = (uint8_t)((rp->combat.active_weapon_slot >= 0 &&
                                         rp->combat.active_weapon_slot < (int32_t)OW_SIM_MAX_WEAPON_SLOTS)
                                        ? rp->combat.active_weapon_slot : 0);
-        dst->state_bits    = (uint8_t)((rp->grounded ? 1u : 0u) |
-                                       (rp->combat.glider_active ? 2u : 0u) |
-                                       (rp->combat.cloak_ticks > 0 ? 4u : 0u) |
-                                       (rp->combat.sensor_shield_ticks > 0 ? 8u : 0u));
+        dst->state_bits    = snapshot_player_state(rp);
         dst->score         = clamp_i16(rp->combat.score);
         dst->kills         = clamp_i16(rp->combat.kills);
         dst->deaths        = clamp_i16(rp->combat.deaths);
@@ -1171,10 +1184,7 @@ static void build_snapshot_from_sim(const ow_sim *sim, ow_msg_world_snapshot *sn
         ps->active_weapon = (uint8_t)((rp->combat.active_weapon_slot >= 0 &&
                                        rp->combat.active_weapon_slot < (int32_t)OW_SIM_MAX_WEAPON_SLOTS)
                                       ? rp->combat.active_weapon_slot : 0);
-        ps->state_bits    = (uint8_t)((rp->grounded ? 1u : 0u) |
-                                      (rp->combat.glider_active ? 2u : 0u) |
-                                      (rp->combat.cloak_ticks > 0 ? 4u : 0u) |
-                                      (rp->combat.sensor_shield_ticks > 0 ? 8u : 0u));
+        ps->state_bits    = snapshot_player_state(rp);
         ps->score         = clamp_i16(rp->combat.score);
         ps->kills         = clamp_i16(rp->combat.kills);
         ps->deaths        = clamp_i16(rp->combat.deaths);
@@ -2254,8 +2264,13 @@ static void client_handle_packet(ow_net_session *sess, ow_sim *sim,
                 ow_sim_sync_slot_to_local_player(sim);
             } else {
                 ow_remote_interp *ip = &sess->interp[i];
+                const unsigned motion = (unsigned)ps->state_bits >> 4;
+                ow_body_state *body = &rp->combat.body;
                 float target_yaw = (float)ps->yaw_cdeg * 0.01f;
                 int32_t jump_d = dist_3d_i32(rp->pos, ps->pos);
+                body->posture = (uint8_t)(motion == 15u ? 11u : motion ? motion - 1u : 0u);
+                body->posture_rate = motion ? (body->posture == 6u || body->posture == 7u ? 11 : 8) : 0;
+                body->jet_active = (uint8_t)(motion == 15u);
                 if (!ip->valid || jump_d > 1024) {
                     rp->pos[0]     = ps->pos[0];
                     rp->pos[1]     = ps->pos[1];
