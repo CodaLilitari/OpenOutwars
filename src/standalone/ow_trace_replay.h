@@ -132,6 +132,7 @@ typedef struct ow_trace_diff_opts {
     int32_t check_vel;      /* 1 to compare vel[3], 0 to skip vel (default 1) */
     int32_t check_triggers; /* 1 to compare per-tick fired triggers (default 1) */
     int32_t check_units;    /* 1 to compare unit snapshots (default 1) */
+    int32_t continuous;  /* use r= on frame zero only, keep checking every recorded boundary */
     const char *dump_path;  /* If set, write the standalone's frames here as OWTR v1
                                (same line format as src/hook/trace.c; default NULL) */
     /* If set, gets each of the standalone's frames as well */
@@ -195,6 +196,13 @@ typedef struct ow_trace_diff_report {
      * draws_alike counts the ticks that end alike. */
     int32_t  draws_first_div;
     uint32_t draws_alike;
+    /* Every pair of consecutive starts, including frames with an explicit
+     * update end. The frame ends after the panel and the sounds. */
+    int32_t  continuous;
+    uint32_t synchronized_ticks;
+    int32_t  frame_rng_first_div;
+    uint32_t frame_rng_compared;
+    uint32_t frame_rng_alike;
     /* The same for the state after the tick's picture (p=) */
     int32_t  picture_first_div;
     uint32_t pictures_alike;

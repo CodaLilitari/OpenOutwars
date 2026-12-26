@@ -5,6 +5,7 @@ Python 3 standard library only.
 
 Usage:
     python3 tools/replay_traces.py --exe <openoutwars> --game-dir <GOG>
+    python3 tools/replay_traces.py --exe <openoutwars> --game-dir <GOG> --continuous
     python3 tools/replay_traces.py --exe <openoutwars> --game-dir <GOG> --free-run
     python3 tools/replay_traces.py --validate-only [--traces-dir traces/original]
 
@@ -73,6 +74,8 @@ def validate_owtr_text(text: str, label: str = "<memory>") -> dict[str, Any]:
     prev_tick = -1
     tick_count = 0
     rng_ticks = 0
+    rng_boundaries = 0
+    first_rng = previous_rng = False
     clock_ticks = 0
     rng_end_ticks = 0
 
@@ -127,6 +130,7 @@ def validate_owtr_text(text: str, label: str = "<memory>") -> dict[str, Any]:
         parts = line.split("|")
         if len(parts) not in (3, 4):
             raise ValueError(f"{where}: expected 3 or 4 pipe-separated sections")
+        has_rng = False
         if len(parts) == 4:
             # Only a standalone dump records the generator's state at the end (e=) and after the picture (p=),
             # and what is heard (s=, f=).
@@ -134,6 +138,7 @@ def validate_owtr_text(text: str, label: str = "<memory>") -> dict[str, Any]:
             if not toks:
                 raise ValueError(f"{where}: empty fourth section")
             if RNG_RE.match(toks[0]):
+                has_rng = True
                 rng_ticks += 1
                 toks = toks[1:]
             if toks and toks[0].startswith("c="):
@@ -173,6 +178,11 @@ def validate_owtr_text(text: str, label: str = "<memory>") -> dict[str, Any]:
         if tick <= prev_tick:
             raise ValueError(f"{where}: non-monotonic tick {tick} after {prev_tick}")
         prev_tick = tick
+        if tick_count == 0:
+            first_rng = has_rng
+        if previous_rng and has_rng:
+            rng_boundaries += 1
+        previous_rng = has_rng
         tick_count += 1
 
         trig_sec = parts[1].strip()
@@ -213,6 +223,8 @@ def validate_owtr_text(text: str, label: str = "<memory>") -> dict[str, Any]:
         "header": header,
         "tick_count": tick_count,
         "rng_ticks": rng_ticks,
+        "first_rng": first_rng,
+        "rng_boundaries": rng_boundaries,
         "clock_ticks": clock_ticks,
         "rng_end_ticks": rng_end_ticks,
         "footer": footer,
@@ -251,6 +263,7 @@ def replay_one(
     stat_tol: int = 0,
     unit_tol: int = 0,
     no_vel: bool = False,
+    continuous: bool = False,
 ) -> dict[str, Any]:
     cmd = [
         str(exe),
@@ -263,6 +276,8 @@ def replay_one(
         str(trace_path),
         "--trace-json",
     ]
+    if continuous:
+        cmd.append("--trace-continuous")
     if pos_tol > 0:
         cmd.extend(["--trace-pos-tol", str(pos_tol)])
     if angle_tol > 0:
@@ -356,8 +371,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--stat-tol", type=int, default=0, help="HP/armour/fuel tolerance (default: 0)")
     ap.add_argument("--unit-tol", type=int, default=0, help="Unit pos tolerance (default: 0)")
     ap.add_argument("--no-vel", action="store_true", help="Ignore player velocity field")
-    ap.add_argument("--free-run", action="store_true",
-                    help="Leave out the recorded per-tick rand() states: the engine draws on its own stream")
+    stream = ap.add_mutually_exclusive_group()
+    stream.add_argument("--continuous", action="store_true",
+                        help="Use only the first update's recorded random seed and check later boundaries")
+    stream.add_argument("--free-run", action="store_true",
+                        help="Leave out all recorded per-tick rand() states, including the initial seed")
     ap.add_argument("--validate-only", action="store_true", help="Validate OWTR files only (no game data needed)")
     ap.add_argument("--json", action="store_true", help="Print JSON array instead of table")
     args = ap.parse_args(argv)
@@ -415,6 +433,7 @@ def _replay_all(args: argparse.Namespace, traces: list[Path], validated: list[di
                 stat_tol=args.stat_tol,
                 unit_tol=args.unit_tol,
                 no_vel=args.no_vel,
+                continuous=args.continuous,
             )
         except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
             print(f"Replay failed for {tp.name}: {exc}", file=sys.stderr)
@@ -431,6 +450,21 @@ def _replay_all(args: argparse.Namespace, traces: list[Path], validated: list[di
                 or res["matched"] != (res["first_div_tick"] == -1)):
             print(f"Incomplete or inconsistent replay report for {tp.name}", file=sys.stderr)
             return 1
+        if args.continuous or "frame_rng" in res:
+            frame = res.get("frame_rng")
+            starts = int(meta["first_rng"]) if args.continuous else meta["rng_ticks"]
+            pairs = meta["rng_boundaries"]
+            if args.free_run:
+                starts = pairs = 0
+            if (not isinstance(frame, dict) or frame.get("continuous") is not args.continuous
+                    or any(type(frame.get(k)) is not int
+                           for k in ("synchronized_ticks", "compared", "alike", "first_div"))
+                    or frame["synchronized_ticks"] != starts or frame["compared"] != pairs
+                    or not 0 <= frame["alike"] <= pairs
+                    or (frame["first_div"] != -2 if pairs == 0 else
+                        frame["first_div"] != -1 if frame["alike"] == pairs else frame["first_div"] < 0)):
+                print(f"Incomplete or inconsistent frame RNG report for {tp.name}", file=sys.stderr)
+                return 1
         results.append(res)
 
     if args.json:
@@ -460,6 +494,11 @@ def _replay_all(args: argparse.Namespace, traces: list[Path], validated: list[di
             if draws and draws.get("first_div", -2) != -2:
                 print(f"    draws: {draws.get('alike', 0)} tick end states match, "
                       f"first that does not: {draws.get('first_div', -1)}")
+            frame = r.get("frame_rng")
+            if frame:
+                print(f"    Frame RNG {frame['alike']}/{frame['compared']} matching boundaries, "
+                      f"{frame['synchronized_ticks']} synchronized starts, "
+                      f"first difference {frame['first_div']}")
             if detail:
                 print(f"    detail: {detail}")
     return 0

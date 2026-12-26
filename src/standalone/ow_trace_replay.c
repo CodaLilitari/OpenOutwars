@@ -1038,6 +1038,8 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
     out_report->first_unit_flags_tick = -1;
     out_report->max_pos_err_tick    = -1;
     out_report->draws_first_div     = -2; /* -1 once a tick has both states */
+    out_report->continuous          = opts->continuous != 0;
+    out_report->frame_rng_first_div = -2;
     out_report->picture_first_div   = -2;
     out_report->sounds_first_div    = -2;
     for (i = 0u; i < trace->frame_count && !hears; i++) hears = trace->frames[i].sounds_sum[0] != 0u;
@@ -1078,6 +1080,8 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
 
     for (i = 0u; i < trace->frame_count; i++) {
         const ow_trace_frame *orig = &trace->frames[i];
+        const ow_trace_frame *next = i + 1u < trace->frame_count ? &trace->frames[i + 1u] : NULL;
+        const int boundary = orig->has_rng && next != NULL && next->has_rng;
         ow_trace_frame sa;
         ow_sim_input in;
         uint32_t cat_mask = 0u;
@@ -1102,11 +1106,11 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
         }
         ow_sim_set_input(sim, &in);
 
-        /* A trace that records the game's rand() state puts the tick on the
-         * same stream, so draws the standalone does not yet make cannot
-         * shift the ones it does. */
-        if (orig->has_rng) {
+        /* Normally each update starts on the recorded stream. A continuous
+         * run takes only the spawn seed, never a correction mid-flight. */
+        if (orig->has_rng && (!opts->continuous || i == 0u)) {
             sim->rng_state = orig->rng_state;
+            out_report->synchronized_ticks++;
         }
         tick_rng = sim->rng_state;
         /* A recorded mission clock ends the tick on the original's total,
@@ -1158,16 +1162,26 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
         }
         /* A standalone dump records the end directly, even for its last
          * tick. Its next tick can start on a different, recorded stream. */
-        if (orig->has_rng_end || (orig->has_rng && i + 1u < trace->frame_count &&
-                                  trace->frames[i + 1u].has_rng)) {
-            uint32_t expected = orig->has_rng_end ? orig->rng_end : trace->frames[i + 1u].rng_state;
+        if (orig->has_rng_end || boundary) {
+            uint32_t expected = orig->has_rng_end ? orig->rng_end : next->rng_state;
             if (out_report->draws_first_div == -2)
                 out_report->draws_first_div = -1;
-            if (sim->rng_updated == expected) {
+            /* e= is the end of the update. The next r= is later, after the
+             * picture, panel and sounds. Compare before the next reset. */
+            if ((orig->has_rng_end ? sim->rng_updated : sim->rng_state) == expected) {
                 out_report->draws_alike++;
             } else if (out_report->draws_first_div < 0) {
                 out_report->draws_first_div = (int32_t)orig->tick;
             }
+        }
+        /* Also check the entire frame when the trace supplies both e= and
+         * the next r=. A dump may legitimately jump between streams. */
+        if (boundary) {
+            if (out_report->frame_rng_compared++ == 0u) out_report->frame_rng_first_div = -1;
+            if (sim->rng_state == next->rng_state)
+                out_report->frame_rng_alike++;
+            else if (out_report->frame_rng_first_div < 0)
+                out_report->frame_rng_first_div = (int32_t)orig->tick;
         }
         if (orig->has_rng_picture) {
             if (out_report->picture_first_div == -2)
@@ -1327,6 +1341,8 @@ int ow_trace_format_report_json(const ow_trace_file *trace,
         "\"fuel\":%d,\"grounded\":%d,\"result\":%d,\"triggers\":%u},"
         "\"load\":{\"draws\":%u,\"rng\":\"%s\"},"
         "\"draws\":{\"first_div\":%d,\"alike\":%u},"
+        "\"frame_rng\":{\"continuous\":%s,\"synchronized_ticks\":%u,"
+        "\"compared\":%u,\"alike\":%u,\"first_div\":%d},"
         "\"pictures\":{\"first_div\":%d,\"alike\":%u},"
         "\"sounds\":{\"first_div\":%d,\"alike\":%u}}",
         (unsigned)trace->schema_version,
@@ -1366,6 +1382,8 @@ int ow_trace_format_report_json(const ow_trace_file *trace,
         (unsigned)rep->load_draws,
         rep->load_rng < 0 ? "absent" : (rep->load_rng ? "match" : "mismatch"),
         (int)rep->draws_first_div, (unsigned)rep->draws_alike,
+        rep->continuous ? "true" : "false", (unsigned)rep->synchronized_ticks,
+        (unsigned)rep->frame_rng_compared, (unsigned)rep->frame_rng_alike, (int)rep->frame_rng_first_div,
         (int)rep->picture_first_div, (unsigned)rep->pictures_alike,
         (int)rep->sounds_first_div, (unsigned)rep->sounds_alike);
 

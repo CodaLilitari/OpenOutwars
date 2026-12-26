@@ -225,6 +225,37 @@ class ReplayTracesTests(unittest.TestCase):
                     self.assertIn("test.owtr", err.getvalue())
                     self.assertEqual(out.getvalue(), "")
 
+    def test_continuous_preserves_boundaries_and_requires_confirmation(self):
+        lines = SAMPLE_OWTR.splitlines()
+        lines[2] += " | r=0x12"
+        lines[3] += " | r=0x34"
+        text = "\n".join(lines) + "\n"
+        report = dict(mission="Mik01", original_sim=1, ticks_compared=2, matched=True, first_div_tick=-1,
+                      max_pos_err=0.0, max_pos_err_tick=-1)
+        with tempfile.TemporaryDirectory() as d:
+            trace = Path(d) / "test.owtr"
+            trace.write_text(text, encoding="ascii")
+            args = ["--exe", "fake", "--game-dir", d, "--traces-dir", d, "--continuous"]
+            with mock.patch("subprocess.run") as run, mock.patch("sys.stdout", new_callable=io.StringIO) as out, \
+                 mock.patch("sys.stderr", new_callable=io.StringIO):
+                run.return_value = mock.Mock(returncode=0, stderr="", stdout=json.dumps(report))
+                self.assertEqual(rt.main(args), 1)  # a binary ignoring the request cannot establish continuity
+                report["frame_rng"] = dict(continuous=True, synchronized_ticks=1, compared=1, alike=1, first_div=-1)
+                run.return_value.stdout = json.dumps(report)
+                self.assertEqual(rt.main(args), 0)
+                self.assertIn("--trace-continuous", run.call_args.args[0])
+                self.assertIn(str(trace), run.call_args.args[0])
+                self.assertIn("1/1", out.getvalue())
+                del report["frame_rng"]["alike"]
+                run.return_value.stdout = json.dumps(report)
+                self.assertEqual(rt.main(args), 1)
+                report["frame_rng"]["alike"] = 1
+                report["frame_rng"]["synchronized_ticks"] = 2
+                run.return_value.stdout = json.dumps(report)
+                self.assertEqual(rt.main(args), 1)
+                with self.assertRaises(SystemExit):
+                    rt.main(args + ["--free-run"])
+
     def test_free_run_leaves_out_only_the_tick_states(self):
         lines = SAMPLE_OWTR.replace("driver=1", "driver=1 rng_at_load=0x5").splitlines()
         lines[2] += " | r=0x12 c=456"

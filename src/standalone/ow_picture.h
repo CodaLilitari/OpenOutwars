@@ -23,6 +23,7 @@
  * besides, and the lights. */
 
 #include "standalone/ow_anim.h"
+#include "standalone/ow_panel.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -40,6 +41,7 @@ struct ow_sim;
 enum { OW_SUIT_GLIDER = 2, OW_SUIT_JETS = 3, OW_SUIT_FLASH = 4, OW_SUIT_WINGS = 5, OW_SUIT_HURT = 8 };
 
 typedef struct ow_picture {
+    ow_panel      panel;
     ow_anim_clock clock;
     ow_anim_model level;
     ow_anim_model models[OW_PICTURE_MODELS]; /* of the units and the suits, those without any such part as well */

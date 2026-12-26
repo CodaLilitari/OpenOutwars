@@ -40,6 +40,8 @@ typedef struct ow_lock_view {
     /* whether nothing of the world is in between (0x4C8F38) */
     int   (*clear)(void *user, const int32_t from[3], const int32_t to[3]);
     void   *user;
+    /* 0x46F8E6 and 0x46FB20 place a locked target on the panel after each pass. */
+    void  (*mark)(void *user, const int32_t pos[3]);
 } ow_lock_view;
 
 typedef struct ow_lock {

@@ -604,7 +604,8 @@ static const char *const k_trace_tool_and_end =
     "\"description\":\"Compare an OWTR recording in a separate headless simulation. Returns the CLI report, synchronized tick count and RNG comparison coverage. A mismatch is a successful comparison.\","
     "\"inputSchema\":{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"type\":\"object\","
     "\"properties\":{\"game_dir\":{\"type\":\"string\",\"minLength\":1,\"description\":\"Read-only game directory\"},"
-    "\"trace_path\":{\"type\":\"string\",\"minLength\":1,\"description\":\"Local OWTR file. The header selects the mission.\"}},"
+    "\"trace_path\":{\"type\":\"string\",\"minLength\":1,\"description\":\"Local OWTR file. The header selects the mission.\"},"
+    "\"continuous\":{\"type\":\"boolean\",\"default\":false,\"description\":\"Use only the first tick's random state. Always compare subsequent starts.\"}},"
     "\"required\":[\"game_dir\",\"trace_path\"]}}]}";
 
 /* ---------------------------------------------------------------------------
@@ -1044,12 +1045,23 @@ static int compare_trace(const char *args, jbuf *out, int *is_err)
     ow_game_config cfg;
     ow_game *game = NULL;
     const char *error = NULL;
-    uint32_t i, synced = 0, ends = 0, next = 0;
+    uint32_t i, ends = 0, next = 0;
+    int continuous = 0;
 
     if (!json_obj_get_string(args, "game_dir", dir, sizeof dir) || !dir[0] ||
         !json_obj_get_string(args, "trace_path", path, sizeof path) || !path[0]) {
         error = "game_dir and trace_path are required";
         goto done;
+    }
+    {
+        const char *value = json_obj_find(args, "continuous");
+        if (value != NULL) {
+            if (strncmp(value, "true", 4u) == 0 && is_json_delim(value[4])) continuous = 1;
+            else if (strncmp(value, "false", 5u) != 0 || !is_json_delim(value[5])) {
+                error = "continuous must be a boolean";
+                goto done;
+            }
+        }
     }
     if (!path_is_regular_file_nonblock(path) || ow_trace_load_file(path, &tf) != 0) {
         error = "cannot read a valid OWTR recording";
@@ -1067,6 +1079,7 @@ static int compare_trace(const char *args, jbuf *out, int *is_err)
         goto done;
     }
     ow_trace_diff_opts_defaults(&opts);
+    opts.continuous = continuous;
     if (ow_trace_replay_diff(ow_game_sim(game), &tf, &opts, &result) != 0 ||
         ow_trace_format_report_json(&tf, &result, report, sizeof report) < 0) {
         error = "trace comparison failed";
@@ -1075,13 +1088,12 @@ static int compare_trace(const char *args, jbuf *out, int *is_err)
     /* The comparator prefers an explicit e= over the following r=. */
     for (i = 0; i < result.ticks_compared; ++i) {
         const ow_trace_frame *fr = &tf.frames[i];
-        if (fr->has_rng) ++synced;
         if (fr->has_rng_end) ++ends;
         else if (fr->has_rng && i + 1u < tf.frame_count && tf.frames[i + 1u].has_rng) ++next;
     }
     snprintf(counts, sizeof counts,
              "{\"rng_coverage\":{\"synchronized_ticks\":%u,\"recorded_ends\":%u,"
-             "\"next_starts\":%u},\"report\":", (unsigned)synced, (unsigned)ends, (unsigned)next);
+             "\"next_starts\":%u},\"report\":", (unsigned)result.synchronized_ticks, (unsigned)ends, (unsigned)next);
     jb_puts(out, counts);
     jb_puts(out, report);
     jb_puts(out, "}");

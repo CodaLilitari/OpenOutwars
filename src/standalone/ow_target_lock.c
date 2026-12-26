@@ -79,9 +79,9 @@ int ow_lock_step(ow_lock *lock, const ow_lock_view *view, const ow_lock_actor *a
                 lk_heard(sounds, &n, OW_LOCK_SOUND_LOST);
             lock->locked = 0;
         }
-        if (keys->dead)
-            continue;
-        if (keys->lock) {
+        if (keys->dead) {
+            /* A held lock still shows on the panel. */
+        } else if (keys->lock) {
             const int32_t before = lock->actor;
             lock->actor = lk_scan(view, actors, count, 1);
             if (lock->actor >= 0 && !lk_holds(view, &actors[lock->actor]))
@@ -100,6 +100,8 @@ int ow_lock_step(ow_lock *lock, const ow_lock_view *view, const ow_lock_actor *a
             lock->locked = 0;
             lk_heard(sounds, &n, OW_LOCK_SOUND_LOST);
         }
+        if (view->mark && lock->locked && lock->actor >= 0)
+            view->mark(view->user, actors[lock->actor].pos);
     }
     return n;
 }

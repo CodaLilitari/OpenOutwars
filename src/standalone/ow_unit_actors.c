@@ -1049,6 +1049,7 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
             else if (w != NULL)
                 w->hp_lost = 0; /* the script has called the squad back: all are whole again */
             ow_ua_member_signature(ua, mb, sw.dt_ticks);
+            if (sw.radar != NULL) sw.radar(&sw, mb->hy.pos, mb->signature, sq->side);
         }
     }
     /* mission_run has every model shown (0x4DF88C), so each frame moves on the

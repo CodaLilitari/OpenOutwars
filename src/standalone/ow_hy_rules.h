@@ -278,6 +278,8 @@ struct ow_hy_world {
     /* The fires (0x453E16): what the one in which the member stands costs him,
      * which is told already. NULL: nothing burns. */
     int32_t (*burns)(ow_hy_world *w);
+    /* 0x453E0F, when this member has worked out how clearly he shows */
+    void    (*radar)(ow_hy_world *w, const int32_t pos[3], int32_t signature, int32_t side);
     int32_t   member;             /* whose update it is; the squad's tick sets this */
     int32_t   burnt;              /* what burns has said since he began */
     int32_t   left;               /* what his update leaves on the stack, where a marine can find it

@@ -2030,7 +2030,9 @@ static void combat_step_projectiles(ow_sim *sim, ow_combat_ctx *ctx, uint32_t dt
     sim->shot_left = 0;
     for (i = 0; i < OW_PROJ_POOL; i++) {
         ow_sim_projectile *pr = &sim->projectiles[i];
-        if (pr->active) memcpy(pr->prev_pos, pr->pos, sizeof pr->prev_pos);
+        if (!pr->active) continue;
+        memcpy(pr->prev_pos, pr->pos, sizeof pr->prev_pos);
+        if (pr->weapon_id == OW_WEAP_OUTBALL) ow_panel_actor(sim, pr->pos, 32000, 2); /* 0x4A98EC */
     }
     ow_looks_trail(sim, (int32_t)frames);
     shots_fly(sim, OW_PROJ_MOVER_MISSILE, seconds);
@@ -2149,6 +2151,12 @@ static int combat_lock_clear(void *user, const int32_t from[3], const int32_t to
 /* The player's target, as a part of player_local_actions_tick (0x46F6AD) keeps
  * it. The original does this only for whoever sits at the computer, and hears
  * from the others whom their missiles are for. */
+static void combat_mark_target(void *user, const int32_t pos[3])
+{
+    ow_sim *sim = user;
+    ow_panel_target(&sim->picture.panel, pos);
+}
+
 static void combat_step_target(ow_sim *sim, int slot, uint64_t acts)
 {
     ow_lock_actor who[LOCK_CAP];
@@ -2167,6 +2175,7 @@ static void combat_step_target(ow_sim *sim, int slot, uint64_t acts)
     view.percent = ow_sim_sensor_percent(sim);
     view.sensors = pc->sensor_shield_ticks > 0;
     view.clear = combat_lock_clear;
+    if (slot == sim->local_player_slot) view.mark = combat_mark_target;
     view.user = sim;
     combat_lock_list(sim, slot, who);
     heard = ow_lock_step(&pc->lock, &view, who, LOCK_CAP, &keys, sounds);
@@ -3167,9 +3176,11 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
     /* 0x4715A7: whoever is there, dead or alive, takes what lies in reach */
     (void)ow_combat_pickup_check(sim, slot);
     ow_sim_player_area_tick(sim, rp->pos);
+    if (is_local) ow_panel_route(sim);
 
     if (!combat_is_down(rp)) combat_change_weapon(sim, slot, keys, before);
     combat_step_target(sim, slot, keys);
+    if (is_local) memcpy(sim->picture.panel.at, rp->pos, sizeof rp->pos); /* 0x47063C */
     /* The body reads the trigger, so it does nothing in somebody's grip. The
      * key of the second weapon fires all the same. */
     combat_pull_trigger(sim, slot, held ? keys & ~OW_SIM_ACT_FIRE_PRIMARY : keys);
@@ -3236,6 +3247,10 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
     if (rp->combat.radar_sig < shows) rp->combat.radar_sig = shows;
     if (rp->combat.cloak_ticks > 0) rp->combat.radar_sig = 0;
     rp->combat.fired = 0;
+    if (is_local)
+        ow_panel_trail(sim, rp->combat.radar_sig);
+    else if (rp->alive)
+        ow_panel_actor(sim, rp->pos, rp->combat.radar_sig, rp->combat.team);
 
     /* 0x471720: an anti-jump rocket burns his fuel, and smokes */
     if (rp->combat.anti_jump_burn_ticks > 0) {

@@ -1163,6 +1163,7 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
     /* Advance deterministic mission clock */
     sim->tick++;
     sim->sim_time_us += advance_us;
+    ow_panel_begin(&sim->picture.panel);
     sim_squad_letters(sim);
     acts = ow_sim_resolve_actions(&sim->input);
 

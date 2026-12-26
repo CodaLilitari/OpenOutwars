@@ -40,6 +40,7 @@ if(EMSCRIPTEN AND OW_ENABLE_WASM)
         src/standalone/ow_dpc_walk.c
         src/standalone/ow_anim.c
         src/standalone/ow_picture.c
+        src/standalone/ow_panel.c
         src/standalone/ow_scene.c
         src/standalone/ow_effects.c
         src/standalone/ow_looks.c

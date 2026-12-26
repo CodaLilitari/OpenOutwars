@@ -177,7 +177,7 @@ Smaller things that belong to the squads and are still open: the clouds that bit
 
 ## Goal: unit parity in the eight traces
 
-**Reached on 19 December 2026.** [All eight recordings match](review-2026-12-19.md#original-recordings) on all 6,882 ticks with per-tick RNG synchronization, and all eight loads end on the recorded state. The exact CLI and `compare_trace` reports agree, and [a second check](handoff.md) on separate builds found the same. Continuous RNG and behavior outside these recordings still need separate checks. The milestones below are kept as they were set, each with what became of it.
+**Reached on 19 December 2026.** [All eight recordings match](review-2026-12-19.md#original-recordings) on all 6,882 ticks with per-tick RNG synchronization, and all eight loads end on the recorded state. The exact CLI and `compare_trace` reports agree, and [a second check](handoff.md) on separate builds found the same. On 26 December [one-seed replay](traces.md#current-measurements) matched all 6,874 consecutive starts as well. Behavior outside these recordings still needs separate checks. The milestones below are kept as they were set, each with what became of it.
 
 Set on 15 December 2026. The standalone runs the units as the original does: every squad's members are actors with the original's classes, created at load and ticked as in `outwars.exe` ([Unit actors](reverse-engineering.md#unit-actors)).
 

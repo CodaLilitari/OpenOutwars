@@ -182,6 +182,7 @@ add_library(ow_android_core STATIC
     "${OW_REPO_ROOT}/src/standalone/ow_dpc_walk.c"
     "${OW_REPO_ROOT}/src/standalone/ow_anim.c"
     "${OW_REPO_ROOT}/src/standalone/ow_picture.c"
+    "${OW_REPO_ROOT}/src/standalone/ow_panel.c"
     "${OW_REPO_ROOT}/src/standalone/ow_scene.c"
     "${OW_REPO_ROOT}/src/standalone/ow_effects.c"
     "${OW_REPO_ROOT}/src/standalone/ow_looks.c"

@@ -497,6 +497,26 @@ static void test_self_replay_and_injected_divergence(void)
             if (!dumped.frames[k].has_rng || dumped.frames[k].rng_state != rec_rng[k]) same = 0;
         }
         CHECK(same, "each tick starts from the recorded rand state");
+        CHECK(rep.draws_alike + 1u == tf.frame_count && rep.draws_first_div == -1,
+              "compare consecutive starts after the picture and HUD, excluding the last frame");
+        if (dumped.frame_count == tf.frame_count) {
+            /* A bad middle r= must be visible once and cannot steer subsequent
+             * ticks in continuous mode. e= still checks the earlier boundary. */
+            tf.frames[3].has_rng_end = 1;
+            tf.frames[3].rng_end = dumped.frames[3].rng_end;
+            tf.frames[4].rng_state ^= 1u;
+            dopts.continuous = 1;
+            dopts.dump_path = NULL;
+            ow_sim_reset(&sim_rep, 77u);
+            sim_rep.rng_state = 0xDEADBEEFu;
+            CHECK(ow_trace_replay_diff(&sim_rep, &tf, &dopts, &rep) == 0 && rep.matched &&
+                  rep.synchronized_ticks == 1u && rep.frame_rng_first_div == 3 &&
+                  rep.frame_rng_compared == 19u && rep.frame_rng_alike == 18u &&
+                  rep.draws_first_div == -1 && rep.draws_alike == 19u && sim_rep.rng_state == sim_rec.rng_state,
+                  "continuous replay checks later starts without adopting them, including beside an explicit end");
+            tf.frames[3].has_rng_end = 0;
+            tf.frames[4].rng_state ^= 1u;
+        }
         ow_trace_file_free(&dumped);
         (void)remove(dump_path);
         for (k = 0u; k < tf.frame_count; k++) {

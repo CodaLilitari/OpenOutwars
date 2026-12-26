@@ -1713,6 +1713,12 @@ static void ai_last_died(ow_hy_world *w)
     ai_member_order(eu->sim, eu->ui, w);
 }
 
+static void ai_radar(ow_hy_world *w, const int32_t pos[3], int32_t signature, int32_t side)
+{
+    const ai_event_user *eu = (const ai_event_user *)w->event_user;
+    ow_panel_actor(eu->sim, pos, signature, side);
+}
+
 /* 0x453E16, for ow_hy_world.burns: flames come off whoever stands in a fire,
  * and each update takes a point of him. */
 static int32_t ai_burns(ow_hy_world *w)
@@ -2052,6 +2058,7 @@ static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, int32_t dt_
         w.strike = ai_strike;
         w.launch = ai_launch;
         w.burns = ai_burns;
+        w.radar = ai_radar;
         w.event_user = &eu;
         w.unit_id = (int32_t)ui;
         wp = &w;

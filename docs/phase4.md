@@ -3,7 +3,7 @@
 OpenOutwars Phase 4 is an **early preview** of a pure 64-bit C11 standalone executable (`openoutwars`) running directly from the player's own Outwars game data with **no `outwars.exe` required**, alongside a JSON-RPC 2.0 / MCP stdio control server (`openoutwars-mcp`), an Emscripten **WebAssembly + WebGL 2 + WebRTC** browser build (`openoutwars.js` + `openoutwars.wasm`), an **Android** project (`android/`, `arm64-v8a` + `armeabi-v7a`, SDL3 + OpenGL ES 3.0), an 8-job CI matrix (`.github/workflows/ci.yml`), and a multi-platform GitHub Release workflow (`.github/workflows/release.yml`) that every push to `main` rehearses.
 
 **Current status and known gaps** · [19 December unit parity review](review-2026-12-19.md) · [14 December project review](review-2026-12-14.md)
-- **All eight recordings match.** The [current replay table](review-2026-12-19.md#original-recordings) covers 6,882 exact ticks with per-tick RNG synchronization and all eight mission loads. The [unit parity goal](roadmap.md#goal-unit-parity-in-the-eight-traces) covers recorded gameplay. Matching the continuous random stream remains open.
+- **All eight recordings match.** The [current replay table](review-2026-12-19.md#original-recordings) covers 6,882 exact ticks with per-tick RNG synchronization and all eight mission loads. The [unit parity goal](roadmap.md#goal-unit-parity-in-the-eight-traces) covers recorded gameplay. [Continuous playback](traces.md#current-measurements) also matches every recorded update and all 6,874 frame boundaries using just the first tick's seed.
 - **Whole missions are the original's.** `outwars.exe` itself plays all 27 missions of the campaign in an emulator, and the engine does the same with the same keys: walking, fighting, jets and wings, every weapon in every suit, doors, keys and the lift, and what a script sets going ([Whole missions](reverse-engineering.md#whole-missions); `tools/emulate_game.py`, `tests/phase4/test_recordings.c`). What [moves by itself](reverse-engineering.md#parts-that-move-by-themselves) in a level does so too, and where that opens a door or drops a shield the way is free. [What is heard](reverse-engineering.md#what-is-heard) in all this is the original's as well, sound by sound, and that includes what a level has of its own and whoever comes by. So are [the music](reverse-engineering.md#music), which goes by what happens, and what is all around him. The menus have theirs as well.
 - **Collision is ported from the hook.** `ow_collide.c` carries `hierarchy_collide` (`0x4E82E4`), `part_collide_world` (`0x4EAFF0`) and `player_physics_collide` (`0x42F8E0`); `ow_body_core.c` and `ow_proj_core.c` carry the player body (`0x428980`) and projectile (`0x4A9888`) steps; `ow_units_core.c` (`0x411E78`) and `ow_mission_core.c` (`0x433F70`) are partial. All of the campaign's 411 squads run the original's rules on all of their 611 orders (`ow_ua_runs_rules`, `tests/phase4/test_rule_coverage.c`; [the goal](roadmap.md#goal-the-whole-campaign-on-the-originals-rules)). Only a unit of a class that the original does not know would move by the standalone's own AI. At `7bac922` the heightfield-and-ramp shortcut let the idle player fall out of 14 of 38 GOG missions ([issue #9](https://github.com/CodaLilitari/OpenOutwars/issues/9)); with the port none fall in 900 idle frames, and the three glider starts (`ANUB03`, `anub3m`, `DEAD03`) are still airborne at 900 frames (`python3 tools/idle_sweep.py <openoutwars> <game dir> 900 --check`).
 - **Nobody walks through anybody.** Hydrans, turrets, vehicles, dropships and marines stop the player's body, each by the solid part of its model. The original gives the same contacts with 43 models and at 22,800 places in the levels (`tests/phase4/test_player_body.c`; [What stops the player's body](reverse-engineering.md#what-stops-the-players-body)).
@@ -271,7 +271,7 @@ OW_NO_UPDATE_CHECK=1 openoutwars --shell
 4. `read_state()`
 5. `run_replay(replay_csv, is_path?, game_dir?, mission_name?, mission_file?, seed?, dt_ms?, stop_on_end?)`
 6. `capture_frame(out_png, visual_mode?, width?, height?)`
-7. `compare_trace(game_dir, trace_path)`
+7. `compare_trace(game_dir, trace_path, continuous=false)`
 
 #### Drive the simulation
 
@@ -298,12 +298,12 @@ Physical key names in `keys` use the same controls as numeric DirectInput scan c
 `compare_trace` reads a local OWTR recording and loads the header mission in a separate headless game. No prior load is needed. It uses the CLI's default seed 1 and exact comparison settings, honors recorded load and per-tick RNG when present, and leaves the active game and its input alone. It writes no dump. For MCP send a request like this.
 
 ```json
-{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"compare_trace","arguments":{"game_dir":"/games/outwars","trace_path":"traces/original/Mik01_route.owtr"}}}
+{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"compare_trace","arguments":{"game_dir":"/games/outwars","trace_path":"traces/original/Mik01_route.owtr","continuous":true}}}
 ```
 
 Read `result.structuredContent` in MCP or the top-level object in plain JSON. A successful comparison can report `report.matched=false`. Inspect `report.first_div_tick`, `first_div_detail` and `category_first_div` in the [CLI report](traces.md). Parse, mount and execution errors return an error message.
 
-Check `report.load.rng` and `report.draws` separately. `rng_coverage.synchronized_ticks` counts ticks started from recorded `r=` values. The denominator for `report.draws.alike` is the sum of `rng_coverage.recorded_ends` (explicit `e=`) and `rng_coverage.next_starts` (the next `r=` when there is no `e=`). The latter can include activity between updates. A gameplay match with synchronized ticks does not establish continuous RNG agreement.
+Check `report.load.rng` and `report.draws` separately. `rng_coverage.synchronized_ticks` counts starts from recorded `r=` values. By default the replayer sets every available start. With `continuous` true, it takes only the first frame's `r=` if present. Both modes check the frame's final state before the next tick. Verify `report.frame_rng.continuous`, `synchronized_ticks`, `alike`, `compared` and `first_div` to establish agreement. The denominator for `report.draws.alike` remains the sum of `rng_coverage.recorded_ends` (explicit `e=`, before rendering) and `rng_coverage.next_starts` (the next `r=` when there is no `e=`). A frame without a following start has no boundary check.
 
 ---
 

@@ -42,6 +42,9 @@ typedef struct ow_scene {
     int32_t       even[9]; /* the matrix of what is not turned */
 } ow_scene;
 
+/* The view's projection, also used by the panel in a headless game. */
+void ow_scene_projection(const int32_t turned[9], int32_t out[9]);
+
 /* Nothing yet, looked at from there, with an angles' matrix */
 void ow_scene_begin(ow_scene *scene, const int32_t from[3], const int32_t turned[9]);
 

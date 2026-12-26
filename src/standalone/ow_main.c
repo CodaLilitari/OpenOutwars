@@ -105,7 +105,8 @@ static void print_usage(FILE *fp)
         "  --trace-unit-tol <N>     Unit position tolerance for --replay-trace (default: 0)\n"
         "  --trace-no-vel           Ignore velocity field during --replay-trace diff\n"
         "  --trace-json             Emit structured JSON diff report for --replay-trace\n"
-        "  --trace-strict           Exit code 3 if --replay-trace finds any divergence\n"
+        "  --trace-strict           Exit code 3 if --replay-trace finds any gameplay divergence\n"
+        "  --trace-continuous       Use only the first tick's RNG seed and check every next start\n"
         "  --trace-dump <f.owtr>    With --replay-trace, write the standalone's own frames as OWTR v1\n"
         "  --capture-png <out.png>  Capture final frame offscreen to PNG + print SHA-256\n"
         "  --net <backend>          none | loopback | webrtc (default: none)\n"
@@ -471,6 +472,8 @@ int main(int argc, char **argv)
             trace_opts.dump_path = argv[++i];
         } else if (strcmp(a, "--trace-json") == 0) {
             trace_json = 1;
+        } else if (strcmp(a, "--trace-continuous") == 0) {
+            trace_opts.continuous = 1;
         } else if (strcmp(a, "--trace-strict") == 0) {
             trace_strict = 1;
         } else if (strcmp(a, "--capture-png") == 0 && i + 1 < argc) {
@@ -680,6 +683,9 @@ int main(int argc, char **argv)
                    (int)rep.orig_final_hp, (int)rep.orig_final_result,
                    (int)rep.sa_final_pos[0], (int)rep.sa_final_pos[1], (int)rep.sa_final_pos[2],
                    (int)rep.sa_final_hp, (int)rep.sa_final_result);
+            printf("FRAME_RNG continuous=%d synchronized=%u compared=%u alike=%u first_div=%d\n",
+                   (int)rep.continuous, (unsigned)rep.synchronized_ticks, (unsigned)rep.frame_rng_compared,
+                   (unsigned)rep.frame_rng_alike, (int)rep.frame_rng_first_div);
             if (!rep.matched && rep.first_div_detail[0] != '\0') {
                 printf("FIRST_DIVERGENCE tick=%d %s\n",
                        (int)rep.first_div_tick, rep.first_div_detail);

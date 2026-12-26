@@ -19,12 +19,17 @@ static void sc_product(const int32_t a[9], const int32_t b[9], int turned_over, 
         }
 }
 
-void ow_scene_begin(ow_scene *scene, const int32_t from[3], const int32_t turned[9])
+void ow_scene_projection(const int32_t turned[9], int32_t out[9])
 {
     /* 70 degrees across, and so much up and down that the dots are square: the
      * cotangents of half of each. What is up in the level is up in the picture,
      * whose lines go down. */
     static const int32_t PICTURE[9] = {5849, 0, 0, 0, 0, -9420, 0, 0xFFF, 0};
+    sc_product(PICTURE, turned, 0, out);
+}
+
+void ow_scene_begin(ow_scene *scene, const int32_t from[3], const int32_t turned[9])
+{
     static const int16_t EVEN[3] = {0, 0, 0};
     ow_mesh_frame *f = &scene->frame;
     int32_t even[9];
@@ -33,7 +38,7 @@ void ow_scene_begin(ow_scene *scene, const int32_t from[3], const int32_t turned
     scene->turn = 0;
     scene->owner = -1;
     for (i = 0; i < 3; i++) f->at[i] = (int32_t)(0u - (uint32_t)from[i]);
-    sc_product(PICTURE, turned, 0, f->turned);
+    ow_scene_projection(turned, f->turned);
     ow_col_angles_to_matrix(EVEN, even);
     sc_product(f->turned, even, 1, scene->even);
     f->longer[0] = 5849.0f / 4096.0f;

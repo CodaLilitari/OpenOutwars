@@ -26,6 +26,7 @@ void ow_picture_reset(ow_sim *sim)
     ow_anim_model_close(&p->level);
     for (i = 0u; i < p->model_count; i++) ow_anim_model_close(&p->models[i]);
     memset(p, 0, sizeof *p);
+    ow_panel_reset(&p->panel);
     p->scene = scene;
     p->missions = missions + 1u;
 }
@@ -255,6 +256,7 @@ void ow_picture_step(ow_sim *sim)
     ow_ai_wings(sim);
     sim->rng_pictured = sim->rng_state;
     picture_effects(sim, &view);
+    ow_panel_finish(sim, turned);
 }
 
 void ow_picture_zone(ow_sim *sim, uint32_t zone)

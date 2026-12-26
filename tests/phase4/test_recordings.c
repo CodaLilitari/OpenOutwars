@@ -14,7 +14,8 @@
  *
  * That needs the game's files (OW_TEST_GAME_DIR). Without them only the files
  * themselves are looked at. OW_RECORDINGS=TEXT[,TEXT...] takes only those with
- * one of the texts in their name. When one fails, make the whole recording
+ * one of the texts in their name. Set OW_RECORDINGS_CONTINUOUS to seed only
+ * the first update. When one fails, make the whole recording
  * again and let the tool say what is not the same:
  *   python3 tools/emulate_game.py again GAME_DIR traces/emulated/FILE.txt --only NAME --out DIR
  *   python3 tools/emulate_game.py compare GAME_DIR BUILD/openoutwars DIR/NAME.owtr */
@@ -392,10 +393,20 @@ static void play(const char *game_dir, const recording *r)
     memset(&w, 0, sizeof w);
     w.r = r;
     ow_trace_diff_opts_defaults(&opts);
+    opts.continuous = getenv("OW_RECORDINGS_CONTINUOUS") != NULL;
     opts.frame = watch;
     opts.frame_user = &w;
     CHECK(ow_trace_replay_diff(ow_game_sim(game), &trace, &opts, &rep) == 0, "%s: no replay", r->name);
     CHECK(rep.load_rng == 1, "%s: another number of random numbers as it loads", r->name);
+    CHECK(rep.frame_rng_alike + 1u == r->count && rep.frame_rng_compared == rep.frame_rng_alike,
+          "%s: only %u matching frame boundaries", r->name, (unsigned)rep.frame_rng_alike);
+    CHECK(rep.synchronized_ticks == (getenv("OW_RECORDINGS_CONTINUOUS") ? 1u : r->count),
+          "%s: reset the stream %u times", r->name, (unsigned)rep.synchronized_ticks);
+    /* The final draws entry stops at e=, with no following r=. */
+    CHECK(ow_game_sim(game)->rng_updated == state, "%s: different last update state", r->name);
+    CHECK(rep.draws_alike + 1u == r->count,
+          "%s: %u of %u frames ended on the next update's random state, first difference after update %d",
+          r->name, (unsigned)rep.draws_alike, (unsigned)r->count - 1u, (int)rep.draws_first_div);
     CHECK(w.other == 0u, "%s: %u of %u updates are not the same, the first here is\n%s", r->name,
           (unsigned)w.other, (unsigned)r->count, w.ours);
     CHECK(w.pictures == 0u, "%s: %u pictures take another number of random numbers, the first after update %u %d and not %d",

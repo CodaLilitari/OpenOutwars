@@ -217,6 +217,10 @@ static void test_mcp_protocol_and_synthetic_tools(void)
 
     OW_ASSERT(strstr(resp, "\"compare_trace\"") != NULL);
     OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(
+        srv, "{\"cmd\":\"compare_trace\",\"game_dir\":\".\",\"trace_path\":\"fake\",\"continuous\":1}",
+        resp, sizeof(resp)), 1);
+    OW_ASSERT(strstr(resp, "continuous must be a boolean") != NULL);
+    OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(
         srv, "{\"cmd\":\"compare_trace\"}", resp, sizeof(resp)), 1);
     OW_ASSERT(strstr(resp, "\"error\"") != NULL);
     OW_ASSERT(ow_mcp_server_game(srv) == NULL);
@@ -547,6 +551,15 @@ static void test_mcp_real_gog_mik01_and_capture(void)
         OW_ASSERT(strstr(resp2, "\"synchronized_ticks\":900") != NULL);
         OW_ASSERT(strstr(resp2, "\"next_starts\":899") != NULL);
         OW_ASSERT(strstr(resp2, "\"draws\":267,\"rng\":\"match\"") != NULL);
+        OW_ASSERT(strstr(resp2, "\"draws\":{\"first_div\":-1,\"alike\":899}") != NULL);
+        snprintf(req, sizeof req,
+                 "{\"cmd\":\"compare_trace\",\"game_dir\":\"%s\",\"trace_path\":\"%s\","
+                 "\"continuous\":true}", esc, path);
+        OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv, req, resp2, sizeof resp2), 1);
+        OW_ASSERT(strstr(resp2, "\"synchronized_ticks\":1,") != NULL);
+        OW_ASSERT(strstr(resp2, "\"continuous\":true") != NULL);
+        OW_ASSERT(strstr(resp2, "\"matched\":true") != NULL);
+        OW_ASSERT(strstr(resp2, "\"alike\":899") != NULL);
         OW_ASSERT(ow_mcp_server_game(srv) == active);
         OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv,
             "{\"cmd\":\"read_state\"}", resp2, sizeof resp2), 1);

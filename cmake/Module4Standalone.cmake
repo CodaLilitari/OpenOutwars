@@ -103,6 +103,7 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
         src/standalone/ow_dpc_walk.c
         src/standalone/ow_anim.c
         src/standalone/ow_picture.c
+        src/standalone/ow_panel.c
         src/standalone/ow_scene.c
         src/standalone/ow_effects.c
         src/standalone/ow_looks.c
@@ -334,6 +335,10 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
             target_link_libraries(test_hy_steer PRIVATE ow_standalone_core ow_warnings)
             add_test(NAME phase4_hy_steer COMMAND test_hy_steer)
         endif()
+
+        add_executable(test_panel tests/phase4/test_panel.c)
+        target_link_libraries(test_panel PRIVATE ow_standalone_core ow_warnings)
+        add_test(NAME phase4_panel COMMAND test_panel)
 
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_anim.c")
             add_executable(test_anim
