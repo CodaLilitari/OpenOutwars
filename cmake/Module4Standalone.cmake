@@ -407,6 +407,15 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
             add_test(NAME phase4_player COMMAND test_player)
         endif()
 
+        add_executable(test_campaign_play tests/phase4/test_campaign_play.c)
+        target_link_libraries(test_campaign_play PRIVATE ow_standalone_core ow_warnings)
+        add_test(NAME phase4_campaign_play COMMAND test_campaign_play)
+        set_tests_properties(phase4_campaign_play PROPERTIES SKIP_RETURN_CODE 77)
+        if(OW_TEST_GAME_DIR)
+            set_tests_properties(phase4_campaign_play PROPERTIES
+                ENVIRONMENT "OW_TEST_GAME_DIR=${OW_TEST_GAME_DIR}")
+        endif()
+
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_recordings.c")
             add_executable(test_recordings
                 tests/phase4/test_recordings.c
