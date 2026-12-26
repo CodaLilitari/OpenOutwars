@@ -542,9 +542,11 @@ static void mh_uv(work *w, const uint8_t *uv, int count)
 /* The texture, by its number in the frame's table. 0: there is none. */
 static int mh_textured(work *w, uint32_t number)
 {
-    const ow_mesh_texture *t = &w->f->textures[number & 0x1FFu];
+    const ow_mesh_texture *t;
     w->texture = (int32_t)(number & 0x1FFu);
-    if (w->texture >= w->f->texture_count || t->picture.dots == NULL) return 0;
+    if (w->f->textures == NULL || w->texture >= w->f->texture_count) return 0;
+    t = &w->f->textures[w->texture];
+    if (t->picture.dots == NULL) return 0;
     w->flags |= OW_POLY_TEXTURED | (t->keyed ? OW_POLY_KEYED : 0u);
     return 1;
 }

@@ -89,13 +89,84 @@ def bolts(emu: eul.Emu) -> list[int]:
     return hashes
 
 
+def meshes(emu: eul.Emu) -> list[int]:
+    """Project coloured and textured faces through the 640 x 404 software view."""
+    from emulate_projectiles import stub
+
+    owner, pose, seen, mesh = emu.alloc(0x180), emu.alloc(48), emu.alloc(32), emu.alloc(512)
+    renderer, heads, packets = emu.alloc(0x8010), emu.alloc(4096 * 4), emu.alloc(16384)
+    emu.w32(renderer, heads)
+    # Software projection and frame constants for the identity view.
+    emu.w32(0x12D7334, 0)
+    emu.w32(0x12D6DA4, 5849)
+    emu.w32(0x12D6DAC, 9420)
+    emu.mu.mem_write(0x1353045, b"\1")
+    emu.mu.mem_write(0xF8D350, struct.pack("<4f", 10752, 6976, 10239.5, 6463.5))
+    emu.mu.mem_write(0x52D1D8, struct.pack("<f", 750.0))
+    emu.mu.mem_write(0x52D414, struct.pack("<f", 680.0))
+    emu.w32(0x52D1EC, 101)
+    emu.w32(0x52D1DC, 0)
+    emu.w32(0x52D2A0, 0)
+    emu.w32(0x52D2AC, 0x345789)
+    emu.w32(0x12888F8, emu.alloc(64 * 64))
+    emu.w32(0x1288904, emu.alloc(512))
+    emu.w32(0x1288908, 1)
+    stub(emu, 0x4CC318, 1313131)  # freeze the water angles
+    emu.mu.mem_write(pose, struct.pack("<9i", 4096, 0, 0, 0, 4096, 0, 0, 0, 4096))
+    vertices = [(-790, -450, -17), (681, -529, 82), (731, 699, 143), (-591, 438, 44)]
+    for i, point in enumerate(vertices):
+        emu.mu.mem_write(mesh + 64 + 8 * i, struct.pack("<3h", *point))
+    emu.mu.mem_write(mesh, struct.pack("<5I", 0, mesh + 64, 4, mesh + 96, 3))
+    for i, (count, tex, normal) in enumerate(((3, 0, -4096), (4, 4, -4096), (3, 0, 4096))):
+        poly = mesh + 96 + 48 * i
+        emu.mu.mem_write(poly, struct.pack("<3Bx4H3hBBII", tex, 1, 12, 0, 1, 2, 3, 0, 0, normal, count, 16,
+                                          0x306 if tex else 4, 0x2062A514))
+        emu.mu.mem_write(poly + 28, struct.pack("<9H", 1, 0, 62, 0, 62, 63, 1, 63, 0x4000))
+    result = []
+    for n, z in enumerate((87, 414, 753, 1181, 9834, 23995, 26012, 1300, 710, 21865, 103, 4055, 610, 21835)):
+        emu.w32(mesh, (0x1C84 if 8 <= n < 12 else 0x1C89 if n >= 12 else 0) << 16)
+        emu.w32(0x52D410, n & 1)
+        emu.mu.mem_write(seen, struct.pack("<I4iI", mesh, 70, -33, z, 5, owner))
+        emu.w32(renderer + 0x8008, packets)
+        emu.call(0x4F31A8, renderer, 4096)
+        emu.call(0x4D4EA4, renderer, seen, 1, pose, (0,))
+        # Each chain ends at the following head. Hash packet fields,
+        # excluding pointers and the draw routine selector bit.
+        links = struct.unpack("<4096I", emu.mu.mem_read(heads, 4096 * 4))
+        values = []
+        for depth, p in enumerate(links[:-1]):
+            seen_at_depth = set()
+            while p != heads + 4 * (depth + 1):
+                if not packets <= p < packets + 16384 or p in seen_at_depth:
+                    raise ValueError(f"bad bucket {depth} link {p:#x}")
+                seen_at_depth.add(p)
+                flags, count, kind = struct.unpack("<HBB", emu.mu.mem_read(p + 4, 4))
+                values.extend((depth, flags, count, kind & 0xFD))
+                if kind & 0xFD == 0xA0:
+                    values.extend((emu.r32(p + 12) & 511, emu.r32(p + 16)))
+                    values.extend(struct.unpack("<4I", emu.mu.mem_read(p + 0x68, 16)))
+                    for offset in (0x4C, 0x14, 0x30):
+                        for field in (0, 1, 6):
+                            values.append(emu.r32(p + offset + 4 * field))
+                    xy = p + 0x78
+                elif kind & 0xFD == 0xB0:
+                    xy = p + 8
+                else:
+                    raise ValueError(f"unexpected polygon {kind:#x}")
+                coords = struct.unpack(f"<{2 * count}i", emu.mu.mem_read(xy, 8 * count))
+                values.extend(coords)
+                p = emu.r32(p)
+        result.append(mix(*values))
+    return result
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("game_dir", type=Path)
     args = parser.parse_args()
     emu = eul.Emu(eul.checked_exe(args.game_dir))
     print("/* tools/emulate_picture_parts.py, GOG 1.0. Synthetic inputs only. */")
-    for case in (palette, clouds, bolts):
+    for case in (palette, clouds, bolts, meshes):
         values = case(emu)
         print(f"static const uint32_t expected_{case.__name__}[] = {{")
         for i in range(0, len(values), 6):

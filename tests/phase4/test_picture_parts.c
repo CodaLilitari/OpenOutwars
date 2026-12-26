@@ -1,6 +1,7 @@
 /* Synthetic inputs built here and in tools/emulate_picture_parts.py.
  * Compare the converted colours, the cloud and light pools, and the
- * lightning points and generator after each sweep. No game files. */
+ * lightning points and generator after each sweep. Check projected
+ * faces before rasterization as well. No game files. */
 #include "../phase3/ow_test.h"
 
 #include "standalone/ow_sim.h"
@@ -175,10 +176,143 @@ static void test_bolts(void)
     ow_sim_destroy(&sim);
 }
 
+static void put32(uint8_t *p, uint32_t value)
+{
+    put16(p, value);
+    put16(p + 2, value >> 16);
+}
+
+static uint32_t mix_float(uint32_t hash, float value)
+{
+    int32_t bits;
+    memcpy(&bits, &value, sizeof bits);
+    return mix(hash, bits);
+}
+
+/* Walk the sorted list in the original's bucket order. Mix the bits
+ * of the stored floats so rounding differences are visible here. */
+static uint32_t mesh_state(const ow_mesh_list *l)
+{
+    static const int planes[] = {OW_PLANE_U, OW_PLANE_V, OW_PLANE_NEAR};
+    uint32_t i, h = START;
+    for (i = 0; i < l->count; i++) {
+        const uint32_t index = l->order[i];
+        const ow_poly *p = &l->polys[index];
+        const int textured = (p->flags & OW_POLY_TEXTURED) != 0u;
+        int j, k;
+        h = mix(h, l->depths[index]);
+        h = mix(h, textured ? (int32_t)p->flags : p->colour);
+        h = mix(h, p->count);
+        h = mix(h, textured ? 0xA0 : 0xB0);
+        if (textured) {
+            h = mix(h, p->texture);
+            h = mix_float(h, p->range);
+            h = mix_float(h, p->nearest);
+            h = mix_float(h, p->farthest);
+            h = mix_float(h, p->from[0]);
+            h = mix_float(h, p->from[1]);
+            for (j = 0; j < 3; j++)
+                for (k = 0; k < 3; k++) h = mix_float(h, p->plane[planes[k]][j]);
+        }
+        for (j = 0; j < p->count; j++) {
+            h = mix(h, p->corners[j][0]);
+            h = mix(h, p->corners[j][1]);
+        }
+    }
+    return h;
+}
+
+static void test_meshes(void)
+{
+    static const int32_t depths[] = {87, 414, 753, 1181, 9834, 23995, 26012, 1300, 710, 21865, 103, 4055, 610, 21835};
+    static const int32_t turn[1][9] = {{4096, 0, 0, 0, 4096, 0, 0, 0, 4096}};
+    static const int16_t points[4][3] = {{-790, -450, -17}, {681, -529, 82}, {731, 699, 143}, {-591, 438, 44}};
+    static const uint16_t uv[] = {1, 0, 62, 0, 62, 63, 1, 63, 0x4000};
+    static const ow_mesh_owner owner = {0};
+    static const uint8_t pixels[64 * 64] = {0};
+    uint8_t raw[512] = {0};
+    ow_mesh_model model = {raw, sizeof raw, 0, 0};
+    ow_mesh_seen seen = {&model, 0u, {70, -33, 0}, 5, 0, 0};
+    ow_mesh_texture texture = {0};
+    ow_mesh_frame frame = {0};
+    ow_mesh_list list = {0};
+    int i, j;
+    size_t n;
+    texture.keyed = 1;
+    texture.picture.dots = pixels;
+    texture.picture.width = texture.picture.height = 64;
+    frame.textures = &texture;
+    frame.texture_count = 1;
+    frame.turns = turn;
+    frame.owners = &owner;
+    frame.centre[0] = 10752.0f;
+    frame.centre[1] = 6976.0f;
+    frame.scale[0] = 10239.5f;
+    frame.scale[1] = 6463.5f;
+    frame.waves[0] = 1313131 / 2441 * 100 / 20 % 4095;
+    frame.waves[1] = 1313131 / 2441 * 100 / 29 % 4095;
+    frame.end = 750.0f;
+    frame.fog = 680.0f;
+    frame.fog_colour = 0x345789u;
+    put32(raw + 4, 64);
+    put32(raw + 8, 4);
+    put32(raw + 12, 96);
+    put32(raw + 16, 3);
+    for (i = 0; i < 4; i++)
+        for (j = 0; j < 3; j++) put16(raw + 64 + 8 * i + 2 * j, (uint16_t)points[i][j]);
+    /* A coloured triangle, a textured quad and a triangle facing away. */
+    for (i = 0; i < 3; i++) {
+        uint8_t *p = raw + 96 + 48 * i;
+        p[0] = i == 1 ? 4 : 0;
+        p[1] = 1;
+        p[2] = 12;
+        for (j = 0; j < 4; j++) put16(p + 4 + 2 * j, (uint32_t)j);
+        put16(p + 16, (uint16_t)(i == 2 ? 4096 : -4096));
+        p[18] = i == 1 ? 4 : 3;
+        p[19] = 16;
+        put32(p + 20, i == 1 ? 0x306u : 4u);
+        put32(p + 24, 0x2062A514u);
+        for (j = 0; j < 9; j++) put16(p + 28 + 2 * j, uv[j]);
+    }
+    OW_ASSERT_EQ_SIZE(sizeof expected_meshes / sizeof expected_meshes[0], sizeof depths / sizeof depths[0]);
+    for (n = 0; n < sizeof depths / sizeof depths[0]; n++) {
+        uint32_t h;
+        put16(raw + 2, n < 8 ? 0 : n < 12 ? 0x1C84 : 0x1C89);
+        seen.at[2] = depths[n];
+        frame.foggy = (uint8_t)(n & 1u);
+        list.count = 0;
+        OW_ASSERT(ow_mesh_draw(&frame, &seen, &list));
+        ow_mesh_order(&list);
+        h = mesh_state(&list);
+        OW_ASSERT_EQ_U32(h, expected_meshes[n]);
+    }
+    /* The plain triangle survives if a model is missing its texture.
+     * The texture number is nine bits wide regardless of table size. */
+    put16(raw + 2, 0);
+    seen.at[2] = 1181;
+    frame.foggy = 0;
+    list.count = 0;
+    OW_ASSERT(ow_mesh_draw(&frame, &seen, &list));
+    OW_ASSERT_EQ_U32(list.count, 2u);
+    model.textures = 511;
+    list.count = 0;
+    OW_ASSERT(ow_mesh_draw(&frame, &seen, &list));
+    OW_ASSERT_EQ_U32(list.count, 1u);
+    OW_ASSERT_EQ_U32(list.polys[0].flags & OW_POLY_TEXTURED, 0u);
+    model.textures = 0;
+    frame.textures = NULL;
+    frame.texture_count = 0;
+    list.count = 0;
+    OW_ASSERT(ow_mesh_draw(&frame, &seen, &list));
+    OW_ASSERT_EQ_U32(list.count, 1u);
+    ow_mesh_list_free(&list);
+}
+
 int main(void)
 {
     OW_RUN_TEST(test_palette);
     OW_RUN_TEST(test_clouds);
     OW_RUN_TEST(test_bolts);
+    OW_RUN_TEST(test_meshes);
     OW_TEST_FINISH("phase4_picture_parts");
 }
