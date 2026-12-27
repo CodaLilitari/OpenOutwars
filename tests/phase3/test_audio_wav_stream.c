@@ -1,14 +1,17 @@
 /* test_audio_wav_stream.c - a file that is decoded as it plays (ow_wav_stream.c),
  * against the same file decoded at once, and the two that the mixer plays beside
- * the sounds. Every file is made up. */
+ * the sounds. The sample data is synthetic. One optional test uses a
+ * supplied track to exercise replacement selection through the decoder. */
 #include "ow_test.h"
 
 #include "audio/ow_audio.h"
 #include "audio/ow_msadpcm.h"
 #include "audio/ow_wav_stream.h"
+#include "audio/ow_sound_pack.h"
 
 #include <math.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -227,12 +230,218 @@ static void test_beside_the_sounds(void)
     ow_vfs_unmount(vfs);
 }
 
+#if defined(_WIN32)
+#  include <direct.h>
+#  define OW_STREAM_MKDIR(p) _mkdir(p)
+#  define OW_STREAM_RMDIR(p) _rmdir(p)
+#else
+#  include <sys/stat.h>
+#  include <unistd.h>
+#  define OW_STREAM_MKDIR(p) mkdir((p), 0700)
+#  define OW_STREAM_RMDIR(p) rmdir(p)
+#endif
+
+/* Create a private test pack. Even two concurrent tests must not touch a
+ * pre-existing file named for the same sound. */
+static int new_stream_dir(char path[512])
+{
+    const char *parent = getenv("OW_TEST_TEMP_DIR");
+    int i;
+    if (!parent || !*parent) parent = getenv("TMPDIR");
+    if (!parent || !*parent) parent = getenv("TEMP");
+    if (!parent || !*parent) parent = ".";
+    (void)OW_STREAM_MKDIR(parent);
+    for (i = 0; i < 64; ++i) {
+        int len = snprintf(path, 512u, "%s/ow-stream-%d", parent, i);
+        if (len < 0 || len >= 512) return 0;
+        if (OW_STREAM_MKDIR(path) == 0) return 1;
+    }
+    return 0;
+}
+
+/* File channels bypass the resident bank loader. Prove the selected sound
+ * actually reaches both sides of the mix and keeps playing across a loop. */
+static void test_stream_pack(void)
+{
+    static const ow_vfs_virtual_backend folder = {"made up", folder_lists, folder_reads, NULL};
+    static const uint8_t disc_key[] = "encoded byte key";
+    char root[512];
+    ow_audio_config cfg;
+    ow_audio_ctx *ctx = NULL;
+    ow_vfs *vfs = NULL;
+    ow_pcm16 original;
+    ow_sound_pack_stats stats;
+    ow_sound_pack *pack = NULL;
+    ow_pack_stream rep;
+    char hash[OW_SHA256_HEX_SIZE], path[768];
+    uint8_t *data = NULL;
+    size_t size = 0u;
+    int16_t swap[2 * 2200];
+    uint32_t i, frames;
+
+    OW_ASSERT(new_stream_dir(root));
+    OW_ASSERT_EQ_INT(folder_reads(NULL, "music/two.wav", &data, &size), OW_VFS_OK);
+    OW_ASSERT_EQ_INT(ow_wav_decode_memory_pcm16(data, size, &original), 0);
+    free(data);
+    OW_ASSERT_EQ_U32(original.channels, 2u);
+    OW_ASSERT_EQ_U32(original.frame_count, 1000u);
+    ow_sound_pack_hash_pcm16(original.sample_rate, 2u, original.samples, original.frame_count, hash);
+    frames = (1000u * 48000u + original.sample_rate / 2u) / original.sample_rate;
+    ow_pcm16_free(&original);
+    OW_ASSERT(frames <= 2200u);
+    if (frames > 2200u) return;
+    for (i = 0; i < frames; i++) {
+        swap[2 * i] = 10240;
+        swap[2 * i + 1] = -4096;
+    }
+    OW_ASSERT_EQ_INT(ow_vfs_mount_virtual(&vfs, &folder, NULL, "made up", NULL), OW_VFS_OK);
+    ow_audio_config_defaults(&cfg);
+    cfg.vfs = vfs;
+    cfg.open_device = 0;
+    cfg.sfx_pack_dir = root;
+    OW_ASSERT_EQ_INT(ow_audio_create(&ctx, &cfg), 0);
+    snprintf(path, sizeof path, "%s/%s.wav", root, hash);
+    OW_ASSERT_EQ_INT(ow_wav_write_pcm16_file(path, 48000u, 2u, swap, frames), 0);
+    ow_audio_file_loud(ctx, OW_AUDIO_FILE_AROUND, 1.0f);
+    OW_ASSERT_EQ_INT(ow_audio_file_play(ctx, OW_AUDIO_FILE_AROUND, "music/two.wav", 1), 0);
+    OW_ASSERT(sounds_like(ctx, 0.3125f, -0.125f));
+
+    /* A different length, wrong channels, invalid RIFF or absent file must
+     * fall back completely, even if a previous stream was replaced. */
+    OW_ASSERT_EQ_INT(ow_wav_write_pcm16_file(path, 48000u, 2u, swap, frames - 20u), 0);
+    OW_ASSERT_EQ_INT(ow_audio_file_play(ctx, OW_AUDIO_FILE_AROUND, "music/two.wav", 1), 0);
+    OW_ASSERT(sounds_like(ctx, 0.25f, 0.125f));
+    OW_ASSERT_EQ_INT(ow_wav_write_pcm16_file(path, 48000u, 1u, swap, frames), 0);
+    OW_ASSERT_EQ_INT(ow_audio_file_play(ctx, OW_AUDIO_FILE_AROUND, "music/two.wav", 1), 0);
+    OW_ASSERT(sounds_like(ctx, 0.25f, 0.125f));
+    {
+        FILE *fp = fopen(path, "wb");
+        OW_ASSERT(fp != NULL);
+        if (fp) {
+            fputs("RIFF", fp);
+            fclose(fp);
+        }
+    }
+    OW_ASSERT_EQ_INT(ow_audio_file_play(ctx, OW_AUDIO_FILE_AROUND, "music/two.wav", 1), 0);
+    OW_ASSERT(sounds_like(ctx, 0.25f, 0.125f));
+    OW_ASSERT_EQ_INT(remove(path), 0);
+    OW_ASSERT_EQ_INT(ow_audio_file_play(ctx, OW_AUDIO_FILE_AROUND, "music/two.wav", 1), 0);
+    OW_ASSERT(sounds_like(ctx, 0.25f, 0.125f));
+    ow_audio_get_pack_stats(ctx, &stats);
+    OW_ASSERT_EQ_U32(stats.replaced_count, 1u);
+    OW_ASSERT_EQ_U32(stats.fallback_count, 4u);
+    ow_audio_destroy(ctx);
+    ow_vfs_unmount(vfs);
+
+    /* The CD key covers file bytes rather than decoder-specific PCM. */
+    OW_ASSERT_EQ_INT(ow_sound_pack_create(&pack, NULL, root, 44100u), 0);
+    ow_sha256_hex(disc_key, sizeof disc_key, hash);
+    snprintf(path, sizeof path, "%s/%s.wav", root, hash);
+    OW_ASSERT_EQ_INT(ow_wav_write_pcm16_file(path, 48000u, 2u, swap, frames), 0);
+    OW_ASSERT_EQ_INT(ow_sound_pack_stream_cd(pack, disc_key, sizeof disc_key, RATE, 2u, 1000u, &rep), 1);
+    OW_ASSERT_EQ_U32(rep.frames, frames);
+    OW_ASSERT_EQ_U32(rep.rate, 48000u);
+    OW_ASSERT_EQ_U32(rep.channels, 2u);
+    free(rep.bytes);
+    OW_ASSERT_EQ_INT(ow_sound_pack_stream_cd(pack, disc_key, sizeof disc_key - 1u, RATE, 2u, 1000u, &rep), 0);
+    OW_ASSERT_EQ_INT(ow_sound_pack_stream_cd(pack, disc_key, sizeof disc_key, RATE, 2u, 800u, &rep), 0);
+    OW_ASSERT(rep.bytes == NULL);
+    OW_ASSERT_EQ_INT(remove(path), 0);
+    ow_sound_pack_destroy(pack);
+    OW_ASSERT_EQ_INT(OW_STREAM_RMDIR(root), 0);
+}
+
+/* The game asks for CD cues in 1/75 s intervals. A distinctive pulse at the
+ * cue and a different one at each side of the wrap catch a stale decoder,
+ * discarded pending audio, early starts and channel swaps. */
+static void test_disc_pack(void)
+{
+    enum { SECTOR = 44100 / 75, CUE = 21 * SECTOR, BLOCK = 997 };
+    char hash[OW_SHA256_HEX_SIZE], root[512], path[768];
+    const char *dir = getenv("OW_TEST_GAME_DIR");
+    ow_sound_pack_stats stats;
+    ow_sound_pack *pack = NULL;
+    ow_ogg_music *m = NULL;
+    ow_vfs *vfs = NULL;
+    uint8_t *bytes = NULL;
+    size_t size = 0;
+    uint32_t frames = 0, got, pos;
+    float buf[2 * BLOCK], reference[2 * BLOCK];
+    int16_t *pcm;
+
+    if (!dir || !*dir) {
+        puts("  SKIP disc replacement (OW_TEST_GAME_DIR unset)");
+        return;
+    }
+    OW_ASSERT_EQ_INT(ow_vfs_mount(&vfs, dir, NULL), OW_VFS_OK);
+    OW_ASSERT_EQ_INT(ow_vfs_read_all(vfs, "music/Track02.ogg", &bytes, &size), OW_VFS_OK);
+    ow_sha256_hex(bytes, size, hash);
+    ow_vfs_free(bytes);
+    OW_ASSERT_EQ_INT(ow_ogg_music_create(&m, vfs, NULL, 44100u), 0);
+    OW_ASSERT_EQ_INT(ow_ogg_music_play_track(m, 2, 0), 0);
+    do {
+        got = ow_ogg_music_read_f32_stereo(m, buf, BLOCK);
+        if (!frames) {
+            OW_ASSERT_EQ_U32(got, BLOCK);
+            memcpy(reference, buf, sizeof reference);
+        }
+        frames += got;
+        OW_ASSERT(frames < 44100u * 600u);
+    } while (got > 0u);
+    OW_ASSERT(frames > CUE + SECTOR);
+    OW_ASSERT(new_stream_dir(root));
+    OW_ASSERT_EQ_INT(ow_sound_pack_create(&pack, NULL, root, 44100u), 0);
+    snprintf(path, sizeof path, "%s/%s.wav", root, hash);
+    pcm = (int16_t *)calloc((size_t)frames * 2u, sizeof(*pcm));
+    OW_ASSERT(pcm != NULL);
+    pcm[0] = -8192;
+    pcm[2 * CUE + 1] = 4096;
+    pcm[2 * (CUE + SECTOR)] = 8192;
+    pcm[2 * frames - 1] = 16384;
+    OW_ASSERT_EQ_INT(ow_wav_write_pcm16_file(path, 44100u, 2u, pcm, frames), 0);
+    free(pcm);
+
+    ow_ogg_music_set_sound_pack(m, pack);
+    OW_ASSERT_EQ_INT(ow_ogg_music_play_from(m, 2, 21u, 1u), 0);
+    OW_ASSERT_EQ_U32(ow_ogg_music_read_f32_stereo(m, buf, BLOCK), SECTOR);
+    OW_ASSERT(buf[0] == 0.0f && buf[1] == 0.125f);
+    OW_ASSERT_EQ_U32(ow_ogg_music_read_f32_stereo(m, buf, BLOCK), 0u);
+    OW_ASSERT_EQ_INT(ow_ogg_music_play_track(m, 2, 1), 0);
+    for (pos = 0; pos < frames - 13u; pos += got) {
+        uint32_t left = frames - 13u - pos;
+        uint32_t want = left < BLOCK ? left : BLOCK;
+        got = ow_ogg_music_read_f32_stereo(m, buf, want);
+        OW_ASSERT_EQ_U32(got, want);
+        if (pos == 0u) OW_ASSERT(buf[0] == -0.25f && buf[1] == 0.0f);
+    }
+    OW_ASSERT_EQ_U32(ow_ogg_music_read_f32_stereo(m, buf, BLOCK), BLOCK);
+    OW_ASSERT(buf[25] == 0.5f && buf[26] == -0.25f && buf[27] == 0.0f);
+    ow_sound_pack_get_stats(pack, &stats);
+    OW_ASSERT_EQ_U32(stats.replaced_count, 1u);
+    OW_ASSERT_EQ_U32(stats.fallback_count, 0u);
+
+    /* On a failed replacement, the encoded stream is still at the start. */
+    ow_ogg_music_set_vfs(m, vfs);
+    OW_ASSERT_EQ_INT(remove(path), 0);
+    OW_ASSERT_EQ_INT(ow_ogg_music_play_track(m, 2, 0), 0);
+    OW_ASSERT_EQ_U32(ow_ogg_music_read_f32_stereo(m, buf, BLOCK), BLOCK);
+    OW_ASSERT(memcmp(reference, buf, sizeof reference) == 0);
+    ow_sound_pack_get_stats(pack, &stats);
+    OW_ASSERT_EQ_U32(stats.fallback_count, 1u);
+    ow_ogg_music_destroy(m);
+    ow_sound_pack_destroy(pack);
+    ow_vfs_unmount(vfs);
+    OW_ASSERT_EQ_INT(OW_STREAM_RMDIR(root), 0);
+}
+
 int main(void)
 {
     OW_RUN_TEST(test_the_same_in_pieces);
     OW_RUN_TEST(test_another_rate);
     OW_RUN_TEST(test_what_is_no_such_file);
     OW_RUN_TEST(test_beside_the_sounds);
+    OW_RUN_TEST(test_stream_pack);
+    OW_RUN_TEST(test_disc_pack);
     printf("phase3_audio_wav_stream: %d checks, %d failures\n", ow_test_checks, ow_test_failures);
     return ow_test_failures != 0;
 }

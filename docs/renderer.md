@@ -764,6 +764,8 @@ Shared presentation goals for the two classic modes include
 
 ## Enhanced mode
 
+The [standalone gameplay path](enhanced.md#where-the-picture-comes-from) uses the simulation's collected meshes, texture palettes, lamp and haze data. The notes below include longer-term design goals.
+
 - **Picture quality:** any resolution, widescreen with a corrected field of view, multisample anti-aliasing, anisotropic filtering, mipmaps, and a 24- or 32-bit depth buffer against z-fighting.
 - **High refresh rates.** The original caps at 30 fps, and its game logic is tied to that rate in places. The Hydrans' motions go on by one frame with each update, their bites hurt with each, and whoever falls gathers speed with each, however long it took ([The other ground classes](reverse-engineering.md#the-other-ground-classes)). So the logic keeps its original rate (the standalone steps every 33 ms), and the extra frames are to be interpolated.
 - **Classic switches, one at a time.** Any of the classic modes' switches can be turned on by itself, such as the software path's per-channel fog at any resolution.

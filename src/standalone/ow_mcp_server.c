@@ -1571,15 +1571,19 @@ static int exec_tool(ow_mcp_server *srv, const char *tool_name,
         }
         jb_puts(out_payload, "{\"ok\":true,\"out_png\":");
         jb_put_json_str(out_payload, rec.out_png);
+        jb_puts(out_payload, ",\"backend\":");
+        jb_put_json_str(out_payload, rec.backend);
+        jb_puts(out_payload, ",\"driver\":");
+        jb_put_json_str(out_payload, rec.driver);
         snprintf(tmp, sizeof(tmp),
                  ",\"sha256\":\"%s\",\"width\":%d,\"height\":%d,\"visual_mode\":\"%s\","
-                 "\"detail\":\"%s\",\"non_black_pct\":%.2f,\"mean_rgb\":[%.2f,%.2f,%.2f]}",
+                 "\"detail\":\"%s\",\"non_black_pct\":%.2f,\"mean_rgb\":[%.2f,%.2f,%.2f],\"collected_faces\":%u}",
                  rec.sha256_hex,
                  (int)rec.width, (int)rec.height,
                  ow_visual_mode_name(rec.visual_mode),
                  ow_detail_level_name(ow_game_get_detail_level(srv->game)),
                  (double)rec.non_black_pct,
-                 rec.mean_rgb[0], rec.mean_rgb[1], rec.mean_rgb[2]);
+                 rec.mean_rgb[0], rec.mean_rgb[1], rec.mean_rgb[2], (unsigned)rec.collected_faces);
         jb_puts(out_payload, tmp);
         return 0;
     }

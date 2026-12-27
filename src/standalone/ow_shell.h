@@ -116,6 +116,9 @@ typedef struct ow_shell_presentation {
 } ow_shell_presentation;
 
 int  ow_shell_get_presentation(const ow_shell *shell, ow_shell_presentation *out);
+/* Short catalog label for the HUD. A mission file can have a paragraph for a title. */
+const char *ow_shell_mission_label(const char *stem);
+
 /* Start a new soundtrack once the mission voices have been silenced. */
 void ow_shell_sync_audio(ow_shell *shell, struct ow_audio_ctx *audio);
 

@@ -852,6 +852,12 @@ int ow_tex_cache_resolve(ow_tex_cache *cache, uint32_t slot,
 
     ow_tex_decode_palette(tex->palette, tex->is_565, tex->see_through, lut);
     ow_tex_compute_hash(tex, hash_hex);
+    /* Keep the pack identifier based on the original D3D palette. The
+     * collected pictures key index 255, even if another entry is black. */
+    if (tex->see_through == OW_TEX_KEY_INDEX_255) {
+        for (i = 0; i < 255u; i++) lut[4u * i + 3u] = 255u;
+        memset(lut + 255u * 4u, 0, 4u);
+    }
 
     count = (size_t)tex->width * (size_t)tex->height;
     orig_rgba = (uint8_t *)malloc(count * 4u);

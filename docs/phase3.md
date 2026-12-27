@@ -76,7 +76,7 @@ All defaults are `legacy` (disabled) so unmodified Phase 2 runs keep identical b
 | `OW_CAPTURE_DIR` | Optional diagnostic PNG frame capture output directory (kept outside git tree). |
 | `OW_INPUT_CONFIG` | Path to runtime key/mouse/gamepad rebinding `.ini` file. |
 | `OW_SFX_DUMP_DIR` | Dumps original `.gry`/`.wav` sounds as `<sha256>.wav`. |
-| `OW_SFX_PACK_DIR` | Loads arbitrary sample-rate `<sha256>.wav` HD sound replacements with fallback. |
+| `OW_SFX_PACK_DIR` | Loads `<sha256>.wav` HD sound replacements with fallback. See [format and stream requirements](enhanced.md#inventory-and-playback). |
 | `OW_MUSIC_DIR` | Directory containing `Track02.ogg`..`TrackNN.ogg` CD audio replacements. |
 | `OW_NET_SIGNAL` | Direct-IP signaling address (`host:port`) or signaling URL for `webrtc`. |
 | `OW_ICE_SERVERS` | Comma-separated STUN/TURN URIs for `webrtc` NAT traversal. |

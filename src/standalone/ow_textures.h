@@ -26,6 +26,8 @@ enum { OW_TEXTURES = 512, OW_TEXTURE_LISTS = 32, OW_TEXTURE_COLOURS = 256 };
 
 typedef struct ow_textures {
     ow_mesh_texture all[OW_TEXTURES];
+    const uint8_t *palettes[OW_TEXTURES]; /* original RGB555, including shared palettes */
+    uint8_t        flags[OW_TEXTURES];
     ow_tiles_texture pictures[OW_TEXTURES]; /* the same for ow_tiles.h */
     int32_t         count;
     uint16_t       *lists[OW_TEXTURES];     /* of those that have a palette of their own */

@@ -695,6 +695,13 @@ int ow_render_scene_load_mission(ow_render_scene *scene, const ow_sim *sim,
     return 0;
 }
 
+int ow_render_scene_draw_picture(ow_render_scene *scene, struct ow_classic *picture, ow_sim *sim,
+                                 ow_renderer *ren, const ow_camera *cam)
+{
+    (void)scene; (void)picture; (void)sim; (void)ren; (void)cam;
+    return 0;
+}
+
 int ow_render_scene_draw_frame(ow_render_scene *scene, const ow_sim *sim,
                                ow_renderer *ren, const ow_camera *cam,
                                uint32_t dt_ms)

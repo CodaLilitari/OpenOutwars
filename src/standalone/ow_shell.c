@@ -85,6 +85,17 @@ static const ow_sh_mission_meta k_campaign_catalog[27] = {
     { "ia01",   "Instant Action",      4, 0, 1 }
 };
 
+const char *ow_shell_mission_label(const char *stem)
+{
+    size_t i;
+    if (!stem || !stem[0]) return NULL;
+    for (i = 0; i < sizeof k_campaign_catalog / sizeof k_campaign_catalog[0]; ++i) {
+        if (ow_vfs_stricmp(stem, k_campaign_catalog[i].stem) == 0)
+            return k_campaign_catalog[i].world;
+    }
+    return NULL;
+}
+
 static const char *const k_default_mp_maps[12] = {
     "mikhal1m", "oasis1m", "oasis6m",
     "anub1m", "anub2m", "anub3m",
@@ -312,6 +323,10 @@ struct ow_shell {
     int32_t           loadout_suit_key;
 
     /* Reusable RGB565 2D overlay buffer */
+    /* Enhanced panels share the UI canvas and cache just the current illustration. */
+    ow_pcx_image      art;
+    const ow_vfs     *art_vfs;
+    char              art_key[128];
     uint16_t         *fb;
     int32_t           fb_w;
     int32_t           fb_h;
@@ -1559,6 +1574,17 @@ static void sh_fb_text(const uint8_t *font, uint16_t *fb, int32_t fw, int32_t fh
     }
 }
 
+static void sh_button_bounds(ow_shell *sh, int32_t x, int32_t y, int32_t w, int32_t h,
+                             int32_t action_id, const char *label)
+{
+    if (sh->btn_count < OW_SH_MAX_BUTTONS) {
+        ow_sh_button *b = &sh->buttons[sh->btn_count++];
+        b->x = x; b->y = y; b->w = w; b->h = h;
+        b->action_id = action_id;
+        sh_copy_str(b->label, sizeof(b->label), label);
+    }
+}
+
 static void sh_add_button(ow_shell *sh, const uint8_t *font,
                           int32_t x, int32_t y, int32_t w, int32_t h,
                           int32_t action_id, const char *label)
@@ -1569,12 +1595,7 @@ static void sh_add_button(ow_shell *sh, const uint8_t *font,
     uint16_t lo  = sel ? sh_rgb565(42, 130, 88)   : sh_rgb565(18, 36, 40);
     uint16_t txt = sel ? sh_rgb565(255, 242, 140) : sh_rgb565(188, 242, 212);
 
-    if (sh->btn_count < OW_SH_MAX_BUTTONS) {
-        ow_sh_button *b = &sh->buttons[sh->btn_count++];
-        b->x = x; b->y = y; b->w = w; b->h = h;
-        b->action_id = action_id;
-        sh_copy_str(b->label, sizeof(b->label), label);
-    }
+    sh_button_bounds(sh, x, y, w, h, action_id, label);
 
     sh_fb_bevel(sh->fb, sh->fb_w, sh->fb_h, x, y, w, h, bg, hi, lo);
     if (sel) {
@@ -2039,12 +2060,17 @@ static void sh_armory_highlight(ow_shell *sh, int x, int y, int w, int h, uint16
                 w * sh->fb_w / 640, h * sh->fb_h / 480, 0, color, color);
 }
 
-static void sh_armory_model(ow_shell *sh, const ow_game *game)
+static int sh_suit_picture_id(const ow_shell *sh)
 {
     /* Both retail scripts identify the image by suit, gender and climate.
      * Its position and filename differ between the two screens. */
-    int id = 1000 + 100 * sh->kit.suit_class + (sh->kit.gender ? 20 : 10) +
-             (sh->climate >= 0 && sh->climate < 3 ? sh->climate : 0) + 1;
+    return 1000 + 100 * sh->kit.suit_class + (sh->kit.gender ? 20 : 10) +
+           (sh->climate >= 0 && sh->climate < 3 ? sh->climate : 0) + 1;
+}
+
+static void sh_armory_model(ow_shell *sh, const ow_game *game)
+{
+    int id = sh_suit_picture_id(sh);
     int key = id + 10000 * sh->spt_loadout_tab;
     const ow_spt_control *label = ow_spt_runtime_find_control(&sh->spt, id);
     if (!label || !*label->pic_file || !game) return;
@@ -2341,6 +2367,7 @@ void ow_shell_shutdown(ow_shell *shell)
     ow_spt_runtime_free(&shell->spt);
     ow_pcx_free(&shell->brief_map_img);
     ow_pcx_free(&shell->loadout_suit_img);
+    ow_pcx_free(&shell->art);
     free(shell->fb);
     free(shell);
 }
@@ -2959,12 +2986,178 @@ int ow_shell_step(ow_shell *shell, struct ow_game *game, uint32_t dt_ms)
     return 0;
 }
 
+/* Keep the menu readable when the output gets larger. Integer scaling
+ * preserves the original glyphs. Use a half step for 720p, where a
+ * full doubling would leave fewer than 480 logical lines. */
+static void sh_menu_size(int *w, int *h)
+{
+    int twice = *w / 320;
+    if (twice > *h / 240) twice = *h / 240;
+    if (twice >= 4) twice &= ~1;
+    if (twice >= 2) {
+        *w = (*w * 2 + twice / 2) / twice;
+        *h = (*h * 2 + twice / 2) / twice;
+    } else if (*w * 3 > *h * 4) {
+        *w = (*w * 480 + *h / 2) / *h;
+        *h = 480;
+    } else {
+        *h = (*h * 640 + *w / 2) / *w;
+        *w = 640;
+    }
+    if (*w > 8192) *w = 8192;
+    if (*h > 8192) *h = 8192;
+}
+
+/* The movie layer and pointer events use output pixels. Convert both
+ * edges, so neighbouring controls share exactly the same boundary. */
+static void sh_screen_rect(const ow_shell *sh, int fw, int fh, int *x, int *y, int *w, int *h)
+{
+    int right = ((*x + *w) * fw + sh->fb_w / 2) / sh->fb_w;
+    int bottom = ((*y + *h) * fh + sh->fb_h / 2) / sh->fb_h;
+    *x = (*x * fw + sh->fb_w / 2) / sh->fb_w;
+    *y = (*y * fh + sh->fb_h / 2) / sh->fb_h;
+    *w = right - *x;
+    *h = bottom - *y;
+}
+
+/* The Enhanced menu uses the player's own background and suit portraits.
+ * Load the PCX named by the script without replacing the active controls
+ * or advancing the Classic menu animation. A missing image falls back to
+ * the text layout. */
+static const ow_pcx_image *sh_menu_art(ow_shell *sh, const ow_game *game, int id)
+{
+    const ow_vfs *vfs = ow_game_vfs(game);
+    const char *script = id ? "shelldb/armor.spt" : "shelldb/main.spt";
+    const char *archive = id ? "shelldb/armor.ff" : "shelldb/main.ff";
+    ow_ff_vfs_archive *ff = NULL;
+    ow_spt_screen *spt;
+    char key[128];
+    if (!vfs) return NULL;
+    snprintf(key, sizeof key, "%s/%d", script, id);
+    if (sh->art_vfs != vfs || strcmp(sh->art_key, key) != 0) {
+        spt = (ow_spt_screen *)calloc(1, sizeof *spt);
+        if (!spt) return NULL;
+        ow_pcx_free(&sh->art);
+        sh->art_vfs = vfs;
+        sh_copy_str(sh->art_key, sizeof sh->art_key, key);
+        if (!ow_spt_load_vfs(vfs, script, spt)) {
+            const char *path = id ? NULL : spt->background;
+            for (uint32_t i = 0; id && i < spt->control_count; ++i) {
+                if (spt->controls[i].id == id) {
+                    path = spt->controls[i].pic_file;
+                    break;
+                }
+            }
+            if (path && *path) {
+                (void)ow_ff_vfs_open(vfs, archive, &ff);
+                (void)ow_pcx_load_shell(vfs, ff, path, &sh->art);
+                if (ff) ow_ff_vfs_close(ff);
+            }
+        }
+        free(spt);
+    }
+    return sh->art.rgb24 ? &sh->art : NULL;
+}
+
+/* Keep the 8x8 game font, including its fallback glyphs. */
+static void sh_display_text(ow_shell *sh, const uint8_t *font, int x, int y,
+                            const char *s, uint16_t colour, int scale)
+{
+    for (; *s; ++s, x += scale * 8) {
+        uint16_t glyph[64] = {0};
+        sh_fb_char(font, glyph, 8, 8, 0, 0, (unsigned char)*s, colour);
+        for (int j = 0; j < 8; ++j)
+            for (int i = 0; i < 8; ++i)
+                if (glyph[j * 8 + i])
+                    sh_fb_rect(sh->fb, sh->fb_w, sh->fb_h, x + scale * i, y + scale * j, scale, scale, colour);
+    }
+}
+
+static int sh_hangar(ow_shell *sh, const ow_game *game, const uint8_t *font)
+{
+    static const char *const choices[] = {
+        "SOLO CAMPAIGN", "SINGLE MISSION", "MULTIPLAYER", "ARMORY", "OPTIONS", "EXIT TO DESKTOP"
+    };
+    const ow_pcx_image *bg = sh_menu_art(sh, game, 0);
+    const int w = sh->fb_w, h = sh->fb_h;
+    const int width = w < 760 ? 294 : 346;
+    const int left = w < 760 ? 24 : (w - width - 380) / 2 + 12;
+    const int top = (h - 420) / 2;
+    const int right = left + width;
+    const int title_scale = width >= 320 ? 4 : 3;
+    const uint16_t light = sh_rgb565(214, 240, 226), aqua = sh_rgb565(104, 232, 191);
+    const uint16_t gold = sh_rgb565(255, 211, 107), quiet = sh_rgb565(146, 178, 182);
+    uint16_t *fb = sh->fb;
+    char line[96];
+    if (!bg || bg->width != 640 || bg->height != 480 || w < 640 || h < 480) return 0;
+    sh_fb_rect(fb, w, h, 0, 0, w, h, sh_rgb565(7, 16, 22));
+    /* Only the hangar side of main2.pcx. The left strip contains baked
+     * Classic buttons that would be misleading in this layout. */
+    {
+        int dh = h > 560 ? 560 : h, dw = 420 * dh / 480;
+        int x0 = right + 24, y0 = (h - dh) / 2;
+        if (x0 + dw > w) x0 = w - dw;
+        if (x0 < right - 64) x0 = right - 64;
+        for (int y = 0; y < dh; ++y) {
+            const uint8_t *row = bg->rgb24 + (size_t)(y * 480 / dh) * 640 * 3u;
+            for (int x = 0; x < dw && x0 + x < w; ++x) {
+                const uint8_t *p = row + (220 + x * 420 / dw) * 3;
+                int a = x < 80 ? x : 80;
+                if (dw - x < a) a = dw - x;
+                uint8_t r = (uint8_t)((p[0] * a + 7 * (80 - a)) / 80);
+                uint8_t g = (uint8_t)((p[1] * a + 16 * (80 - a)) / 80);
+                uint8_t b = (uint8_t)((p[2] * a + 22 * (80 - a)) / 80);
+                uint16_t rgb = sh_rgb565(r, g, b);
+                fb[(size_t)(y0 + y) * (size_t)w + (size_t)(x0 + x)] = rgb ? rgb : 1;
+            }
+        }
+    }
+    sh_display_text(sh, font, left, top + 8, "OPEN", aqua, title_scale);
+    sh_display_text(sh, font, left + 32 * title_scale, top + 8, "OUTWARS", light, title_scale);
+    sh_fb_rect(fb, w, h, left, top + 54, width, 1, sh_rgb565(40, 88, 81));
+    sh_fb_rect(fb, w, h, left, top + 54, 38, 2, gold);
+    snprintf(line, sizeof line, "CALLSIGN %.16s", sh->save.profile_name);
+    sh_fb_text(font, fb, w, h, left, top + 70, line, quiet, 25);
+    snprintf(line, sizeof line, "v%.10s", ow_updater_current_version());
+    sh_fb_text(font, fb, w, h, right - (int)strlen(line) * 8, top + 70, line, quiet, 11);
+    for (int i = 0; i < 6; ++i) {
+        int y = top + 100 + i * 44;
+        int active = i == sh->selected_idx;
+        uint16_t fill = active ? sh_rgb565(27, 74, 65) : sh_rgb565(12, 28, 32);
+        sh_button_bounds(sh, left, y, width, 38, i, choices[i]);
+        sh_fb_rect(fb, w, h, left, y, width, 38, fill);
+        sh_fb_rect(fb, w, h, left, y, active ? 4 : 1, 38, active ? gold : sh_rgb565(38, 80, 73));
+        sh_display_text(sh, font, left + 20, y + 11, choices[i], active ? gold : light, 2);
+        if (active) sh_display_text(sh, font, right - 30, y + 11, ">", gold, 2);
+    }
+    sh_fb_text(font, fb, w, h, left, top + 384, "ARROWS   Navigate     ENTER   Select", quiet, width / 8);
+    if (sh->status_msg[0])
+        sh_fb_text(font, fb, w, h, left, top + 408, sh->status_msg, gold, (w - left - 12) / 8);
+    return 1;
+}
+
+static int sh_present_menu(ow_shell *sh, ow_renderer *ren, int out_w, int out_h)
+{
+    if (sh->face_w) {
+        sh_screen_rect(sh, out_w, out_h, &sh->face_x, &sh->face_y, &sh->face_w, &sh->face_h);
+        ow_cinema_draw(&sh->film, ren, sh->face_x, sh->face_y, sh->face_w, sh->face_h);
+    }
+    for (uint32_t i = 0; i < sh->btn_count; ++i) {
+        ow_sh_button *b = &sh->buttons[i];
+        sh_screen_rect(sh, out_w, out_h, &b->x, &b->y, &b->w, &b->h);
+    }
+    ow_renderer_upload_2d_rgb565(ren, sh->fb, sh->fb_w, sh->fb_h, sh->fb_w * 2, 1);
+    return 1;
+}
+
 int ow_shell_render(ow_shell *shell, struct ow_game *game,
                     ow_renderer *ren, int fb_w, int fb_h)
 {
     const uint8_t *font = NULL;
     int has_font = 0;
     int32_t px, py, pw, ph, row_y;
+    const int out_w = fb_w, out_h = fb_h;
+    const int enhanced = game && ow_game_get_visual_mode(game) == OW_VMODE_ENHANCED;
     uint16_t c_panel, c_hi, c_lo, c_title, c_sub, c_txt, c_warn;
     char line[192];
     uint8_t dim_rgba[4] = { 6u, 12u, 18u, 196u };
@@ -2981,6 +3174,7 @@ int ow_shell_render(ow_shell *shell, struct ow_game *game,
         if (!has_font) font = NULL;
     }
 
+    if (enhanced && shell->screen != OW_SHELL_CINEMATIC) sh_menu_size(&fb_w, &fb_h);
     if (shell->fb == NULL || shell->fb_w != fb_w || shell->fb_h != fb_h) {
         free(shell->fb);
         shell->fb = (uint16_t *)calloc((size_t)fb_w * (size_t)fb_h, sizeof(uint16_t));
@@ -2991,6 +3185,7 @@ int ow_shell_render(ow_shell *shell, struct ow_game *game,
         memset(shell->fb, 0, (size_t)fb_w * (size_t)fb_h * sizeof(uint16_t));
     }
     shell->btn_count = 0u;
+    shell->face_w = 0;
 
     if (shell->screen == OW_SHELL_CINEMATIC) {
         ow_renderer_upload_2d_rgb565(ren, shell->fb, fb_w, fb_h, fb_w * 2, 0);
@@ -3019,7 +3214,11 @@ int ow_shell_render(ow_shell *shell, struct ow_game *game,
     if (shell->screen != OW_SHELL_PAUSE) {
         dim_rgba[3] = 235u;
     }
-    sh_draw_quad_alpha(ren, 0.0f, 0.0f, (float)fb_w, (float)fb_h, dim_rgba);
+    sh_draw_quad_alpha(ren, 0.0f, 0.0f, (float)out_w, (float)out_h, dim_rgba);
+
+    if (enhanced && shell->screen == OW_SHELL_MAIN_MENU && !sh_upd_banner_visible(shell) &&
+        sh_hangar(shell, game, font))
+        return sh_present_menu(shell, ren, out_w, out_h);
 
     c_panel = sh_rgb565(12, 20, 26);
     c_hi    = sh_rgb565(76, 188, 148);
@@ -3029,8 +3228,15 @@ int ow_shell_render(ow_shell *shell, struct ow_game *game,
     c_txt   = sh_rgb565(212, 238, 224);
     c_warn  = sh_rgb565(255, 214, 96);
 
+    const ow_pcx_image *suit_art = NULL;
     pw = (fb_w >= 800) ? 620 : (fb_w - 40);
-    ph = (fb_h >= 600) ? 440 : (fb_h - 40);
+    if (enhanced && shell->screen == OW_SHELL_LOADOUT && fb_w >= 820) {
+        suit_art = sh_menu_art(shell, game, sh_suit_picture_id(shell));
+        if (suit_art && suit_art->width > 0 && suit_art->width <= 152 &&
+            suit_art->height > 0 && suit_art->height <= 293) pw += 160;
+        else suit_art = NULL;
+    }
+    ph = (fb_h >= 600 || (enhanced && fb_h >= 480)) ? 440 : (fb_h - 40);
     if (pw < 16) pw = fb_w;
     if (ph < 16) ph = fb_h;
     px = (fb_w - pw) / 2;
@@ -3041,7 +3247,6 @@ int ow_shell_render(ow_shell *shell, struct ow_game *game,
     sh_fb_rect(shell->fb, fb_w, fb_h, px + 2, py + 2, pw - 4, 28, sh_rgb565(18, 42, 38));
 
     row_y = py + 44;
-    shell->face_w = 0;
     if (shell->film.view.frame && pw >= 440 && ph >= 300) {
         shell->face_w = 96;
         shell->face_h = 128;
@@ -3051,7 +3256,6 @@ int ow_shell_render(ow_shell *shell, struct ow_game *game,
                     102, 134, c_panel, c_lo, c_hi);
         sh_fb_text(font, shell->fb, fb_w, fb_h, shell->face_x + 8, shell->face_y + 139,
                    "R   REPLAY", c_sub, 11);
-        ow_cinema_draw(&shell->film, ren, shell->face_x, shell->face_y, shell->face_w, shell->face_h);
     }
     int orders_w = pw - 48 - (shell->face_w ? shell->face_w + 18 : 0);
 
@@ -3209,21 +3413,35 @@ int ow_shell_render(ow_shell *shell, struct ow_game *game,
         const ow_suit_spec *spec = ow_suit_get(suit);
         ow_cmp_armory limits = ow_cmp_armory_limits(sh_record(shell));
         int32_t step = ph >= 400 ? 33 : (ph - 78) / 10;
+        int32_t lists = pw - (suit_art ? 160 : 0);
         if (step < 14) step = 14;
+        if (suit_art) {
+            const int left = px + pw - 170, top = row_y + (step * 9 - suit_art->height) / 2;
+            const int x = left + (152 - suit_art->width) / 2;
+            sh_fb_bevel(shell->fb, fb_w, fb_h, left, row_y, 152, step * 9 - 4,
+                        sh_rgb565(8, 14, 18), c_lo, c_hi);
+            for (int y = 0; y < suit_art->height; ++y) {
+                const uint8_t *src = suit_art->rgb24 + (size_t)y * (size_t)suit_art->width * 3u;
+                for (int i = 0; i < suit_art->width; ++i, src += 3) {
+                    uint16_t rgb = sh_rgb565(src[0], src[1], src[2]);
+                    if (rgb) shell->fb[(size_t)(top + y) * (size_t)fb_w + (size_t)(x + i)] = rgb;
+                }
+            }
+        }
         snprintf(line, sizeof line, "ARMORY    /    %s    /    %s", sh_suit_name(game, suit),
                  shell->sortie == SH_DIRECT ? "PREVIEW" : sh_solo_stem(shell));
         sh_fb_text(font, shell->fb, fb_w, fb_h, px + 14, py + 12, line, c_title, (pw - 24) / 8);
         if (spec) snprintf(line, sizeof line, "< %s    Armor %d    Fuel %d    Speed %d >",
                            spec->name, spec->max_armor, spec->max_fuel, spec->run_speed);
-        sh_add_button(shell, font, px + 20, row_y, pw - 40, step - 4, SH_SUIT, line);
-        sh_add_button(shell, font, px + 20, row_y + step, pw - 40, step - 4, SH_DEFAULTS, "RESTORE DEFAULTS");
+        sh_add_button(shell, font, px + 20, row_y, lists - 40, step - 4, SH_SUIT, line);
+        sh_add_button(shell, font, px + 20, row_y + step, lists - 40, step - 4, SH_DEFAULTS, "RESTORE DEFAULTS");
         for (int i = 0; i < 5; i++) {
             int id = SH_MOUNT + i;
             if (sh_mounted(shell, i))
                 snprintf(line, sizeof line, "< %s    %s >", k_mount_names[i],
                          sh_weapon_at(shell, game, i, shell->kit.weapons[i]));
             else snprintf(line, sizeof line, "%s    No mount", k_mount_names[i]);
-            sh_add_button(shell, font, px + 20, row_y + id * step, pw - 40, step - 4, id, line);
+            sh_add_button(shell, font, px + 20, row_y + id * step, lists - 40, step - 4, id, line);
         }
         for (int i = 0; i < 2; i++) {
             int id = SH_MATE + i;
@@ -3231,7 +3449,7 @@ int ow_shell_render(ow_shell *shell, struct ow_game *game,
                 snprintf(line, sizeof line, "< Wing %d    %s >", i + 1,
                          sh_mate_name(game, shell->kit.squadmates[i]));
             else snprintf(line, sizeof line, "Wing %d    Unavailable", i + 1);
-            sh_add_button(shell, font, px + 20, row_y + id * step, pw - 40, step - 4, id, line);
+            sh_add_button(shell, font, px + 20, row_y + id * step, lists - 40, step - 4, id, line);
         }
         sh_add_button(shell, font, px + 20, row_y + step * 9, (pw - 50) / 2, step - 4,
                       SH_ACCEPT, shell->sortie == SH_DIRECT ? "DONE" : "DEPLOY");
@@ -3403,8 +3621,7 @@ int ow_shell_render(ow_shell *shell, struct ow_game *game,
                shell->status_msg[0] ? shell->status_msg : "Arrows/Mouse: Navigate  |  Enter/Click: Select  |  Esc: Back",
                c_warn, (pw - 20) / 8);
 
-    ow_renderer_upload_2d_rgb565(ren, shell->fb, fb_w, fb_h, fb_w * 2, 1);
-    return 1;
+    return sh_present_menu(shell, ren, out_w, out_h);
 }
 
 void ow_shell_push_chat(ow_shell *shell, const char *sender,

@@ -17,6 +17,7 @@
 #include "standalone/ow_render_scene.h"
 
 #include "standalone/ow_ai.h"
+#include "standalone/ow_classic.h"
 #include "standalone/ow_collide.h"
 #include "standalone/ow_combat.h"
 #include "standalone/ow_hy_rules.h"
@@ -66,7 +67,8 @@ typedef struct ow_rs_skel_entry {
 } ow_rs_skel_entry;
 
 typedef struct ow_rs_mesh_bucket {
-    int32_t      tex_slot;    /* -1 untextured, else 0..255 */
+    int32_t      tex_slot;    /* -1 untextured, else 0..511 */
+    int32_t      lamp;        /* -1 unlit */
     uint32_t     fog_enabled; /* 1 = obey atmosphere fog, 0 = bypass fog */
     ow_dpc_batch batch;
 } ow_rs_mesh_bucket;
@@ -107,6 +109,7 @@ struct ow_render_scene {
     uint32_t              eval_inst_cap;
     ow_rs_mesh_bucket    *frame_buckets;
     uint32_t              frame_bucket_count;
+    uint32_t              frame_bucket_allocated;
     uint32_t              frame_bucket_cap;
 
     /* Cached unit skeletons from units.ff */
@@ -115,6 +118,7 @@ struct ow_render_scene {
     uint32_t          next_unit_tex_slot;
     const ow_renderer *uploaded_ren;
     int               unit_textures_uploaded;
+    int32_t           picture_textures;
 
     /* Cached .MC motion clips (gender 0=male, 1=female) */
     ow_mc_motion      clips[2][OW_CLIP_COUNT];
@@ -231,13 +235,13 @@ static void rs_frame_buckets_free(ow_render_scene *s)
 {
     uint32_t i;
     if (s == NULL) return;
-    for (i = 0u; i < s->frame_bucket_count; i++) {
+    for (i = 0u; i < s->frame_bucket_allocated; i++) {
         free(s->frame_buckets[i].batch.verts);
         free(s->frame_buckets[i].batch.indices);
     }
     free(s->frame_buckets);
     s->frame_buckets      = NULL;
-    s->frame_bucket_count = 0u;
+    s->frame_bucket_count = s->frame_bucket_allocated = 0u;
     s->frame_bucket_cap   = 0u;
     free(s->eval_instances);
     s->eval_instances     = NULL;
@@ -246,21 +250,18 @@ static void rs_frame_buckets_free(ow_render_scene *s)
 
 static void rs_frame_buckets_reset(ow_render_scene *s)
 {
-    uint32_t i;
-    for (i = 0u; i < s->frame_bucket_count; i++) {
-        s->frame_buckets[i].batch.vcount = 0u;
-        s->frame_buckets[i].batch.icount = 0u;
-    }
+    /* Retain peak per-frame storage across changing lights and missions. */
+    s->frame_bucket_count = 0u;
 }
 
 static ow_dpc_batch *rs_frame_get_bucket(ow_render_scene *s, int32_t tex_slot,
                                          uint32_t blend_mode, uint32_t wrap_uv,
-                                         uint32_t fog_enabled)
+                                         uint32_t fog_enabled, int32_t lamp)
 {
     uint32_t i;
     for (i = 0u; i < s->frame_bucket_count; i++) {
         ow_rs_mesh_bucket *bk = &s->frame_buckets[i];
-        if (bk->tex_slot == tex_slot &&
+        if (bk->tex_slot == tex_slot && bk->lamp == lamp &&
             bk->fog_enabled == fog_enabled &&
             bk->batch.blend_mode == blend_mode &&
             bk->batch.wrap_uv == wrap_uv) {
@@ -275,7 +276,11 @@ static ow_dpc_batch *rs_frame_get_bucket(ow_render_scene *s, int32_t tex_slot,
         s->frame_buckets    = nb;
         s->frame_bucket_cap = ncap;
     }
-    memset(&s->frame_buckets[s->frame_bucket_count], 0, sizeof(ow_rs_mesh_bucket));
+    if (s->frame_bucket_count == s->frame_bucket_allocated)
+        memset(&s->frame_buckets[s->frame_bucket_allocated++], 0, sizeof(ow_rs_mesh_bucket));
+    s->frame_buckets[s->frame_bucket_count].batch.vcount     = 0u;
+    s->frame_buckets[s->frame_bucket_count].batch.icount     = 0u;
+    s->frame_buckets[s->frame_bucket_count].lamp             = lamp;
     s->frame_buckets[s->frame_bucket_count].tex_slot         = tex_slot;
     s->frame_buckets[s->frame_bucket_count].fog_enabled      = fog_enabled;
     s->frame_buckets[s->frame_bucket_count].batch.blend_mode = blend_mode;
@@ -396,7 +401,7 @@ static void rs_draw_world_scene_graph(ow_render_scene *scene, const ow_sim *sim,
                                                 scene->scratch_verts);
             if (vcount == 0u) continue;
             bk = rs_frame_get_bucket(scene, slot, part->blend_mode,
-                                     part->wrap_uv, part->fog_disable ? 0u : 1u);
+                                     part->wrap_uv, part->fog_disable ? 0u : 1u, -1);
             if (bk != NULL) {
                 (void)rs_batch_append_mesh(bk, scene->scratch_verts, vcount,
                                            part->indices, vcount);
@@ -417,7 +422,7 @@ static void rs_draw_world_scene_graph(ow_render_scene *scene, const ow_sim *sim,
                 continue;
             }
             bk = rs_frame_get_bucket(scene, slot, sp->blend_mode,
-                                     sp->wrap_uv, sp->fog_disable ? 0u : 1u);
+                                     sp->wrap_uv, sp->fog_disable ? 0u : 1u, -1);
             if (bk != NULL) {
                 (void)rs_batch_append_mesh(bk, qv, 4u, k_qidx, 6u);
             }
@@ -655,6 +660,7 @@ static void rs_upload_unit_textures(ow_render_scene *s, ow_renderer *ren)
     }
     s->uploaded_ren           = ren;
     s->unit_textures_uploaded = 1;
+    s->picture_textures = 0;
 }
 
 /* ---------------------------------------------------------------------------
@@ -1338,6 +1344,7 @@ int ow_render_scene_load_mission(ow_render_scene *scene, const ow_sim *sim,
     scene->time_s                 = 0.0f;
     scene->last_fx_tick           = 0u;
     scene->unit_textures_uploaded = 0;
+    scene->picture_textures        = 0;
     scene->has_last_stats         = 0;
     memset(&scene->last_stats, 0, sizeof(scene->last_stats));
     memset(scene->player_anim, 0, sizeof(scene->player_anim));
@@ -1361,6 +1368,152 @@ int ow_render_scene_load_mission(ow_render_scene *scene, const ow_sim *sim,
         rs_upload_unit_textures(scene, ren);
     }
     return 0;
+}
+
+/* A normal in-game view already has the exact meshes, posed actors and
+ * billboards collected by the last simulation tick. Only project them here.
+ * Replaying their animations in this pass would make them depend on fps. */
+static int rs_picture_textures(ow_render_scene *s, ow_renderer *ren, const ow_textures *t)
+{
+    if (s->uploaded_ren != ren || s->picture_textures > t->count)
+        s->picture_textures = 0;
+    s->unit_textures_uploaded = 0;
+    s->uploaded_ren = ren;
+    while (s->picture_textures < t->count) {
+        const int32_t index = s->picture_textures;
+        const ow_mesh_texture *x = &t->all[index];
+        const uint8_t *pal = t->palettes[index];
+        uint16_t colours[OW_TEXTURE_COLOURS];
+        ow_p3_tex_desc desc;
+        int i;
+        if (pal == NULL) return 0;
+        for (i = 0; i < OW_TEXTURE_COLOURS; i++)
+            colours[i] = (uint16_t)(pal[2 * i] | (uint16_t)pal[2 * i + 1] << 8);
+        memset(&desc, 0, sizeof desc);
+        desc.palette = colours;
+        desc.pixels = x->picture.dots;
+        desc.width = x->picture.width;
+        desc.height = x->picture.height;
+        desc.see_through = x->keyed ? OW_TEX_KEY_INDEX_255 : 0u;
+        desc.flag_40 = (t->flags[index] & 0x40u) != 0u;
+        desc.flag_80 = (t->flags[index] & 0x80u) != 0u;
+        if (desc.width && desc.height && ow_renderer_upload_texture(ren, (uint32_t)index, &desc) != 0) return 0;
+        s->picture_textures++;
+    }
+    return 1;
+}
+
+/* Use each face's rank as depth. This preserves the original's stable order
+ * (including its explicit overrides) while batching by material. Clip W is
+ * still distance, so the hardware interpolates textures in perspective. */
+static int rs_picture_face(ow_render_scene *s, const ow_classic *c, uint32_t rank)
+{
+    const uint32_t id = c->list.order[rank];
+    const ow_poly *p = &c->list.polys[id];
+    const ow_mesh_vertex *points = c->list.faces[id].vertices;
+    const int shadow = (p->flags & OW_POLY_SHADOW) != 0;
+    const int32_t slot = (p->flags & OW_POLY_TEXTURED) ? p->texture : -1;
+    const int32_t lamp = (p->flags & OW_POLY_LAMP) && !shadow ? p->lamp : -1;
+    const uint32_t blend = shadow ? OW_BLEND_SEMI_TRANS :
+                           (p->flags & OW_POLY_KEYED) ? OW_BLEND_ALPHA_KEY : OW_BLEND_OPAQUE;
+    const float depth = (float)(rank + 1u) / (float)(c->list.count + 1u);
+    ow_gpu_vertex v[OW_POLY_CORNERS];
+    uint32_t idx[(OW_POLY_CORNERS - 2) * 3], i, ic = 0u;
+    uint8_t colour[4] = {255, 255, 255, 255};
+    uint32_t wrap = 0u;
+    float fog = 0.0f, u = 0.0f, t = 0.0f;
+    ow_dpc_batch *b;
+    if (p->count < 3 || p->count > OW_POLY_CORNERS) return 1;
+    if (slot >= 0) {
+        const ow_mesh_texture *tex;
+        if (slot >= c->textures.count) return 1;
+        tex = &c->textures.all[slot];
+        if (!tex->picture.width || !tex->picture.height) return 1;
+        u = 1.0f / (4096.0f * (float)tex->picture.width);
+        t = 1.0f / (4096.0f * (float)tex->picture.height);
+        if (!shadow && tex->lit && !(p->flags & OW_POLY_CLEAR) && p->range > 0.0f)
+            fog = 1.0f / p->range;
+    } else {
+        colour[0] = (uint8_t)((p->colour >> 11) * 255u / 31u);
+        colour[1] = (uint8_t)(((p->colour >> 5) & 63u) * 255u / 63u);
+        colour[2] = (uint8_t)((p->colour & 31u) * 255u / 31u);
+    }
+    if (shadow) {
+        colour[0] = colour[1] = colour[2] = 0;
+        colour[3] = 128;
+    }
+    for (i = 0; i < (uint32_t)p->count; i++) {
+        v[i].x = points[i].p[0];
+        v[i].y = points[i].p[1];
+        v[i].z = points[i].p[2];
+        v[i].w = depth;
+        v[i].u = points[i].uv[0] * u;
+        v[i].v = points[i].uv[1] * t;
+        if (v[i].u < 0.0f || v[i].v < 0.0f || v[i].u > 1.0f || v[i].v > 1.0f) wrap = 1u;
+        v[i].view_dist = fog * v[i].z;
+        memcpy(v[i].rgba, colour, sizeof colour);
+        if (i >= 2u) {
+            idx[ic++] = 0u;
+            idx[ic++] = i - 1u;
+            idx[ic++] = i;
+        }
+    }
+    b = rs_frame_get_bucket(s, slot, blend, wrap, 0u, lamp);
+    return b && rs_batch_append_mesh(b, v, (uint32_t)p->count, idx, ic) == 0;
+}
+
+int ow_render_scene_draw_picture(ow_render_scene *s, ow_classic *c, ow_sim *sim,
+                                 ow_renderer *ren, const ow_camera *cam)
+{
+    float mvp[16] = {0}, extent[2];
+    uint32_t pass, i;
+    if (!s || !c || !sim || !ren || !cam || sim->picture.scene != &c->scene ||
+        !sim->tick || !sim->picture.level.raw || !c->scene.frame.turns) return 0;
+
+    /* The simulation always collects at the original lens, independently of
+     * what is shown. Undo that lens here and fit the actual output window. */
+    mvp[0] = cam->scale[0] / c->scene.frame.longer[0];
+    mvp[5] = -cam->scale[1] / c->scene.frame.longer[1];
+    mvp[9] = cam->middle;
+    mvp[11] = 1.0f;
+    extent[0] = 1.001f / mvp[0];
+    extent[1] = (1.001f + fabsf(cam->middle)) / -mvp[5];
+    if (!ow_classic_faces(c, sim, sim->sim_time_us, extent)) return 0;
+    rs_frame_buckets_reset(s);
+    for (i = 0u; i < c->list.count; i++)
+        if (!rs_picture_face(s, c, i)) return 0;
+    if (!rs_picture_textures(s, ren, &c->textures)) return 0;
+
+    ow_renderer_set_view_proj(ren, mvp);
+    for (pass = 0; pass < 2; pass++) {
+        for (i = 0; i < s->frame_bucket_count; i++) {
+            const ow_rs_mesh_bucket *bk = &s->frame_buckets[i];
+            const ow_dpc_batch *b = &bk->batch;
+            ow_draw_state st;
+            if (!b->icount || (b->blend_mode == OW_BLEND_SEMI_TRANS) != (pass == 1u)) continue;
+            memset(&st, 0, sizeof st);
+            st.texture_slot = bk->tex_slot;
+            st.blend_mode = b->blend_mode;
+            st.wrap_uv = b->wrap_uv;
+            st.is_screen_space = OW_SPACE_PICTURE;
+            st.primitive = OW_PRIM_TRIANGLES;
+            st.depth_test = st.depth_write = 1u;
+            if (bk->lamp >= 0 && bk->lamp < OW_MESH_LAMPS) {
+                const ow_mesh_lamp *l = &c->scene.frame.lamps[bk->lamp];
+                if (l->shine.reach > 0.0f) {
+                    memcpy(st.lamp, l->at, sizeof st.lamp);
+                    st.lamp_inverse_reach = 1.0f / l->shine.reach;
+                    st.lamp_strength = l->shine.bright / 4096.0f;
+                }
+            }
+            if (ow_renderer_draw_primitives(ren, b->verts, b->vcount, b->indices, b->icount, &st) != 0) {
+                ow_renderer_set_view_proj(ren, cam->view_proj);
+                return 0;
+            }
+        }
+    }
+    ow_renderer_set_view_proj(ren, cam->view_proj);
+    return 1;
 }
 
 int ow_render_scene_draw_frame(ow_render_scene *scene, const ow_sim *sim,

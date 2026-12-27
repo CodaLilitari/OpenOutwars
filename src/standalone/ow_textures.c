@@ -108,6 +108,7 @@ int32_t ow_textures_add(ow_textures *t, const uint8_t *file, size_t size)
         memset(x, 0, sizeof *x);
         if (left < 28u) return -1;
         flags = tx_u32(record + 8);
+        t->flags[first + i] = (uint8_t)flags;
         palettes[i] = NULL;
         dots = 24u;
         owners[i] = (int32_t)tx_u32(record + 12);
@@ -151,6 +152,7 @@ int32_t ow_textures_add(ow_textures *t, const uint8_t *file, size_t size)
     }
     for (i = 0; i < count; i++) {
         t->all[first + i].picture.plain = t->lists[first + owners[i]] + HALF * OW_TEXTURE_COLOURS;
+        t->palettes[first + i] = palettes[owners[i]];
         t->pictures[first + i] = t->all[first + i].picture;
     }
     t->count += count;

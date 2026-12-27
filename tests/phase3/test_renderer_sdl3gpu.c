@@ -247,6 +247,72 @@ static void test_sdl3gpu_filter_flag80_nearest_vs_linear(void)
     ow_renderer_destroy(ren);
 }
 
+/* A 128 x 8 sign has a 16 x 1 mip. Downsampling past that point must
+ * average the whole remaining strip, also when the sign is vertical.
+ * In the second view the short axis is magnified. It must keep its stripes. */
+static void test_enhanced_rectangular_mips(void)
+{
+    ow_renderer_config config;
+    ow_draw_state state;
+    ow_gpu_vertex verts[4];
+    uint32_t indices[6];
+    uint8_t pattern[128 * 8 * 4], frame[64 * 64 * 4], pixel[4];
+
+    memset(&config, 0, sizeof(config));
+    config.offscreen = 1;
+    ow_visual_preset_enhanced(&config.visual, 640, 480);
+    config.visual.width = config.visual.height = 64;
+    memset(&state, 0, sizeof(state));
+    state.primitive = OW_PRIM_TRIANGLES;
+    state.is_screen_space = 1u;
+    state.wrap_uv = 1u;
+    state.blend_mode = OW_BLEND_OPAQUE;
+
+    for (int backend = 0; backend < 2; ++backend) {
+        ow_renderer *r = NULL;
+        int rc = backend ? ow_renderer_create_sdl3gpu(&config, &r) : ow_renderer_create_gl3(&config, &r);
+        OW_ASSERT_EQ_INT(rc, 0);
+        if (!r) continue;
+        for (int vertical = 0; vertical < 2; ++vertical) {
+            int w = vertical ? 8 : 128, h = vertical ? 128 : 8;
+            for (int y = 0; y < h; ++y) {
+                for (int x = 0; x < w; ++x) {
+                    uint8_t *p = pattern + (y * w + x) * 4;
+                    p[0] = (vertical ? y : x) < 64 ? 32u : 192u;
+                    p[1] = ((vertical ? x : y) & 1) ? 208u : 16u;
+                    p[2] = 144u;
+                    p[3] = 255u;
+                }
+            }
+            state.texture_slot = vertical;
+            OW_ASSERT_EQ_INT(ow_renderer_upload_texture_rgba(r, (uint32_t)vertical, pattern,
+                                                            (uint32_t)w, (uint32_t)h, 0u, 0u), 0);
+            for (int far = 0; far < 2; ++far) {
+                float major = far ? 64.0f : 4.0f, minor = far ? 1024.0f : 1.0f;
+                make_quad_screen(verts, indices, 0, 0, 64, 64, 0, 0,
+                                 vertical ? minor : major, vertical ? major : minor,
+                                 255u, 255u, 255u, 255u, 0.0f);
+                ow_renderer_begin_frame(r);
+                OW_ASSERT_EQ_INT(ow_renderer_draw_primitives(r, verts, 4u, indices, 6u, &state), 0);
+                ow_renderer_end_frame(r);
+                OW_ASSERT_EQ_INT(ow_renderer_readback_rgba(r, frame, 64, 64), 0);
+                for (int i = 0; i < 8; ++i) {
+                    int pos = 4 + i * 8;
+                    pixel_at(frame, 64, vertical ? pos : 25, vertical ? 25 : pos, pixel);
+                    OW_ASSERT(abs((int)pixel[2] - 144) <= 2);
+                    if (far) {
+                        OW_ASSERT(abs((int)pixel[0] - 112) <= 2);
+                        OW_ASSERT(abs((int)pixel[1] - 112) <= 2);
+                    } else {
+                        OW_ASSERT((i & 1) ? pixel[1] > 176u : pixel[1] < 48u);
+                    }
+                }
+            }
+        }
+        ow_renderer_destroy(r);
+    }
+}
+
 static void test_sdl3gpu_see_through_and_blend_modes(void)
 {
     ow_renderer_config rcfg;
@@ -757,6 +823,7 @@ int main(void)
     OW_RUN_TEST(test_sdl3gpu_availability_and_driver);
     OW_RUN_TEST(test_sdl3gpu_fog_sw_vs_d3d);
     OW_RUN_TEST(test_sdl3gpu_filter_flag80_nearest_vs_linear);
+    OW_RUN_TEST(test_enhanced_rectangular_mips);
     OW_RUN_TEST(test_sdl3gpu_see_through_and_blend_modes);
     OW_RUN_TEST(test_sdl3gpu_dither_bayer_parity_with_gl3);
     OW_RUN_TEST(test_sdl3gpu_2d_overlay_and_movie_quad);

@@ -7,6 +7,7 @@
 #include "ow_test.h"
 
 #include "audio/ow_audio.h"
+#include "audio/ow_peak_limiter.h"
 #include "audio/ow_qmixer_math.h"
 #include "audio/ow_side_filter.h"
 
@@ -330,6 +331,81 @@ static void test_where_he_is(void)
         }
 }
 
+/* Same waveform regardless of callback partitioning. A quarter-rate
+ * signal at pi/4 peaks between samples, below the sample ceiling yet
+ * above full scale on reconstruction. It should trigger the detector. */
+static void test_peak_limiter(void)
+{
+    enum { FRAMES = 3072 };
+    float a[FRAMES * 2], b[FRAMES * 2];
+    ow_peak_limiter lim;
+    for (int i = 0; i < FRAMES; ++i) {
+        float x = i < 512 ? 0.125f : (i < 2048 ? 0.75f : 2.5f);
+        if (i & 2) x = -x;
+        a[2 * i] = x;
+        a[2 * i + 1] = -0.25f * x;
+    }
+    memcpy(b, a, sizeof a);
+    ow_peak_limiter_init(&lim);
+    ow_peak_limiter_process(&lim, a, FRAMES);
+    ow_peak_limiter_init(&lim);
+    for (uint32_t i = 0; i < FRAMES;) {
+        uint32_t count = i % 193u + 1u;
+        if (count > FRAMES - i) count = FRAMES - i;
+        ow_peak_limiter_process(&lim, b + 2u * i, count);
+        i += count;
+    }
+    OW_ASSERT(memcmp(a, b, sizeof a) == 0);
+    for (int i = 0; i < FRAMES; ++i) {
+        float x = fabsf(a[2 * i]);
+        OW_ASSERT(a[2 * i + 1] == -0.25f * a[2 * i]);
+        OW_ASSERT(x < 0.893f);
+        if (i < OW_LIMITER_DELAY) OW_ASSERT(x == 0.0f);
+        else if (i < 480) OW_ASSERT(x == 0.125f);
+        if (i > 900 && i < 1900) OW_ASSERT(x > 0.59f && x < 0.65f);
+        if (i > 2500) OW_ASSERT(x > 0.55f);
+    }
+}
+
+static void test_overlapping_voices(void)
+{
+    int16_t samples[2 * 512];
+    ow_pcm16 pcm = { OW_AUDIO_MIX_RATE, 2, 16, 512, samples };
+    for (int i = 0; i < 512; ++i) {
+        samples[2 * i] = 24576;
+        samples[2 * i + 1] = -6144;
+    }
+    for (int use = 0; use < 2; ++use) {
+        ow_audio_config cfg;
+        ow_audio_ctx *ctx;
+        float out[512 * 2];
+        ow_audio_config_defaults(&cfg);
+        OW_ASSERT(cfg.limit_mix == 0);
+        cfg.open_device = 0;
+        cfg.limit_mix = use;
+        OW_ASSERT_EQ_INT(ow_audio_create(&ctx, &cfg), 0);
+        for (int slot = 1; slot <= 2; ++slot) {
+            OW_ASSERT(ow_audio_voice_load_pcm16(ctx, &pcm, "peak mix test", slot) >= 0);
+            OW_ASSERT_EQ_INT(ow_audio_voice_play(ctx, slot), 0);
+        }
+        ow_audio_mix_frames(ctx, out, 512);
+        if (use) {
+            OW_ASSERT(out[0] == 0.0f && out[2 * OW_LIMITER_DELAY] > 0.7f);
+            /* A full step reconstructs to 1.13026 times its plateau.
+             * Its release envelope still governs frame 300. */
+            OW_ASSERT(fabsf(out[600] - 0.80575f) < 0.0005f);
+            OW_ASSERT(out[601] == -0.25f * out[600]);
+            ow_audio_set_loud(ctx, 0.0f);
+            ow_audio_mix_frames(ctx, out, 512);
+            for (int k = 0; k < 1024; ++k) OW_ASSERT(out[k] == 0.0f);
+        } else {
+            OW_ASSERT(out[0] == 1.0f && out[600] == 1.0f);
+            OW_ASSERT(out[601] == -0.375f);
+        }
+        ow_audio_destroy(ctx);
+    }
+}
+
 int main(void)
 {
     OW_RUN_TEST(test_the_library_rate);
@@ -337,5 +413,7 @@ int main(void)
     OW_RUN_TEST(test_four_times_as_many);
     OW_RUN_TEST(test_no_other_rate);
     OW_RUN_TEST(test_where_he_is);
+    OW_RUN_TEST(test_peak_limiter);
+    OW_RUN_TEST(test_overlapping_voices);
     OW_TEST_FINISH("phase3_audio_mixer");
 }

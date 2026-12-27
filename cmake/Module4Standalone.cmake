@@ -160,6 +160,13 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
         target_link_options(openoutwars PRIVATE ${OW_MINGW_STATIC_LINK_FLAGS})
     endif()
 
+    # Optional offline inventory. Require the movie decoder so a successful
+    # run covers the briefing and cinematic tracks too.
+    if(TARGET ow_audio AND TARGET ow_renderer AND OW_HAVE_FFMPEG)
+        add_executable(ow_sound_catalog EXCLUDE_FROM_ALL tools/ow_sound_catalog.c)
+        target_link_libraries(ow_sound_catalog PRIVATE ow_standalone_core ow_warnings)
+    endif()
+
     add_executable(openoutwars-mcp
         src/standalone/ow_mcp_main.c
     )

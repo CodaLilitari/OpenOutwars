@@ -103,6 +103,17 @@ enum {
     OW_MESH_SHIFT = 5 /* 0x52D1E8: a unit of the picture is 32 of the level's, for lamps and for what hangs in the air */
 };
 
+/* The GPU uses the positions and UVs before rounding to software scanlines.
+ * The coordinates are in the view used by ow_scene_projection, U and V in
+ * 4096ths of a texel. Only a draw with clip_extents requests this storage. */
+typedef struct ow_mesh_vertex {
+    float p[3], uv[2];
+} ow_mesh_vertex;
+
+typedef struct ow_mesh_face {
+    ow_mesh_vertex vertices[OW_POLY_CORNERS];
+} ow_mesh_face;
+
 /* What a frame is looked at with */
 typedef struct ow_mesh_frame {
     int32_t  at[3];      /* the scene from the eye */
@@ -122,6 +133,7 @@ typedef struct ow_mesh_frame {
     const ow_mesh_texture *textures;
     int32_t                texture_count;
     ow_mesh_lamp           lamps[OW_MESH_LAMPS];
+    const float           *clip_extents; /* optional half-width and height at depth 1 */
 } ow_mesh_frame;
 
 /* The polygons of a frame */
@@ -132,6 +144,8 @@ typedef struct ow_mesh_list {
     uint32_t  count, room;
     int32_t   behind; /* 0x1291DAC, 0x1291D8C: what the last one has left for one that says nothing of it */
     int       clear;
+    ow_mesh_face *faces; /* indexed like polys when clip_extents was set */
+    uint32_t      face_room;
 } ow_mesh_list;
 
 void ow_mesh_list_free(ow_mesh_list *list);

@@ -22,6 +22,7 @@
 
 #if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
 #include "renderer/ow_renderer.h"
+#include "renderer/ow_tex_cache.h"
 #endif
 
 #if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
@@ -880,10 +881,6 @@ static void test_audio_bridge_and_web_json(void)
     OW_ASSERT_STREQ(json, "[]");
 
     /* Optional real GOG oc.gry offline mixer check */
-#if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
-#include "renderer/ow_renderer.h"
-#endif
-
 #if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
     {
         const char *game_dir = getenv("OW_TEST_GAME_DIR");
@@ -924,6 +921,21 @@ static void test_audio_bridge_and_web_json(void)
 /* ---------------------------------------------------------------------------
  * Test 5: Offscreen GL3 Mik01 Animated Units + Switches + HUD Across 3 Visual Modes
  * --------------------------------------------------------------------------- */
+
+#if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
+/* Check the actual saved frame, including the HUD and the translucent pause
+ * dialog. Blending in a second application should never change these pixels. */
+static int opaque_capture(const char *path, const ow_capture_receipt *receipt)
+{
+    uint32_t w, h;
+    uint8_t *pixels = NULL;
+    if (ow_png_read_rgba(path, &pixels, &w, &h) != 0 || !pixels) return 0;
+    int opaque = w == (uint32_t)receipt->width && h == (uint32_t)receipt->height;
+    for (size_t i = 0; opaque && i < (size_t)w * h; ++i) opaque = pixels[4u * i + 3u] == 255u;
+    ow_tex_free(pixels);
+    return opaque;
+}
+#endif
 
 static void test_offscreen_gl3_mik01_all_modes(void)
 {
@@ -973,6 +985,33 @@ static void test_offscreen_gl3_mik01_all_modes(void)
         snprintf(p_menu, sizeof p_menu, "%s/s2_shell_menu.png", cap_dir);
         OW_ASSERT(sh && !ow_game_sim_const(game)->loaded);
         OW_ASSERT_EQ_INT(ow_shell_set_save_directory(sh, cap_dir), 0);
+        /* Click the second hangar entry at 1x, 1.5x and 2x. The pointer
+         * always uses output pixels, including after a resize. A click in
+         * the gap just above the entry must leave the title open. */
+        {
+            static const int cases[][5] = {
+                {640, 480, 160, 171, 191},
+                {1280, 720, 480, 256, 285},
+                {1920, 1080, 620, 402, 448}
+            };
+            for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+                const int *dims = cases[i];
+                OW_ASSERT_EQ_INT(ow_game_set_visual_mode(game, OW_VMODE_ENHANCED, dims[0], dims[1]), 0);
+                OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_menu, -1, dims[0], dims[1], &r_menu), 0);
+                OW_ASSERT(r_menu.non_black_pct > 60.0f);
+                mouse.type = OW_SHELL_EVT_MOUSE_DOWN;
+                mouse.x = dims[2];
+                mouse.y = dims[3];
+                OW_ASSERT_EQ_INT(ow_shell_handle_event(sh, game, &mouse), 1);
+                OW_ASSERT_EQ_INT(ow_shell_get_screen(sh), OW_SHELL_MAIN_MENU);
+                mouse.y = dims[4];
+                OW_ASSERT_EQ_INT(ow_shell_handle_event(sh, game, &mouse), 1);
+                OW_ASSERT_EQ_INT(ow_shell_get_screen(sh), OW_SHELL_SKIRMISH);
+                send_shell_key(sh, game, OW_DIK_ESCAPE);
+                OW_ASSERT_EQ_INT(ow_shell_get_screen(sh), OW_SHELL_MAIN_MENU);
+            }
+            OW_ASSERT_EQ_INT(ow_game_set_visual_mode(game, OW_VMODE_CLASSIC_D3D, 640, 480), 0);
+        }
         OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_menu, -1, 640, 480, &r_menu), 0);
         OW_ASSERT(r_menu.non_black_pct > 25.0f);
         send_shell_key(sh, game, OW_DIK_RETURN);
@@ -1088,8 +1127,46 @@ static void test_offscreen_gl3_mik01_all_modes(void)
     OW_ASSERT(r_sw.non_black_pct > 15.0f);
     OW_ASSERT(r_d3d.non_black_pct > 15.0f);
     OW_ASSERT(r_enh.non_black_pct > 15.0f);
+    OW_ASSERT(opaque_capture(p_enh, &r_enh));
+    OW_ASSERT(opaque_capture(p_sw, &r_sw));
+    OW_ASSERT(opaque_capture(p_d3d, &r_d3d));
     OW_ASSERT(strcmp(r_sw.sha256_hex, r_d3d.sha256_hex) != 0);
     OW_ASSERT(strcmp(r_d3d.sha256_hex, r_enh.sha256_hex) != 0);
+
+    /* Repeated draws, including a trip back through the other texture table,
+     * must not animate the actors, consume random numbers, or change the view. */
+    {
+        ow_capture_receipt again, other;
+        char before[OW_SHA256_HEX_SIZE], after[OW_SHA256_HEX_SIZE];
+        const uint32_t rng = sim->rng_state;
+        ow_sim_compute_state_hash(sim, before);
+        OW_ASSERT(r_enh.collected_faces > 0u);
+        OW_ASSERT(strcmp(r_enh.backend, "opengl33") == 0 && r_enh.driver[0] == 0);
+        OW_ASSERT(strcmp(r_d3d.backend, r_enh.backend) == 0);
+        OW_ASSERT(strcmp(r_sw.backend, "software") == 0 && r_sw.driver[0] == 0);
+        OW_ASSERT(r_d3d.collected_faces == 0u && r_sw.collected_faces == 0u);
+        OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_enh, OW_VMODE_ENHANCED, 0, 0, &again), 0);
+        OW_ASSERT_EQ_U32(again.collected_faces, r_enh.collected_faces);
+        OW_ASSERT(strcmp(again.sha256_hex, r_enh.sha256_hex) == 0);
+        OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_d3d, OW_VMODE_CLASSIC_D3D, 0, 0, &other), 0);
+        OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_enh, OW_VMODE_ENHANCED, 0, 0, &again), 0);
+        OW_ASSERT(strcmp(again.sha256_hex, r_enh.sha256_hex) == 0);
+        OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_sw, OW_VMODE_CLASSIC_SW, 0, 0, &other), 0);
+        OW_ASSERT(strcmp(other.sha256_hex, r_sw.sha256_hex) == 0);
+        send_shell_key(ow_game_shell(game), game, OW_DIK_ESCAPE);
+        OW_ASSERT_EQ_INT(ow_shell_get_screen(ow_game_shell(game)), OW_SHELL_PAUSE);
+        OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_menu, OW_VMODE_ENHANCED, 0, 0, &other), 0);
+        OW_ASSERT_EQ_U32(other.collected_faces, r_enh.collected_faces);
+        OW_ASSERT(opaque_capture(p_menu, &other));
+        OW_ASSERT(strcmp(other.sha256_hex, r_enh.sha256_hex) != 0);
+        send_shell_key(ow_game_shell(game), game, OW_DIK_ESCAPE);
+        OW_ASSERT_EQ_INT(ow_shell_get_screen(ow_game_shell(game)), OW_SHELL_IN_GAME);
+        OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_enh, OW_VMODE_ENHANCED, 0, 0, &again), 0);
+        OW_ASSERT(strcmp(again.sha256_hex, r_enh.sha256_hex) == 0);
+        ow_sim_compute_state_hash(sim, after);
+        OW_ASSERT(strcmp(before, after) == 0);
+        OW_ASSERT_EQ_U32(sim->rng_state, rng);
+    }
 
     /* Exercise dynamic switch destruction & Shell MAIN_MENU capture */
     if (sim->has_dpc && sim->dpc.switch_count > 0u) {

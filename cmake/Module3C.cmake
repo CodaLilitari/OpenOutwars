@@ -74,6 +74,7 @@ if(OW_ENABLE_AUDIO)
         src/audio/ow_sound_pack.c
         src/audio/ow_ogg_music.c
         src/audio/ow_wav_stream.c
+        src/audio/ow_peak_limiter.c
         src/audio/ow_sdl3_audio.c
     )
     target_include_directories(ow_audio PUBLIC

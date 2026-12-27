@@ -318,11 +318,15 @@ static int mh_clip(work *w, int plane)
     w->count = 0;
     if (count <= 0) return 0;
     last = from[count - 1];
+    /* The view used by collection stays fixed. Only clipping for a wider
+     * presentation may look further to either side of the eye. */
+    const double extent = w->f->clip_extents && plane >= 1 && plane <= 4
+                        ? (double)w->f->clip_extents[(plane - 1) / 2] : 1.0;
 #define SIDE(c) \
     (plane == 0 ? (float)((double)(c)->p[2] - 0.1f) : \
      plane == 5 ? (float)((double)w->f->end - (c)->p[2]) : \
-     (plane & 1) != 0 ? (float)((double)(c)->p[2] - (c)->p[plane / 2]) : \
-                        (float)((double)(c)->p[2] + (c)->p[plane / 2 - 1]))
+     (plane & 1) != 0 ? (float)(extent * (c)->p[2] - (c)->p[plane / 2]) : \
+                        (float)(extent * (c)->p[2] + (c)->p[plane / 2 - 1]))
     before = SIDE(last);
     for (i = 0; i < count; i++) {
         corner *c = from[i];
@@ -333,6 +337,9 @@ static int mh_clip(work *w, int plane)
             made = &w->pool[w->used++];
             part = before < 0.0f ? (float)(here / ((double)here - before)) : (float)(before / ((double)before - here));
             for (j = 0; j < 3; j++) made->p[j] = (float)(((double)out->p[j] - in->p[j]) * part + in->p[j]);
+            if (w->f->clip_extents)
+                for (j = 0; j < 2; j++)
+                    made->uv[j] = (float)(((double)out->uv[j] - in->uv[j]) * part + in->uv[j]);
             w->list[w->count++] = made;
             w->cut = 1;
         }
@@ -568,7 +575,21 @@ static int mh_give(work *w, int32_t depth, int given, ow_mesh_list *list)
 {
     int i;
     for (i = 0; i < 3 && w->cut; i++) mh_project(w->f, &w->pool[i]);
+    if (w->count > OW_POLY_CORNERS) return 1;
     if (!mh_room(list)) return 0;
+    if (w->f->clip_extents) {
+        if (list->count >= list->face_room) {
+            ow_mesh_face *faces = realloc(list->faces, list->room * sizeof *faces);
+            if (faces == NULL) return 0;
+            list->faces = faces;
+            list->face_room = list->room;
+        }
+        for (i = 0; i < w->count; i++) {
+            ow_mesh_vertex *v = &list->faces[list->count].vertices[i];
+            memcpy(v->p, w->list[i]->p, sizeof v->p);
+            memcpy(v->uv, w->list[i]->uv, sizeof v->uv);
+        }
+    }
     list->depths[list->count] = mh_depth(depth, given, list->behind);
     mh_poly(w, &list->polys[list->count++]);
     return 1;
@@ -831,5 +852,6 @@ void ow_mesh_list_free(ow_mesh_list *list)
     free(list->polys);
     free(list->depths);
     free(list->order);
+    free(list->faces);
     memset(list, 0, sizeof *list);
 }

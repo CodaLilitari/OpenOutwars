@@ -19,6 +19,9 @@
 #include "renderer/ow_renderer.h"
 #include "renderer/ow_2d_layer.h"
 #include "renderer/ow_tex_cache.h"
+#if defined(OW_STANDALONE_HAVE_SDL3GPU) && OW_STANDALONE_HAVE_SDL3GPU
+#include "renderer/sdl3gpu/ow_sdl3gpu_backend.h"
+#endif
 #endif
 
 #if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
@@ -307,6 +310,14 @@ void ow_game_camera(const ow_game *g, ow_camera *cam)
     game_compute_active_atmo(g, &atmo, &zfar);
     ow_camera_lens(cam, g->visual.width > 0 ? g->visual.width : 640, g->visual.height > 0 ? g->visual.height : 480,
                    g->visual.wide_fov != 0, panel ? OW_CAMERA_ABOVE_PANEL : 1.0f);
+    /* Keep the third person pilot above the tactical tray. Reticle and
+     * route projection use this same lens. Leave inspection cameras alone. */
+    if (!panel && !g->hide_hud && g->hud && !g->has_camera_override &&
+        g->visual_mode == OW_VMODE_ENHANCED &&
+        (g->sim.camera.view == OW_VIEW_NEAR || g->sim.camera.view == OW_VIEW_FAR)) {
+        const float tray = 90.0f * ow_camera_hud_scale(cam->width, cam->height);
+        cam->middle = fminf(0.365f, fmaxf(1.0f - OW_CAMERA_ABOVE_PANEL, 2.0f * tray / (float)cam->height));
+    }
     ow_camera_matrix(cam, 16.0f, zfar);
 }
 
@@ -702,19 +713,20 @@ static const uint16_t *game_software_frame(ow_game *g, const ow_camera *cam)
     return ow_hud_software(g->hud, &g->sim, g->shell, g->classic, g->hide_hud);
 }
 
-static void game_render_frame(ow_game *g, uint32_t dt_ms)
+static uint32_t game_render_frame(ow_game *g, uint32_t dt_ms)
 {
     float zfar = 32000.0f;
     ow_camera cam;
     const float *eye = cam.eye;
     uint32_t i;
+    int collected = 0;
     int shell_active = (g->shell != NULL && ow_shell_is_active(g->shell));
     int in_shell_menu = (shell_active && ow_shell_get_screen(g->shell) != OW_SHELL_IN_GAME);
     int fb_w = (g->visual.width > 0) ? g->visual.width : 640;
     int fb_h = (g->visual.height > 0) ? g->visual.height : 480;
 
     if (g->renderer == NULL || (!g->sim.loaded && !in_shell_menu)) {
-        return;
+        return 0u;
     }
     /* Movie textures persist in both graphics backends. Discard the
      * previous overlay even when the next view takes the software path. */
@@ -724,7 +736,7 @@ static void game_render_frame(ow_game *g, uint32_t dt_ms)
         (void)ow_shell_render(g->shell, g, g->renderer, fb_w, fb_h);
         ow_renderer_end_frame(g->renderer);
         ow_renderer_present(g->renderer);
-        return;
+        return 0u;
     }
     game_compute_active_atmo(g, &g->active_atmo, &zfar);
     g->has_active_atmo = 1;
@@ -738,10 +750,9 @@ static void game_render_frame(ow_game *g, uint32_t dt_ms)
             ow_renderer_upload_2d_rgb565(g->renderer, frame, fb_w, fb_h, fb_w * 2, 0);
             ow_renderer_end_frame(g->renderer);
             ow_renderer_present(g->renderer);
-            return;
+            return 0u;
         }
     }
-    if (g->has_tpc && !g->textures_uploaded) game_upload_textures(g);
     if (g->sim.loaded) {
         ow_renderer_set_atmosphere(g->renderer, &g->active_atmo);
     }
@@ -753,8 +764,19 @@ static void game_render_frame(ow_game *g, uint32_t dt_ms)
     ow_renderer_set_view_proj(g->renderer, cam.view_proj);
     ow_renderer_begin_frame(g->renderer);
 
-    /* Stage 2 animated 3D scene renderer hook (falls back to Phase 4 when stubbed) */
-    if (g->sim.loaded) {
+    /* Pause dims the same scene the player was looking at. Changing the
+     * rendering path here made actors and lighting jump behind the menu. */
+    if ((!in_shell_menu || ow_shell_get_screen(g->shell) == OW_SHELL_PAUSE) &&
+        g->sim.loaded && !g->has_camera_override &&
+        g->visual_mode == OW_VMODE_ENHANCED && g->classic != NULL && g->sim.tick != 0u) {
+        collected = ow_render_scene_draw_picture(g->render_scene, g->classic, &g->sim, g->renderer, &cam);
+        /* The two views use different texture tables. Restore the free
+         * camera's table only on switching back. */
+        g->textures_uploaded = 0;
+        g->has_last_render_stats = 0;
+    }
+    if (g->sim.loaded && !collected) {
+        if (g->has_tpc && !g->textures_uploaded) game_upload_textures(g);
         if (ow_render_scene_draw_frame(g->render_scene, &g->sim, g->renderer, &cam, dt_ms)) {
             if (ow_render_scene_get_last_stats(g->render_scene, &g->last_render_stats)) {
                 g->has_last_render_stats = 1;
@@ -831,6 +853,7 @@ static void game_render_frame(ow_game *g, uint32_t dt_ms)
 
     ow_renderer_end_frame(g->renderer);
     ow_renderer_present(g->renderer);
+    return collected ? g->classic->list.count : 0u;
 }
 
 static int game_create_renderer(ow_game *g, const char *backend_name, int offscreen)
@@ -1073,6 +1096,7 @@ int ow_game_create(const ow_game_config *cfg, ow_game **out_game)
         acfg.sfx_pack_dir = g->sfx_pack_dir[0] ? g->sfx_pack_dir : NULL;
         acfg.music_dir    = g->music_dir[0] ? g->music_dir : NULL;
         acfg.open_device  = local_cfg.offscreen ? 0 : 1;
+        acfg.limit_mix    = local_cfg.limit_mix;
         acfg.start_paused = 0;
         if (ow_audio_create(&g->audio, &acfg) == 0 && g->vfs != NULL) {
             (void)ow_audio_load_gry_bank(g->audio, 0u, "gry/oc.gry");
@@ -2196,7 +2220,10 @@ int ow_game_capture_frame(ow_game *game, const char *out_png,
     } else {
         (void)ow_renderer_set_visual_mode(game->renderer, &game->visual);
     }
-    game_render_frame(game, OW_SIM_DEFAULT_DT_MS);
+    {
+        uint32_t faces = game_render_frame(game, OW_SIM_DEFAULT_DT_MS);
+        if (out_receipt) out_receipt->collected_faces = faces;
+    }
     if (ow_renderer_readback_rgba(game->renderer, rgba, w, h) != 0) goto restore;
 
 measured:
@@ -2204,6 +2231,9 @@ measured:
         uint8_t r = rgba[i * 4u + 0u];
         uint8_t gg = rgba[i * 4u + 1u];
         uint8_t b = rgba[i * 4u + 2u];
+        /* RGB already includes the HUD and cutouts. The window is opaque.
+         * Retaining coverage here would blend the whole frame a second time. */
+        rgba[i * 4u + 3u] = 255u;
         sum_r += (double)r;
         sum_g += (double)gg;
         sum_b += (double)b;
@@ -2219,6 +2249,13 @@ measured:
 
     if (out_receipt != NULL) {
         copy_str(out_receipt->out_png, sizeof(out_receipt->out_png), out_png);
+        copy_str(out_receipt->backend, sizeof out_receipt->backend,
+                 used_renderer ? ow_game_renderer_name(game) : "software");
+#if defined(OW_STANDALONE_HAVE_SDL3GPU) && OW_STANDALONE_HAVE_SDL3GPU
+        if (used_renderer)
+            copy_str(out_receipt->driver, sizeof out_receipt->driver,
+                     ow_renderer_sdl3gpu_driver_name(game->renderer));
+#endif
         out_receipt->width         = w;
         out_receipt->height        = h;
         out_receipt->visual_mode   = target_mode;

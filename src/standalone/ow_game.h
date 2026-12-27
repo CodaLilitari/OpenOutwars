@@ -83,6 +83,7 @@ typedef struct ow_game_config {
     int         enable_update_check; /* 1 = non-blocking background GitHub Release check */
     int         update_channel;      /* 0 = stable, 1 = prerelease */
     int         offline;             /* 1 = offline mode (disables update check) */
+    int         limit_mix;          /* opt-in peak control on the final stereo mix */
 } ow_game_config;
 
 typedef struct ow_capture_receipt {
@@ -93,6 +94,9 @@ typedef struct ow_capture_receipt {
     int32_t  visual_mode;
     float    non_black_pct;
     double   mean_rgb[3];
+    uint32_t collected_faces; /* GPU faces from the current tick, 0 on other paths */
+    char     backend[24];     /* actual backend, or "software" for the direct rasterizer */
+    char     driver[64];      /* active SDL GPU driver, otherwise empty */
 } ow_capture_receipt;
 
 void ow_game_config_defaults(ow_game_config *cfg);
@@ -232,7 +236,7 @@ struct ow_updater       *ow_game_updater(ow_game *game);
  * picture or if the view is unavailable. */
 const uint16_t *ow_game_software_view(ow_game *game, uint64_t water_time_us, int cockpit);
 
-/* Offscreen/active frame capture to PNG + SHA-256 receipt.
+/* Offscreen/active frame capture to opaque PNG + SHA-256 receipt.
  * If visual_mode < 0, keeps the current visual mode.
  * If width/height <= 0, uses the visual mode's default resolution. */
 int  ow_game_capture_frame(ow_game *game, const char *out_png,

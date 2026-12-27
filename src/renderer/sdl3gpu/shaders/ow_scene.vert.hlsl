@@ -8,6 +8,8 @@ cbuffer SceneVertUBO : register(b0, space1) {
     float2 u_viewport;
     int    u_is_screen_space;
     int    u_pad0;
+    float4 u_lamp;
+    float4 u_light;
 };
 
 struct VSInput {
@@ -22,6 +24,7 @@ struct VSOutput {
     float2 v_uv        : TEXCOORD0;
     float4 v_color     : TEXCOORD1;
     float  v_view_dist : TEXCOORD2;
+    float4 v_lamp      : TEXCOORD3;
 };
 
 VSOutput main(VSInput inp) {
@@ -29,7 +32,13 @@ VSOutput main(VSInput inp) {
     o.v_uv = inp.a_uv;
     o.v_color = inp.a_color;
     o.v_view_dist = inp.a_view_dist;
-    if (u_is_screen_space != 0) {
+    o.v_lamp = float4(0, 0, 0, 0);
+    if (u_is_screen_space == 2) {
+        float4 clip = mul(u_mvp, float4(inp.a_pos.xyz, 1.0));
+        clip.z = inp.a_pos.w * clip.w;
+        o.position = clip;
+        o.v_lamp = float4((inp.a_pos.xyz - u_lamp.xyz) * u_light.x, u_light.y);
+    } else if (u_is_screen_space != 0) {
         float nx = (inp.a_pos.x / max(u_viewport.x, 1.0)) * 2.0 - 1.0;
         float ny = 1.0 - (inp.a_pos.y / max(u_viewport.y, 1.0)) * 2.0;
         float nz = saturate(inp.a_pos.z);

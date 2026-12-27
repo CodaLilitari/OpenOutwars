@@ -84,20 +84,28 @@ static void cl_frame(ow_classic *c, const ow_sim *sim, uint64_t time)
 
 int ow_classic_polygons(ow_classic *c, ow_sim *sim, uint64_t time)
 {
+    return ow_classic_faces(c, sim, time, NULL);
+}
+
+int ow_classic_faces(ow_classic *c, ow_sim *sim, uint64_t time, const float extent[2])
+{
     const ow_scene *scene = &c->scene;
+    ow_mesh_frame frame;
     uint32_t i;
     cl_files(c, sim);
     cl_frame(c, sim, time);
+    frame = scene->frame;
+    frame.clip_extents = extent;
     c->list.count = 0u;
     for (i = 0u; i < scene->mesh_count; i++)
-        if (!ow_mesh_draw(&scene->frame, &scene->meshes[i], &c->list)) return 0;
+        if (!ow_mesh_draw(&frame, &scene->meshes[i], &c->list)) return 0;
     for (i = 0u; i < scene->sprite_count; i++) {
         ow_mesh_sprite s = scene->sprites[i];
         if (s.texture >= 0) s.texture += sim->picture.level.mesh.textures;
-        if (!ow_mesh_sprite_draw(&scene->frame, &s, &c->list)) return 0;
+        if (!ow_mesh_sprite_draw(&frame, &s, &c->list)) return 0;
     }
     for (i = 0u; i < scene->broken_count; i++)
-        if (!ow_mesh_broken_draw(&scene->frame, &scene->broken[i], &c->list)) return 0;
+        if (!ow_mesh_broken_draw(&frame, &scene->broken[i], &c->list)) return 0;
     ow_mesh_order(&c->list);
     return 1;
 }

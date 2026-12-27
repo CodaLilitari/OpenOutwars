@@ -181,6 +181,8 @@ Useful flags:
 
 ### CLI Usage
 
+See [Enhanced picture and local sound packs](enhanced.md) for a desktop setup with replacement audio, the full sound inventory, and checks across rendering backends.
+
 ```bash
 # Solo Campaign via the main menu
 openoutwars --shell --offline --game-dir /path/to/outwars-gog --visual-mode classic_sw

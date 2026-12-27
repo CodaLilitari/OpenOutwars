@@ -113,6 +113,7 @@ static void print_usage(FILE *fp)
         "  --signal <url>           WebRTC signaling endpoint (host:port or http://...)\n"
         "  --tex-pack <dir>         HD texture pack directory (<sha256>.png)\n"
         "  --sfx-pack <dir>         HD sound pack directory (<sha256>.wav)\n"
+        "  --limit-mix              Protect overlapping sounds from clipping (+3.1 ms)\n"
         "  --music-dir <dir>        OGG Vorbis TrackNN.ogg directory\n"
         "  --input-config <ini>     Runtime key/gamepad rebinding .ini\n"
         "  --json-control           Enter JSON-RPC / JSON control loop on stdin/stdout\n"
@@ -486,6 +487,8 @@ int main(int argc, char **argv)
             cfg.tex_pack_dir = argv[++i];
         } else if (strcmp(a, "--sfx-pack") == 0 && i + 1 < argc) {
             cfg.sfx_pack_dir = argv[++i];
+        } else if (strcmp(a, "--limit-mix") == 0) {
+            cfg.limit_mix = 1;
         } else if (strcmp(a, "--music-dir") == 0 && i + 1 < argc) {
             cfg.music_dir = argv[++i];
         } else if (strcmp(a, "--input-config") == 0 && i + 1 < argc) {
@@ -765,6 +768,9 @@ int main(int argc, char **argv)
                (int)rec.width, (int)rec.height,
                (double)rec.non_black_pct,
                rec.sha256_hex);
+        if (rec.collected_faces)
+            printf("PICTURE collected_faces=%u backend=%s driver=%s\n", (unsigned)rec.collected_faces,
+                   rec.backend, rec.driver[0] ? rec.driver : "-");
     }
 
     if (print_render_stats) {

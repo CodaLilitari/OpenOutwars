@@ -49,6 +49,10 @@ void ow_classic_leave(ow_classic *c, struct ow_sim *sim);
  * microseconds of a clock that goes on, for the water. 0 without memory. */
 int ow_classic_polygons(ow_classic *c, struct ow_sim *sim, uint64_t time);
 
+/* Also retain the clipped floating-point faces for an accelerated draw.
+ * extent is the half-size of the view at depth 1 in the collected frame. */
+int ow_classic_faces(ow_classic *c, struct ow_sim *sim, uint64_t time, const float extent[2]);
+
 /* The same as a picture, or NULL */
 const uint16_t *ow_classic_draw(ow_classic *c, struct ow_sim *sim, uint64_t time);
 

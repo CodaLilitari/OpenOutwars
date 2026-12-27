@@ -47,6 +47,7 @@ void ow_scene_begin(ow_scene *scene, const int32_t from[3], const int32_t turned
     f->centre[1] = (float)(OW_SCENE_HEIGHT / 2 * 32 + 512);
     f->scale[0] = (float)(OW_SCENE_WIDTH / 2 * 32) - 0.5f;
     f->scale[1] = (float)(OW_SCENE_HEIGHT / 2 * 32) - 0.5f;
+    f->clip_extents = NULL;
     f->turns = (const int32_t (*)[9])scene->turns;
     f->owners = scene->owners;
 }

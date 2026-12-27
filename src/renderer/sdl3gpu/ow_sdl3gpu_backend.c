@@ -20,13 +20,15 @@
 #include "ow_dxil_blit_frag.h"
 #endif
 
-#define OW_GPU_PIPE_SLOTS 24u /* prim(2) * blend(3) * dtest(2) * dwrite(2) */
+#define OW_GPU_PIPE_SLOTS 32u /* prim(2) * blend(4) * dtest(2) * dwrite(2) */
 
 typedef struct ow_gpu_scene_vert_ubo {
     float   mvp[16];
     float   viewport[2];
     int32_t is_screen_space;
     int32_t pad0;
+    float   lamp[4];  /* eye space XYZ */
+    float   light[4]; /* inverse reach, strength */
 } ow_gpu_scene_vert_ubo;
 
 typedef struct ow_gpu_scene_frag_ubo {
@@ -93,8 +95,8 @@ typedef struct ow_sdl3gpu_impl {
     SDL_GPUSampler    *samp_nearest_clamp;
     SDL_GPUSampler    *samp_linear_repeat;
     SDL_GPUSampler    *samp_linear_clamp;
-    SDL_GPUSampler    *samp_aniso_repeat;
-    SDL_GPUSampler    *samp_aniso_clamp;
+    SDL_GPUSampler    *samp_mip_repeat;
+    SDL_GPUSampler    *samp_mip_clamp;
 
     /* 1x1 white dummy texture for untextured draws */
     SDL_GPUTexture    *dummy_white_tex;
@@ -168,7 +170,10 @@ static void set_identity_mat4(float m[16])
 
 static uint32_t calc_mip_levels(uint32_t w, uint32_t h)
 {
-    uint32_t m = (w > h) ? w : h;
+    /* SDL GPU can shift the shorter side of a rectangular texture to
+     * zero when generating the remaining levels. Stop at Nx1 or 1xN
+     * and let the scene shader integrate the last strip. */
+    uint32_t m = (w < h) ? w : h;
     uint32_t levels = 1u;
     while (m > 1u) {
         m >>= 1u;
@@ -353,15 +358,22 @@ static int rebuild_targets(ow_sdl3gpu_impl *s)
     return 0;
 }
 
+static int picture_coverage(const ow_sdl3gpu_impl *s, const ow_draw_state *st)
+{
+    return s->rt_samples != SDL_GPU_SAMPLECOUNT_1 && st->is_screen_space == OW_SPACE_PICTURE &&
+           st->blend_mode == OW_BLEND_ALPHA_KEY;
+}
+
 static SDL_GPUGraphicsPipeline *get_scene_pipeline(ow_sdl3gpu_impl *s,
                                                    const ow_draw_state *st)
 {
     uint32_t prim_i   = (st->primitive == OW_PRIM_LINES) ? 1u : 0u;
     uint32_t blend_i  = (st->blend_mode == OW_BLEND_SEMI_TRANS) ? 0u
-                      : (st->blend_mode == OW_BLEND_ADDITIVE)   ? 1u : 2u;
+                      : (st->blend_mode == OW_BLEND_ADDITIVE)   ? 1u
+                      : picture_coverage(s, st)                ? 3u : 2u;
     uint32_t dtest_i  = st->depth_test  ? 1u : 0u;
     uint32_t dwrite_i = st->depth_write ? 1u : 0u;
-    uint32_t key      = (((prim_i * 3u + blend_i) * 2u + dtest_i) * 2u) + dwrite_i;
+    uint32_t key      = (((prim_i * 4u + blend_i) * 2u + dtest_i) * 2u) + dwrite_i;
 
     SDL_GPUVertexBufferDescription vb_desc;
     SDL_GPUVertexAttribute attrs[4];
@@ -432,6 +444,7 @@ static SDL_GPUGraphicsPipeline *get_scene_pipeline(ow_sdl3gpu_impl *s,
     pci.rasterizer_state.front_face        = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE;
     pci.rasterizer_state.enable_depth_clip = true;
     pci.multisample_state.sample_count     = s->rt_samples;
+    pci.multisample_state.enable_alpha_to_coverage = blend_i == 3u;
 
     pci.depth_stencil_state.compare_op         = SDL_GPU_COMPAREOP_LESS_OR_EQUAL;
     pci.depth_stencil_state.enable_depth_test  = (dtest_i != 0u);
@@ -640,7 +653,7 @@ static SDL_GPUSampler *choose_sampler(ow_sdl3gpu_impl *s, const ow_gpu_tex_slot 
         return wrap_uv ? s->samp_linear_repeat : s->samp_linear_clamp;
     }
     /* OW_FILTER_ANISO (Enhanced) */
-    return wrap_uv ? s->samp_aniso_repeat : s->samp_aniso_clamp;
+    return wrap_uv ? s->samp_mip_repeat : s->samp_mip_clamp;
 }
 
 /* ---------------------------------------------------------------------------
@@ -681,8 +694,8 @@ static void gpu_destroy(ow_renderer *r)
             if (s->samp_nearest_clamp  != NULL) SDL_ReleaseGPUSampler(s->dev, s->samp_nearest_clamp);
             if (s->samp_linear_repeat  != NULL) SDL_ReleaseGPUSampler(s->dev, s->samp_linear_repeat);
             if (s->samp_linear_clamp   != NULL) SDL_ReleaseGPUSampler(s->dev, s->samp_linear_clamp);
-            if (s->samp_aniso_repeat   != NULL) SDL_ReleaseGPUSampler(s->dev, s->samp_aniso_repeat);
-            if (s->samp_aniso_clamp    != NULL) SDL_ReleaseGPUSampler(s->dev, s->samp_aniso_clamp);
+            if (s->samp_mip_repeat   != NULL) SDL_ReleaseGPUSampler(s->dev, s->samp_mip_repeat);
+            if (s->samp_mip_clamp    != NULL) SDL_ReleaseGPUSampler(s->dev, s->samp_mip_clamp);
             if (s->gpu_vbo       != NULL) SDL_ReleaseGPUBuffer(s->dev, s->gpu_vbo);
             if (s->gpu_ibo       != NULL) SDL_ReleaseGPUBuffer(s->dev, s->gpu_ibo);
             if (s->gpu_quad_vbo  != NULL) SDL_ReleaseGPUBuffer(s->dev, s->gpu_quad_vbo);
@@ -1124,12 +1137,13 @@ static void gpu_end_frame(ow_renderer *r)
                     (uint32_t)dc->state.texture_slot < OW_RENDERER_MAX_TEXTURES) {
                     const ow_gpu_tex_slot *ts = &s->textures[dc->state.texture_slot];
                     if (ts->tex != NULL) {
-                        use_tex    = 1;
+                        use_tex    = s->visual.filter_mode == OW_FILTER_ANISO ? 2 : 1;
                         bound_tex  = ts->tex;
                         bound_samp = choose_sampler(s, ts, dc->state.wrap_uv);
                         tex_w      = (float)ts->active_w;
                         tex_h      = (float)ts->active_h;
                         alpha_test = (ts->see_through != 0u || dc->state.blend_mode == OW_BLEND_ALPHA_KEY) ? 1 : 0;
+                        if (picture_coverage(s, &dc->state)) alpha_test = ts->is_hd ? 3 : 2;
                         half_texel = (s->visual.half_texel_uv != 0 && ts->flag_80 == 0u && !dc->state.wrap_uv) ? 1 : 0;
                     }
                 }
@@ -1138,7 +1152,12 @@ static void gpu_end_frame(ow_renderer *r)
                 memcpy(vubo.mvp, dc->mvp, sizeof(vubo.mvp));
                 vubo.viewport[0]     = (float)s->rt_w;
                 vubo.viewport[1]     = (float)s->rt_h;
-                vubo.is_screen_space = dc->state.is_screen_space ? 1 : 0;
+                vubo.is_screen_space = (int32_t)dc->state.is_screen_space;
+                if (dc->state.is_screen_space == OW_SPACE_PICTURE) {
+                    memcpy(vubo.lamp, dc->state.lamp, sizeof dc->state.lamp);
+                    vubo.light[0] = dc->state.lamp_inverse_reach;
+                    vubo.light[1] = dc->state.lamp_strength;
+                }
                 SDL_PushGPUVertexUniformData(cmd, 0u, &vubo, (Uint32)sizeof(vubo));
 
                 memset(&fubo, 0, sizeof(fubo));
@@ -1158,7 +1177,7 @@ static void gpu_end_frame(ow_renderer *r)
                 fubo.flags0[1]          = alpha_test;
                 fubo.flags0[2]          = half_texel;
                 fubo.flags0[3]          = (dc->atmo.fog_enabled != 0u && dc->state.fog_enabled != 0u) ? 1 : 0;
-                fubo.flags1[0]          = s->visual.fog_mode;
+                fubo.flags1[0]          = dc->state.is_screen_space == OW_SPACE_PICTURE ? 3 : s->visual.fog_mode;
                 fubo.flags1[1]          = s->visual.dither_16bit ? 1 : 0;
                 SDL_PushGPUFragmentUniformData(cmd, 0u, &fubo, (Uint32)sizeof(fubo));
 
@@ -1193,7 +1212,11 @@ static void gpu_end_frame(ow_renderer *r)
             SDL_BindGPUVertexBuffers(ov_pass, 0u, &qbind, 1u);
 
             if (s->overlay_2d_active && s->overlay_2d_tex != NULL && s->blit_pipe_alpha != NULL) {
-                SDL_GPUTextureSamplerBinding ts = { s->overlay_2d_tex, s->samp_nearest_clamp };
+                int smooth = s->visual.preset == OW_VMODE_ENHANCED &&
+                             (s->rt_w % s->overlay_2d_w || s->rt_h % s->overlay_2d_h);
+                SDL_GPUTextureSamplerBinding ts = {
+                    s->overlay_2d_tex, smooth ? s->samp_linear_clamp : s->samp_nearest_clamp
+                };
                 SDL_BindGPUGraphicsPipeline(ov_pass, s->blit_pipe_alpha);
                 SDL_BindGPUFragmentSamplers(ov_pass, 0u, &ts, 1u);
                 SDL_DrawGPUPrimitives(ov_pass, 6u, 1u, 0u, 0u);
@@ -1341,7 +1364,7 @@ static const ow_renderer_vtbl ow_sdl3gpu_vtbl = {
 static SDL_GPUSampler *make_sampler(SDL_GPUDevice *dev, SDL_GPUFilter filter,
                                     SDL_GPUSamplerMipmapMode mip_mode,
                                     SDL_GPUSamplerAddressMode addr,
-                                    int aniso)
+                                    int mipmapped)
 {
     SDL_GPUSamplerCreateInfo sci;
     memset(&sci, 0, sizeof(sci));
@@ -1352,9 +1375,10 @@ static SDL_GPUSampler *make_sampler(SDL_GPUDevice *dev, SDL_GPUFilter filter,
     sci.address_mode_v    = addr;
     sci.address_mode_w    = addr;
     sci.min_lod           = 0.0f;
-    sci.max_lod           = aniso ? 16.0f : 0.0f;
-    sci.enable_anisotropy = aniso ? true : false;
-    sci.max_anisotropy    = aniso ? 16.0f : 1.0f;
+    sci.max_lod           = mipmapped ? 16.0f : 0.0f;
+    /* The scene shader handles anisotropy using trilinear taps. */
+    sci.enable_anisotropy = false;
+    sci.max_anisotropy    = 1.0f;
     return SDL_CreateGPUSampler(dev, &sci);
 }
 
@@ -1491,8 +1515,8 @@ int ow_renderer_create_sdl3gpu(const ow_renderer_config *cfg, ow_renderer **out_
     s->samp_nearest_clamp  = make_sampler(s->dev, SDL_GPU_FILTER_NEAREST, SDL_GPU_SAMPLERMIPMAPMODE_NEAREST, SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE, 0);
     s->samp_linear_repeat  = make_sampler(s->dev, SDL_GPU_FILTER_LINEAR,  SDL_GPU_SAMPLERMIPMAPMODE_NEAREST, SDL_GPU_SAMPLERADDRESSMODE_REPEAT, 0);
     s->samp_linear_clamp   = make_sampler(s->dev, SDL_GPU_FILTER_LINEAR,  SDL_GPU_SAMPLERMIPMAPMODE_NEAREST, SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE, 0);
-    s->samp_aniso_repeat   = make_sampler(s->dev, SDL_GPU_FILTER_LINEAR,  SDL_GPU_SAMPLERMIPMAPMODE_LINEAR,  SDL_GPU_SAMPLERADDRESSMODE_REPEAT, 1);
-    s->samp_aniso_clamp    = make_sampler(s->dev, SDL_GPU_FILTER_LINEAR,  SDL_GPU_SAMPLERMIPMAPMODE_LINEAR,  SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE, 1);
+    s->samp_mip_repeat   = make_sampler(s->dev, SDL_GPU_FILTER_LINEAR,  SDL_GPU_SAMPLERMIPMAPMODE_LINEAR,  SDL_GPU_SAMPLERADDRESSMODE_REPEAT, 1);
+    s->samp_mip_clamp    = make_sampler(s->dev, SDL_GPU_FILTER_LINEAR,  SDL_GPU_SAMPLERMIPMAPMODE_LINEAR,  SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE, 1);
 
     s->dummy_white_tex = upload_rgba_texture(s, white_px, 1u, 1u, 0, NULL);
 
@@ -1504,7 +1528,7 @@ int ow_renderer_create_sdl3gpu(const ow_renderer_config *cfg, ow_renderer **out_
     s->blit_pipe_opaque = create_blit_pipeline(s, 0);
     s->blit_pipe_alpha  = create_blit_pipeline(s, 1);
 
-    if (!s->samp_nearest_repeat || !s->samp_linear_clamp || !s->samp_aniso_repeat ||
+    if (!s->samp_nearest_repeat || !s->samp_linear_clamp || !s->samp_mip_repeat ||
         !s->dummy_white_tex || !s->gpu_quad_vbo ||
         !s->blit_pipe_opaque || !s->blit_pipe_alpha ||
         rebuild_targets(s) != 0) {
