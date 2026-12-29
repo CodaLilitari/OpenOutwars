@@ -1,8 +1,39 @@
 /* The dots of a texture, as a picture of either kind wants them. Both texture
- * caches (ow_tex_cache.c and src/wasm/ow_wasm_tex_cache.c) use it. */
+ * caches (ow_tex_cache.c and src/wasm/ow_wasm_tex_cache.c) use it, and nothing
+ * here needs a renderer. */
 #include "renderer/ow_tex_cache.h"
 
 #include <string.h>
+
+void ow_tex_decode_palette(const uint16_t palette[256], uint32_t is_565,
+                           uint32_t see_through, uint8_t out_rgba_lut[256 * 4])
+{
+    unsigned int i;
+    for (i = 0; i < 256u; i++) {
+        uint16_t c = palette[i];
+        uint8_t r, g, b, a;
+        if (is_565) {
+            uint32_t r5 = (uint32_t)((c >> 11) & 31u);
+            uint32_t g6 = (uint32_t)((c >> 5) & 63u);
+            uint32_t b5 = (uint32_t)(c & 31u);
+            r = (uint8_t)((r5 * 255u) / 31u);
+            g = (uint8_t)((g6 * 255u) / 63u);
+            b = (uint8_t)((b5 * 255u) / 31u);
+        } else {
+            uint32_t r5 = (uint32_t)((c >> 10) & 31u);
+            uint32_t g5 = (uint32_t)((c >> 5) & 31u);
+            uint32_t b5 = (uint32_t)(c & 31u);
+            r = (uint8_t)((r5 * 255u) / 31u);
+            g = (uint8_t)((g5 * 255u) / 31u);
+            b = (uint8_t)((b5 * 255u) / 31u);
+        }
+        a = (see_through != 0u && c == 0u) ? 0u : 255u;
+        out_rgba_lut[i * 4u + 0u] = r;
+        out_rgba_lut[i * 4u + 1u] = g;
+        out_rgba_lut[i * 4u + 2u] = b;
+        out_rgba_lut[i * 4u + 3u] = a;
+    }
+}
 
 /* 0x5081B4. The game asks its card for a format of 1, 5, 5 and 5 bits. Index
  * 255 is the only hole there, in every texture. What lies beside solid dots
