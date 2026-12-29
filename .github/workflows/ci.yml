@@ -133,7 +133,7 @@ jobs:
             -DOW_ENABLE_PHASE3_SHARED=OFF ^
             -DOW_ENABLE_STANDALONE=ON ^
             -DOW_ENABLE_TESTS=ON || exit /b 1
-          cmake --build build --parallel || exit /b 1
+          cmake --build build --parallel -- -k 0 || exit /b 1
 
       - name: Test (Windows x64 CTests)
         if: ${{ matrix.run_tests }}

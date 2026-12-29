@@ -826,7 +826,7 @@ static void sh_next_cue(ow_shell *sh, ow_game *game)
         int card = 0;
         if (sh->cue_slot < OW_CMP_MOVIE_SLOTS) {
             uint32_t slot = sh->cue_slot++;
-            if (ow_cmp_movie_stage(record, slot) == stage)
+            if ((unsigned)ow_cmp_movie_stage(record, slot) == stage)
                 name = record->movies[slot];
         } else {
             sh->cue_slot = 0;

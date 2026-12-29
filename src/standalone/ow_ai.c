@@ -728,7 +728,7 @@ int ow_ai_blast(ow_sim *sim, uint32_t ui, int32_t blast[3], int32_t radius,
 int32_t ow_ai_actor_health(const ow_sim *sim, int32_t index, int32_t pos[3], int32_t *maximum)
 {
     const ow_ai_ctx *ctx = sim->ai_ctx;
-    uint32_t s;
+    uint32_t s = 0u;
     const ow_ua_member *mb = ctx ? ow_ua_actor(&ctx->actors, index, &s) : NULL;
     if (mb == NULL || !mb->alive) return 0;
     memcpy(pos, mb->hy.pos, sizeof mb->hy.pos);
