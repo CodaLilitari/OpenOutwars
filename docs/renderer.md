@@ -634,11 +634,12 @@ Both classic modes (below) have to match each of these; where the original's sof
 
 - **Scene graph.** `render_hierarchy` culls groups by their bounding spheres and picks a level of detail by distance (scaled by the detail level, below), an animation's current frame and a switch's current state. A zone draws its detailed inside child when the camera is inside one of its volumes, and a coarse stand-in otherwise. Scale nodes change the precision of coordinates by powers of 2, starting from the shift in the `.dpc` header.
 - **Meshes.** Triangles and quads; sprites that face the camera; and vertical sprites that turn only about z, which meshes with special ids 7308 and 7309 animate. Triangles and quads are drawn only when they look at the camera: `render_mesh` goes by the polygon's normal, as the file has it, and its first corner (`0x4D510D`), and so does the standalone (`ow_dpc_faces`). Smooth-shaded polygons light each corner from the mesh's vertex normals; some polygons carry a colour per corner instead.
-- **Textures.** 8 bits per pixel with a 256-colour palette, up to 512 × 512, in one table of 512 (`g_textures`) that each model's `.tpc` adds to. Colour 0x0000 is see-through in textures flagged for it. Textures flagged 0x80 are drawn without filtering (`d3d_set_texture_filter`, `0x4F0D8C`). Semi-transparent polygons blend in one of two modes, probably half-and-half and additive. Repeating textures wrap.
+- **Textures.** 8 bits per pixel with a 256-colour palette, up to 512 × 512, in one table of 512 (`g_textures`) that each model's `.tpc` adds to. Palette index 255 is see-through in textures flagged for it. Textures flagged 0x80 are drawn without filtering (`d3d_set_texture_filter`, `0x4F0D8C`). Semi-transparent polygons blend: a card mixes them with what is there or only makes that darker (`0x4F0DEC`, [below](#the-same-scene-on-a-graphics-card)). Repeating textures wrap.
 - **Colour and fog.** Polygon colours are `0x00RRGGBB`, and the renderer blends them with the mission's fog colour (`g_fogColour`, through `0x4D9084`). The fog's distances are below.
-- **Shadows.** Only a player has one. The first of the two visuals that make him has the type `0x65` (`0x46E448`) and stands below him on the ground, turned as he is (`0x42B670`). `render_mesh` flattens that type along the world's up axis, without the polygons that look down (`0x4D7270`), and takes its levels of detail as if it were 16 times as far away. At the low detail level there are none (`0x52D1F0`). In the standalone only [the picture without a graphics card](#the-same-picture-without-a-graphics-card) has them so far.
+- **Shadows.** Only a player has one. The first of the two visuals that make him has the type `0x65` (`0x46E448`) and stands below him on the ground, turned as he is (`0x42B670`). `render_mesh` flattens that type along the world's up axis, without the polygons that look down (`0x4D7270`), and takes its levels of detail as if it were 16 times as far away. At the low detail level there are none (`0x52D1F0`). In the standalone all three modes have them, but not the general renderer, which draws for a camera of one's own.
 - **The view** is 70° wide, with square pixels, and lies above the panel while that is shown ([The player's camera](reverse-engineering.md#the-players-camera)).
-- **Still to read:** sensor degradation; the Direct3D path's lighting for smooth shading, of which the software renderer takes no notice; and the 2D layer for menus, the HUD and movies. (Opcode 15's data turned out to be collision, not rendering: a heightfield, in [data-files.md](data-files.md#other-formats-preliminary).)
+- **On a card** there are neither lamps nor smooth shading: every corner of a polygon has the same colour in all pictures of [the check](#the-same-scene-on-a-graphics-card).
+- **Still to read:** sensor degradation, and the 2D layer for menus and movies. (Opcode 15's data turned out to be collision, not rendering: a heightfield, in [data-files.md](data-files.md#other-formats-preliminary).)
 
 ### Fog, clip range and detail level
 
@@ -741,6 +742,35 @@ When a picture is not the same, `--only NAME --out DIR` writes the whole play an
 
 `test_picture_parts.c` checks synthetic examples without game files. It compares all 32 colour lists of a shared palette, cycling clouds and their lights, and the coordinates, phase and random stream of three lightning bolts. Fourteen mesh cases check clipped coordinates, depth order, texture planes, fog and two water modes before rasterization. An additional pair checks an absent or out-of-range texture. The reference generator needs the GOG executable, sine table and Unicorn 2.x. See also `test_panel.c` for the contacts, gauges and timers.
 
+### The same scene on a graphics card
+
+In **Classic: Direct3D**, a loaded mission at 4:3 draws the polygons that the original gives to its card. `ow_classic_hard` goes through the same scene as the software picture and makes them by the rules of `packet_d3d` (`0x4D7950`). `ow_render_scene_draw_hard` hands them to the active backend. The general renderer still draws for other shapes of the picture, for a camera of one's own and where the scene is missing.
+
+| | What the original does |
+| --- | --- |
+| Order | From the farthest of the 4,096 steps to the nearest, and within one from the last polygon to the first (`0x4F1564`). No depth buffer, no culling (`0x4F0A8C`). It is the software renderer's order backwards. |
+| Corners | Scale and middle of the view are whole dots, 320 and 202 (`0x4C576C`, `0x4C56B0`). A corner stays within 639.9 and 479.9. |
+| Fog | One for all three colours, at each corner: 255 − z · 255 / range, in the alpha of the specular colour. The range is the mission's divided by the mean of its three factors, cut to a whole number (`0x4E7EA8`). What lets something through has no fog. |
+| Colour | White with a texture, whatever lamps there are, or the polygon's own. |
+| Textures | 1, 5, 5 and 5 bits (`0x4D4111`). Index 255 has no alpha. Such a dot takes the mean colour of the solid ones beside it, so that the filter leaves no dark edge (`0x5081B4`). Linear filter, but the nearest dot for textures flagged 0x80. Half a dot is left out all around where there are holes and a filter. |
+| Blending | By the texture's alpha where it has holes. Clouds, glows and ribbons cover three quarters of what is under them (alpha `0xC0`), a shadow less than a quarter (`0x3C`). Mode 2, which no polygon of the game's files has, only makes darker (`0x4F0DEC`). |
+| Panel | After the scene, and in software before it. The pieces are the same, in the opposite order (`0x4424E0`, `0x43E30C`, `0x43F878`). The port puts [its software cockpit](#drawing-the-cockpit) over the scene. A card counts the dots of a piece between its corners, for example 0 to 198 over 199 dots, so there the panel can lie one dot further to the right and down. |
+
+**The check.** `tools/emulate_direct3d.py` gives the original a card that draws nothing. The game finds it through DirectDraw, sets it up, asks for its texture formats and loads its textures, all with its own code. Only the registry's `Renderer` is told to it. It plays the 54 recordings of `fight.txt` and `wild.txt` with it, and they are the same in every update as with the software renderer. `test_recordings` compares the 182 pictures: **34,011 polygons, their order, every bit of their corners, fog, filter, blending and the dots of their textures**. All are the same. It also compares the cockpit that lies over the scene with the software picture, dot by dot. Only what the software renderer can leave in the first tile (3 [above](#drawing-the-cockpit)) is not there, for a card has nothing of that.
+
+`test_card_picture` looks at the rest of the way, from these polygons to the screen. It draws them a second time with a card of a few lines of C that does what Direct3D says, dot by dot. The two pictures are the same but for rounding, in all 27 missions and in the 182 pictures of the recordings: on average less than 0.5 of 255 off, and at most 3 dots in 1,000 more than 8 off.
+
+Not in the check are the words, a real card with its 16 bits a dot, and what a card of 1998 could not do. For one that takes no more than 256 dots a side the game makes its 512-dot textures smaller, for one without alpha it uses a colour key (`0x5080CC`), and for one without blending a pattern of holes (`0x4F0FDA`).
+
+```sh
+python3 tools/emulate_direct3d.py "$GAME_DIR" --jobs 4 > tests/phase4/direct3d_golden.h
+python3 tools/emulate_direct3d.py "$GAME_DIR" --only Jug01_fight6 --out DIR
+OW_TEST_GAME_DIR="$GAME_DIR" OW_RECORDINGS=Jug01_fight6 OW_POLYGONS_OUT=DIR2 ./test_recordings
+OW_TEST_GAME_DIR="$GAME_DIR" OW_CARD_PICTURES=Jug01,Rag06 OW_CARD_OUT=DIR ./test_card_picture
+```
+
+The first of these makes the reference. The next two write the polygons as text, one in a line, so that `diff` names one that is not the same. The last keeps both pictures.
+
 Model decoding can be checked before any renderer exists: `tools/dpc_tool.py --obj` exports a model or level with its textures, and `tools/obj_preview.py` draws the export to a PNG.
 
 ## Backends
@@ -756,7 +786,7 @@ Game code talks only to our renderer interface, never to a backend, so the secon
 
 The original software and Direct3D paths have different rendering rules. OpenOutwars exposes two classic settings (decided with Andrei, 9 December). Both present through the renderer interface.
 
-- **Classic: Direct3D** follows the hardware path: one fog rate, the mean over the three colour channels, and filtered textures except those flagged 0x80. In 1998 this path's look also depended on each player's card and driver, so this version means the path's rules on today's hardware, not one exact picture.
+- **Classic: Direct3D** draws [what the original gives to its card](#the-same-scene-on-a-graphics-card): one fog rate, the mean over the three colour channels, and filtered textures except those flagged 0x80. In 1998 this path's look also depended on each player's card and driver, so this version means the path's rules on today's hardware, not one exact picture.
 - **Classic: Software** uses the [software picture](#the-same-picture-without-a-graphics-card) above, including per-channel fog and the original front-to-back tile coverage.
 
 Shared presentation goals for the two classic modes include

@@ -5,6 +5,25 @@ what does not work yet, what to pick up next, and how to get set up. Read
 [AGENTS.md](../AGENTS.md) first for contribution rules, address conventions,
 and the no-game-files policy.
 
+**29 December 2026** · Classic: Direct3D draws what the original gives to its card
+(by Red).
+
+- **What is new.** This mode has the same scene as the other two now, by the rules of the
+  original's Direct3D path: its order without a depth buffer, its fog, its filter, and its
+  way with the holes in a texture ([how](renderer.md#the-same-scene-on-a-graphics-card)).
+  The software cockpit lies over it.
+- **How it was checked.** The original can play with a card in the emulator now, which it
+  finds and sets up by itself. All 34,011 polygons of 182 pictures are the same, bit for
+  bit, with their textures and the states of the card. A small card in
+  `test_card_picture` draws them once more, and the renderer's picture is the same in all
+  27 missions but for rounding.
+- **The tools.** `emulate_direct3d.py` is new. `openoutwars --replay-trace` can end after
+  `--frames` and draw that moment with `--capture-png`. Index 255 is the hole in a
+  texture and not the colour black: `tpc_tool.py --png` and the general renderer had made
+  holes in 46 textures that have none there. In the browser Enhanced had done so too.
+- **Next** are the network players. Whoever has Windows and a real card can put this mode
+  beside the original's.
+
 **29 December 2026** · Classic: Software with less detail is the original's as well
 (by Red).
 
@@ -18,8 +37,7 @@ and the no-game-files policy.
   whole plays and their pictures down with `--out`. `emulate_game.py record` has
   `--detail`. A recording says in its header at which level it was made, and the engine
   goes by that.
-- **Next** is [Classic: Direct3D](roadmap.md#goal-the-picture-is-the-originals) by the
-  original's own rules, and then network players.
+- **Next** is what the entry above has.
 
 **29 December 2026** · Coda's work of 26 and 27 December, checked on Linux and
 brought together for `main` (`red/coda-1227`, by Red).
