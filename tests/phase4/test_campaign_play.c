@@ -261,9 +261,10 @@ int main(int argc, char **argv)
         ow_game_destroy(game);
         free(tape);
         return 77;
-#endif
+#else
         capture_dir = getenv("OW_STORY_CAPTURES");
         if (capture_dir && !*capture_dir) capture_dir = NULL;
+#endif
     }
     if (argc == 3 && (cinema || !strcmp(argv[1], "--story") || !strcmp(argv[1], "--enhanced"))) {
         int result = play_story(&cfg, argv[2], strstr(argv[1], "enhanced") != NULL);

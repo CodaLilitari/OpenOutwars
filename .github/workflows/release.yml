@@ -106,7 +106,7 @@ jobs:
             -DOW_ENABLE_PHASE3_SHARED=OFF ^
             -DOW_ENABLE_STANDALONE=ON ^
             -DOW_ENABLE_TESTS=OFF || exit /b 1
-          cmake --build build-win-x64 --parallel --target openoutwars openoutwars-mcp || exit /b 1
+          cmake --build build-win-x64 --parallel --target openoutwars openoutwars-mcp -- -k 0 || exit /b 1
 
       - name: Build Rust Modding Tools and Dropzone Lobby (Windows x64)
         shell: pwsh
@@ -184,7 +184,7 @@ jobs:
             -DOW_ENABLE_PHASE3_SHARED=OFF ^
             -DOW_ENABLE_STANDALONE=ON ^
             -DOW_ENABLE_TESTS=OFF || exit /b 1
-          cmake --build build-win-arm64 --parallel --target openoutwars openoutwars-mcp || exit /b 1
+          cmake --build build-win-arm64 --parallel --target openoutwars openoutwars-mcp -- -k 0 || exit /b 1
 
       - name: Stage and Zip Windows arm64 Bundle
         shell: pwsh
