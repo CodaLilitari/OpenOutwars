@@ -5,6 +5,25 @@ what does not work yet, what to pick up next, and how to get set up. Read
 [AGENTS.md](../AGENTS.md) first for contribution rules, address conventions,
 and the no-game-files policy.
 
+**29 December 2026** · Coda's work of 26 and 27 December, checked on Linux and
+brought together for `main` (`red/coda-1227`, by Red).
+
+- **What is new** beside [the entry below](#handoff). The solo campaign goes from
+  the menus to its end, with saved pilots, both armories, title cards, briefings that
+  talk and, with FFmpeg, the original's movies ([campaign.md](campaign.md)). Keys and
+  the mouse alone win all 27 missions. Enhanced draws the same scene as Classic:
+  Software in its own way, and a pack can replace every sound
+  ([enhanced.md](enhanced.md)).
+- **How it was checked.** All 54 test programs pass with GCC, with and without FFmpeg
+  6.1, but for the one of SDL's GPU interface, which that build does not have. The
+  port still does the same as the original in every recording there is, and now that
+  counts the random numbers of whole frames too ([Current
+  measurements](traces.md#current-measurements)). `emulate_game.py compare` does this.
+- **What has been corrected.** Who dies in a fire is on the radar in that frame.
+  Android's list of sources had no `ow_cockpit.c`, so it could not have been linked.
+  Dead03's comets, the one sound that had been left out of the comparison, are in it.
+- **Next** is what the entry below calls "Resume here".
+
 **26 December 2026** · Classic Software and replay checks on `codex/review-red-1226`, based on Red's `red/picture` at `7ab42fc` ([draft #53](https://github.com/CodaLilitari/OpenOutwars/pull/53)).
 
 - **Play and capture.** Red's scene is now visible at 640 × 480 with the mission camera in Classic Software. The CPU path adds the instrument panel, sights, target health, radar and text. Use `--visual-mode classic_sw` after at least one update. [Engine controls](phase4.md#drive-the-simulation) include L for the lantern and detail selection in MCP and JSON. A screenshot includes text. The reference checks use the RGB565 surface before Windows text.

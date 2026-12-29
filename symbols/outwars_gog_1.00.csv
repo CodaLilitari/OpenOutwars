@@ -1068,7 +1068,7 @@ address,name,kind,confidence,comment
 004CCB58,selector_parent,func,confirmed,"Get parent field at row+4 without testing flag; reimplemented src/hook/mission.c"
 004CCB6C,selector_bind,func,confirmed,"Set parent and flag, EAX=15*row and EDX=row with DL=1; reimplemented src/hook/mission.c"
 004CCB88,selector_attach,func,confirmed,"Store child at row+8+4*slot and set slot flag only; reimplemented src/hook/mission.c"
-004CCBA8,selector_child,func,confirmed,"EAX class row, EDX child index. Returns the pointer at 0xFA1D04 + 60*row + 4*index regardless of flags. Used for the queen at 0x47662C and 0x447733. Reimplemented src/hook/mission.c"
+004CCBA8,selector_child,func,confirmed,"EAX class row, EDX child index. Returns the pointer at 0xFA1D04 + 60*row + 4*index regardless of flags. Used for the queen at 0x47662C and 0x447733; reimplemented src/hook/mission.c"
 004CCBC4,selector_set,func,confirmed,"For enabled row and child store BL at child+7 on signed value < unsigned byte at +6, return pointer and count; reimplemented src/hook/mission.c"
 004CCC00,sound_queue_init,func,confirmed,"Reset selected request fields and clear twenty pairs, return 20; reimplemented src/hook/mission.c"
 004CCC7C,sound_first_empty,func,confirmed,"First pair with id -1 or return -1; reimplemented src/hook/mission.c"
