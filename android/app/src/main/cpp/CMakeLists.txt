@@ -216,6 +216,7 @@ add_library(ow_android_core STATIC
     "${OW_REPO_ROOT}/src/standalone/ow_updater.c"
     "${OW_REPO_ROOT}/src/standalone/ow_release_sig.c"
     "${OW_REPO_ROOT}/src/standalone/ow_game.c"
+    "${OW_REPO_ROOT}/src/standalone/ow_game_net.c"
     "${OW_REPO_ROOT}/src/standalone/ow_stage2_stubs.c"
     ${_ow_android_standalone_extra}
 )

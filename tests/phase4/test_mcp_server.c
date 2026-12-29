@@ -27,6 +27,7 @@
 #include "vfs/ow_vfs.h"
 
 #include "../phase3/ow_test.h"
+#include "mission_file.h"
 
 #include <inttypes.h>
 #include <limits.h>
@@ -98,66 +99,9 @@ static int test_dir_is_inside_git(const char *dir)
 
 static void write_synthetic_mis_file(const char *path)
 {
-    FILE *fp = fopen(path, "wb");
-    uint8_t buf[1024];
-    size_t pos = 0u;
-    int i;
-    OW_ASSERT(fp != NULL);
-
-#define W8(v)  do { buf[pos++] = (uint8_t)(v); } while (0)
-#define W16(v) do { uint16_t _x = (uint16_t)(v); buf[pos++] = (uint8_t)(_x & 0xFFu); buf[pos++] = (uint8_t)(_x >> 8u); } while (0)
-#define W32(v) do { uint32_t _x = (uint32_t)(v); buf[pos++] = (uint8_t)(_x & 0xFFu); buf[pos++] = (uint8_t)((_x >> 8u) & 0xFFu); buf[pos++] = (uint8_t)((_x >> 16u) & 0xFFu); buf[pos++] = (uint8_t)((_x >> 24u) & 0xFFu); } while (0)
-#define WP(s)  do { size_t _n = strlen(s); W8(_n); memcpy(buf + pos, (s), _n); pos += _n; } while (0)
-#define WZ(n)  do { memset(buf + pos, 0, (n)); pos += (n); } while (0)
-
-    WP("Mission Builder v1.9");
-    WP("MCP Synth");
-    W32(0);
-    WP("McpOp");
-    W32(4); W32(0); W8(0x1Fu); W32(1);
-    W32((uint32_t)-1); W32((uint32_t)-1); W32((uint32_t)-1);
-    W32(1);
-    for (i = 0; i < 5; i++) W32(0);
-    WP("synth.dpc"); W16(1); W32(0); WZ(12);
-    W32(0); W32(0); W32(0); /* models, units_inc, time_limit */
-    W32(2000); W32(2000); W32(0);
-    for (i = 0; i < 6; i++) { W32((i % 2 == 0) ? 32000u : (uint32_t)-32000); W32(0); }
-    WZ(48); /* atmosphere */
-    WP(""); WP(""); WP(""); WP("");
-    WZ(32); /* map_z */
-    W32(2000); W32(2000); W32(0); W32(0); WP("");
-    WZ(12);
-    WP("Hello MCP"); WP(""); WP(""); WP(""); WP("");
-    W32(0); W32(0); /* flags, counters */
-    /* 1 trigger: unit 0 reaches nav 0 */
-    W32(1);
-    WP("Goal"); W32(1); W32(0); W32(4); W32(0); W32(0);
-    /* 1 action: win mission */
-    W32(1);
-    WP("Win"); W32(0); W32(6); W32(0); W32(0); W32(0); W32(0);
-    /* 1 nav at (0, 60, 0) */
-    W32(1);
-    WP("N0"); W32(0); W32(60); W32(0); W32(15); W32(20); W8(0);
-    W32(0); /* objects */
-    /* 1 player unit at (0, 0, 0) */
-    W32(1);
-    WP("Pilot"); W32(1); W32(5); WP("inf_ma.dpc"); W16(100); W32(0);
-    W32(0); W32(0); W32(0); W32(0); W32(0); W32(0);
-    W32(0); W8(0x21u); WZ(8);
-    /* 1 order: Patrol & Evade over a point list holding N0, so N0 is in the
-     * player's area list (player_spawn_finalize 0x482940) */
-    W32(1);
-    W32((uint32_t)-1); W32(0); W32(3); W32(1); W32(0); WZ(28);
-    W32(0); /* pickups */
-
-#undef W8
-#undef W16
-#undef W32
-#undef WP
-#undef WZ
-
-    OW_ASSERT_EQ_SIZE(fwrite(buf, 1u, pos, fp), pos);
-    fclose(fp);
+    static mission_file f;
+    mission_file_make(&f, "MCP Synth", 0, 0, 0x1Fu, 1, "Hello MCP");
+    OW_ASSERT_EQ_INT(mission_file_write(&f, path), 0);
 }
 
 static void json_escape_str(const char *src, char *dst, size_t cap)

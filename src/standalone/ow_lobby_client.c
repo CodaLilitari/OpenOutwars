@@ -120,6 +120,13 @@ int ow_lobby_heartbeat_game(const char *lobby_url, const char *game_id,
     return OW_NET_ERR_UNSUPPORTED;
 }
 
+int ow_lobby_update_game(const char *lobby_url, const char *game_id,
+                         const char *host_token, const ow_lobby_update *what)
+{
+    (void)lobby_url; (void)game_id; (void)host_token; (void)what;
+    return OW_NET_ERR_UNSUPPORTED;
+}
+
 int ow_lobby_close_game(const char *lobby_url, const char *game_id,
                         const char *host_token)
 {
@@ -149,6 +156,7 @@ int ow_lobby_download_mission(const char *lobby_url, const char *mission_name,
 #include "net/ow_net_http.h"
 #include "renderer/ow_sha256.h"
 #include "standalone/ow_formats.h"
+#include "standalone/ow_json.h"
 
 #if defined(_WIN32)
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -2082,13 +2090,24 @@ int ow_lobby_create_game(const char *lobby_url, const ow_lobby_create_req *req,
 int ow_lobby_heartbeat_game(const char *lobby_url, const char *game_id,
                             const char *host_token, uint32_t cur_players)
 {
+    ow_lobby_update what;
+    memset(&what, 0, sizeof(what));
+    what.players = cur_players ? cur_players : 1u;
+    what.playing = -1;
+    return ow_lobby_update_game(lobby_url, game_id, host_token, &what);
+}
+
+int ow_lobby_update_game(const char *lobby_url, const char *game_id,
+                         const char *host_token, const ow_lobby_update *what)
+{
     char suffix[160];
     char url[512];
-    char json_body[64];
+    char json_body[512];
+    ow_json_out w;
     uint32_t status = 0u;
     int rc;
 
-    if (!validate_token_segment(game_id) || host_token == NULL || host_token[0] == '\0') {
+    if (what == NULL || !validate_token_segment(game_id) || host_token == NULL || host_token[0] == '\0') {
         return OW_NET_ERR_INVALID;
     }
     {
@@ -2098,10 +2117,27 @@ int ow_lobby_heartbeat_game(const char *lobby_url, const char *game_id,
     rc = build_lobby_url(lobby_url, suffix, url, sizeof(url));
     if (rc != OW_NET_OK) return rc;
 
-    (void)snprintf(json_body, sizeof(json_body), "{\"cur_players\":%u}",
-                   (unsigned)(cur_players ? cur_players : 1u));
+    ow_json_begin(&w, json_body, sizeof(json_body));
+    ow_json_raw(&w, "{\"cur_players\":");
+    ow_json_int(&w, (long)what->players);
+    if (what->max_players >= 2u) {
+        ow_json_raw(&w, ",\"max_players\":");
+        ow_json_int(&w, (long)what->max_players);
+    }
+    if (what->mission != NULL && what->mission[0] != '\0') {
+        ow_json_raw(&w, ",\"mission\":");
+        ow_json_str(&w, what->mission);
+    }
+    if (what->mode != NULL && what->mode[0] != '\0') {
+        ow_json_raw(&w, ",\"mode\":");
+        ow_json_str(&w, what->mode);
+    }
+    if (what->playing >= 0) /* the lobby itself says when it is full */
+        ow_json_raw(&w, what->playing ? ",\"status\":\"in_progress\"" : ",\"status\":\"open\"");
+    ow_json_raw(&w, "}");
+    if (w.overflow) return OW_NET_ERR_INVALID;
     rc = ow_lobby_http_request(url, "POST", "X-Host-Token", host_token,
-                               (const uint8_t *)json_body, strlen(json_body),
+                               (const uint8_t *)json_body, w.pos,
                                OW_LOBBY_DEFAULT_TIMEOUT_MS, 16384u,
                                &status, NULL, NULL);
     if (rc != OW_NET_OK) return rc;

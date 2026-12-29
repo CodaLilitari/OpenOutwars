@@ -1,16 +1,20 @@
-# OpenOutwars Stage 2 Wave 1 Track 4: Authoritative OWP2 Multiplayer Protocol,
-# Dropzone Lobby Client (Native & WASM), & Automated Sync CTest Suite.
+# Network games: the waiting room and the session, the lobby's client (native and
+# WebAssembly), and their tests. The game itself is ow_peers.c.
 
 list(APPEND OW_STAGE2_STANDALONE_SOURCES
+    src/standalone/ow_json.c
     src/standalone/ow_net_proto.c
     src/standalone/ow_net_session.c
     src/standalone/ow_lobby_client.c
+    src/standalone/ow_lobby_relay.c
 )
 
 list(APPEND OW_STAGE2_WASM_SOURCES
+    src/standalone/ow_json.c
     src/standalone/ow_net_proto.c
     src/standalone/ow_net_session.c
     src/standalone/ow_lobby_client.c
+    src/standalone/ow_lobby_relay.c
     src/wasm/ow_wasm_mp.c
 )
 
@@ -45,32 +49,20 @@ if(NOT EMSCRIPTEN)
 endif()
 
 function(ow_stage2_register_mp_dogfood_tests)
-    if(EXISTS "${CMAKE_SOURCE_DIR}/tests/phase4/test_mp_sync.c")
-        add_executable(test_mp_sync
-            tests/phase4/test_mp_sync.c
-        )
-        target_link_libraries(test_mp_sync PRIVATE
-            ow_standalone_core
-            ow_warnings
-        )
-        add_test(NAME phase4_mp_sync COMMAND test_mp_sync)
-        set(_ow_mp_test_env
-            "OW_TEST_TEMP_DIR=${CMAKE_BINARY_DIR}/test_tmp_mp"
-            "OW_ICE_SERVERS="
-        )
-        if(NOT WIN32)
-            list(APPEND _ow_mp_test_env
-                "SDL_VIDEODRIVER=offscreen"
-                "SDL_AUDIODRIVER=dummy"
-            )
-        endif()
-        if(OW_TEST_GAME_DIR)
-            list(APPEND _ow_mp_test_env "OW_TEST_GAME_DIR=${OW_TEST_GAME_DIR}")
-        endif()
-        set_tests_properties(phase4_mp_sync PROPERTIES
-            ENVIRONMENT "${_ow_mp_test_env}"
-        )
+    set(_ow_net_tests lobby_client)
+    if(TARGET ow_net)
+        list(APPEND _ow_net_tests net_session game_net)
     endif()
+    set(_ow_net_env "OW_TEST_TEMP_DIR=${CMAKE_BINARY_DIR}/test_tmp_mp" "OW_ICE_SERVERS=")
+    if(OW_TEST_GAME_DIR)
+        list(APPEND _ow_net_env "OW_TEST_GAME_DIR=${OW_TEST_GAME_DIR}")
+    endif()
+    foreach(_ow_test ${_ow_net_tests})
+        add_executable(test_${_ow_test} tests/phase4/test_${_ow_test}.c)
+        target_link_libraries(test_${_ow_test} PRIVATE ow_standalone_core ow_warnings)
+        add_test(NAME phase4_${_ow_test} COMMAND test_${_ow_test})
+        set_tests_properties(phase4_${_ow_test} PROPERTIES ENVIRONMENT "${_ow_net_env}")
+    endforeach()
 endfunction()
 
 list(APPEND OW_STAGE2_TEST_SETUP ow_stage2_register_mp_dogfood_tests)

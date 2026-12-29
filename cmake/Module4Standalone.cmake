@@ -136,6 +136,7 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
         src/standalone/ow_updater.c
         src/standalone/ow_release_sig.c
         src/standalone/ow_game.c
+        src/standalone/ow_game_net.c
         src/standalone/ow_mcp_server.c
         src/standalone/ow_stage2_stubs.c
         ${OW_STAGE2_STANDALONE_SOURCES}

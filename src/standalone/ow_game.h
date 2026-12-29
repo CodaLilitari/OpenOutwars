@@ -27,6 +27,7 @@ extern "C" {
 typedef struct ow_game ow_game;
 struct ow_shell;
 struct ow_net_session;
+struct ow_game_net;
 struct ow_audio_bridge;
 struct ow_audio_ctx;
 struct ow_render_scene;
@@ -52,9 +53,8 @@ typedef struct ow_game_config {
     int         offscreen;         /* 1 = hidden offscreen GL3/GPU FBO target */
     int         enable_audio;      /* 1 = initialize Phase 3 3D SDL3 audio */
     int         enable_input;      /* 1 = initialize Phase 3 SDL3 input */
-    const char *net_backend;       /* "none" | "loopback" | "webrtc" */
-    const char *net_signal_url;    /* Optional signaling URL for webrtc */
-    const char *net_callsign;      /* Local multiplayer callsign */
+    const char *net_backend;       /* how a network game's machines meet: "webrtc", also for "none", or "loopback" */
+    const char *net_callsign;      /* what the others call him */
     const char *tex_dump_dir;
     const char *tex_pack_dir;
     const char *sfx_dump_dir;
@@ -65,10 +65,12 @@ typedef struct ow_game_config {
     /* Stage 2 additive configuration fields */
     const char *game_iso;          /* Optional read-only ISO 9660 / Joliet .iso/.bin */
     int         enable_shell;      /* 1 = start in Shell UI / First-Run Asset Setup */
-    int         mp_host;           /* 1 = host authoritative MP session */
-    const char *mp_join_url;       /* Optional join URL (direct signal or Dropzone game) */
-    const char *mp_lobby_url;      /* Optional Dropzone lobby base URL */
-    const char *mp_password;       /* Optional MP room password */
+    int         mp_host;           /* 1 = open a waiting room for a network game */
+    const char *mp_join_url;       /* or go into somebody else's */
+    const char *mp_lobby_url;      /* the lobby through which they meet */
+    const char *mp_password;
+    const char *mp_missions_dir;   /* where missions from others go, and where there are some */
+    int32_t     mp_launch;         /* ready at once, and a host launches with so many players. 0 = as he says */
     int32_t     mp_mode;           /* -1 = mission default, else ow_mp_mode (0..5) */
     int32_t     suit_class;        /* -1 = mission default, else ow_suit_class (0..4) */
     int32_t     hud_style;         /* ow_hud_style: 0=auto, 1=classic, 2=enhanced */
@@ -222,6 +224,7 @@ const char              *ow_game_game_dir(const ow_game *game);
 const uint8_t           *ow_game_font_8x8(const ow_game *game, int *out_has_font);
 struct ow_shell         *ow_game_shell(ow_game *game);
 struct ow_net_session   *ow_game_net_session(ow_game *game);
+struct ow_game_net      *ow_game_net_of(ow_game *game); /* ow_game_net.h */
 struct ow_audio_bridge  *ow_game_audio_bridge(ow_game *game);
 /* Borrowed mixer, or NULL without audio. Offscreen games have no device
  * callback and can drain it deterministically with ow_audio_mix_frames. */
@@ -246,15 +249,6 @@ struct ow_classic *ow_game_hard_view(ow_game *game, uint64_t water_time_us);
 int  ow_game_capture_frame(ow_game *game, const char *out_png,
                            int32_t visual_mode, int32_t width, int32_t height,
                            ow_capture_receipt *out_receipt);
-
-/* Networking helpers (none / loopback / webrtc / OWP2 session). */
-int  ow_game_net_host(ow_game *game, const char *mission, uint8_t mp_mode,
-                      const char *lobby_url, const char *session_name,
-                      const char *password);
-int  ow_game_net_connect(ow_game *game, const char *signal_url, const char *callsign,
-                         const char *password);
-void ow_game_net_disconnect(ow_game *game);
-int  ow_game_net_is_connected(const ow_game *game);
 
 /* Utility: parse visual mode ("classic_sw"|"classic", "classic_d3d"|"classic_filtered", "enhanced"),
  * detail level ("0"|"low", "1"|"medium", "2"|"high") and HUD style ("auto", "classic", "enhanced"). */

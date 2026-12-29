@@ -65,9 +65,11 @@ typedef struct ow_peer_message {
 #define OW_PEER_LOOKS_TEAM(looks)      ((int32_t)((looks) >> 30))
 
 /* What the host has chosen, bits of the word of rules. The low ones are numbers: one that goes with the
- * mission's sky (0 to 7), the minutes that it lasts (8 to 15) and the points in tens that end it (16 to 26).
- * A mission has its own idea of the others (its options, docs/data-files.md). Bit 29 says that anybody may
- * come, and nothing in a mission asks for it. */
+ * mission's sky (0 to 7), the minutes that it lasts and the points in tens that end it. A mission has its own
+ * idea of the others (its options, docs/data-files.md). Bit 29 says that anybody may come, and nothing in a
+ * mission asks for it. */
+#define OW_PEER_RULE_MINUTES   8  /* eight bits, */
+#define OW_PEER_RULE_POINTS    16 /* and eleven */
 #define OW_PEER_RULE_COME_BACK 27 /* whoever dies comes back */
 #define OW_PEER_RULE_PICKUPS   28 /* and so does whatever somebody has taken */
 #define OW_PEER_RULE_RADAR     30 /* the radar shows the others, */

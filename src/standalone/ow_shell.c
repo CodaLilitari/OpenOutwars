@@ -28,7 +28,7 @@
 #include "standalone/ow_combat.h"
 #include "standalone/ow_cinema.h"
 #include "standalone/ow_game.h"
-#include "standalone/ow_net_proto.h"
+#include "standalone/ow_game_net.h"
 #include "standalone/ow_spt_runtime.h"
 #include "standalone/ow_updater.h"
 #include "vfs/ow_asset_setup.h"
@@ -1364,7 +1364,6 @@ static void sh_execute_item(ow_shell *sh, ow_game *game, int32_t idx, int dir)
                                  "OpenOutwars Dropzone", NULL) == 0) {
                 snprintf(sh->status_msg, sizeof(sh->status_msg), "Hosting %s (%s)",
                          map, k_mp_mode_names[sh->skirmish_mode % 6u]);
-                sh_launch_mission(sh, game, map, 1);
             } else {
                 snprintf(sh->status_msg, sizeof(sh->status_msg),
                          "Host unavailable (net backend offline or Stage 2 MP not linked).");
@@ -2542,9 +2541,7 @@ int ow_shell_handle_event(ow_shell *shell, struct ow_game *game,
                 if (ev->dik_code == OW_DIK_RETURN || ev->dik_code == OW_DIK_NUMPADENTER) {
                     if (shell->chat_draft[0] != '\0') {
                         ow_shell_push_chat(shell, shell->save.profile_name, shell->chat_draft, 0);
-                        if (game != NULL && ow_game_net_session(game) != NULL) {
-                            (void)ow_net_session_send_chat(ow_game_net_session(game), shell->chat_draft);
-                        }
+                        if (game != NULL) (void)ow_net_session_say(ow_game_net_session(game), shell->chat_draft, 0);
                     }
                     shell->chat_draft[0] = '\0';
                     shell->chat_open     = 0;

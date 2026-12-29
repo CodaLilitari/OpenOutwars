@@ -6,7 +6,7 @@
 #include "standalone/ow_classic.h"
 #include "standalone/ow_combat.h"
 #include "standalone/ow_dpc_walk.h"
-#include "standalone/ow_net_proto.h"
+#include "standalone/ow_game_net.h"
 #include "standalone/ow_render_scene.h"
 #include "standalone/ow_shell.h"
 #include "standalone/ow_campaign.h"
@@ -55,10 +55,6 @@ struct ow_game {
     char               game_iso[OW_PHASE3_PATH_CAP];
     char               overlay_dir[OW_PHASE3_PATH_CAP];
     char               renderer_pref[32];
-    char               net_backend[32];
-    char               net_signal_url[OW_PHASE3_PATH_CAP];
-    char               net_lobby_url[OW_PHASE3_PATH_CAP];
-    char               net_callsign[64];
     char               tex_dump_dir[OW_PHASE3_PATH_CAP];
     char               tex_pack_dir[OW_PHASE3_PATH_CAP];
     char               sfx_dump_dir[OW_PHASE3_PATH_CAP];
@@ -132,7 +128,7 @@ struct ow_game {
     ow_audio_bridge   *audio_bridge;
     ow_shell          *shell;
     ow_hud            *hud;
-    ow_net_session    *net_session;
+    ow_game_net        net;
     ow_updater        *updater;
 
 #if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
@@ -146,10 +142,6 @@ struct ow_game {
 #endif
 #if defined(OW_STANDALONE_HAVE_INPUT) && OW_STANDALONE_HAVE_INPUT
     ow_input_ctx      *input;
-#endif
-#if defined(OW_STANDALONE_HAVE_NET) && OW_STANDALONE_HAVE_NET
-    ow_net_transport  *net;
-    int                net_connected;
 #endif
 };
 
@@ -1091,10 +1083,6 @@ int ow_game_create(const ow_game_config *cfg, ow_game **out_game)
     ow_game_set_controls(g, &local_cfg.controls);
     resolve_visual_switches(local_cfg.visual_mode, local_cfg.width, local_cfg.height, &g->visual);
     copy_str(g->renderer_pref, sizeof(g->renderer_pref), local_cfg.renderer_name ? local_cfg.renderer_name : "gl3");
-    copy_str(g->net_backend, sizeof(g->net_backend), local_cfg.net_backend ? local_cfg.net_backend : "none");
-    copy_str(g->net_signal_url, sizeof(g->net_signal_url), local_cfg.net_signal_url);
-    copy_str(g->net_lobby_url, sizeof(g->net_lobby_url), local_cfg.mp_lobby_url);
-    copy_str(g->net_callsign, sizeof(g->net_callsign), local_cfg.net_callsign ? local_cfg.net_callsign : "Pilot");
     copy_str(g->tex_dump_dir, sizeof(g->tex_dump_dir), local_cfg.tex_dump_dir);
     copy_str(g->tex_pack_dir, sizeof(g->tex_pack_dir), local_cfg.tex_pack_dir);
     copy_str(g->sfx_dump_dir, sizeof(g->sfx_dump_dir), local_cfg.sfx_dump_dir);
@@ -1152,26 +1140,6 @@ int ow_game_create(const ow_game_config *cfg, ow_game **out_game)
     }
 #endif
 
-#if defined(OW_STANDALONE_HAVE_NET) && OW_STANDALONE_HAVE_NET
-    {
-        ow_net_config ncfg;
-        ow_net_config_defaults(&ncfg);
-        ncfg.local_callsign = g->net_callsign;
-        ncfg.signal_url     = g->net_signal_url[0] ? g->net_signal_url : NULL;
-
-        if (ci_eq(g->net_backend, "webrtc")) {
-            g->net = ow_net_create_webrtc();
-        } else if (ci_eq(g->net_backend, "loopback")) {
-            g->net = ow_net_create_loopback();
-        } else {
-            g->net = ow_net_create_none();
-        }
-        if (g->net != NULL) {
-            (void)ow_net_init(g->net, &ncfg);
-        }
-    }
-#endif
-
     /* Initialize optional Stage 2 subsystems (no-ops in Wave 0 stubs). */
     (void)ow_render_scene_init(&g->render_scene, g->vfs, &g->archives);
     (void)ow_audio_bridge_init(&g->audio_bridge);
@@ -1191,8 +1159,7 @@ int ow_game_create(const ow_game_config *cfg, ow_game **out_game)
             }
         }
     }
-    (void)ow_net_session_create(&g->net_session);
-    g->sim.net_ctx = g->net_session;
+    ow_game_net_open(&g->net, &local_cfg);
 
     /* Non-blocking background GitHub Release check ONLY in interactive desktop non-headless/non-offline mode.
      * Android (OutwarsActivity.java) and WebAssembly (web/app.js) drive checks via their platform HTTPS bridges. */
@@ -1220,10 +1187,7 @@ void ow_game_destroy(ow_game *g)
         ow_updater_destroy(g->updater);
         g->updater = NULL;
     }
-    if (g->net_session != NULL) {
-        ow_net_session_destroy(g->net_session);
-        g->net_session = NULL;
-    }
+    ow_game_net_close(&g->net);
     if (g->shell != NULL) {
         ow_shell_shutdown(g->shell);
         g->shell = NULL;
@@ -1245,13 +1209,6 @@ void ow_game_destroy(ow_game *g)
         g->render_scene = NULL;
     }
 
-#if defined(OW_STANDALONE_HAVE_NET) && OW_STANDALONE_HAVE_NET
-    if (g->net != NULL) {
-        ow_net_shutdown(g->net);
-        ow_net_destroy(g->net);
-        g->net = NULL;
-    }
-#endif
 #if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
     if (g->audio != NULL) {
         ow_audio_destroy(g->audio);
@@ -1560,7 +1517,6 @@ static int game_load_mission(ow_game *game, const char *mission_name,
     game->classic = game->sim.has_dpc ? ow_classic_new() : NULL;
     if (game->classic != NULL) ow_classic_watch(game->classic, &game->sim);
     game_software_settings(game);
-    game->sim.net_ctx = game->net_session;
     { /* when it is over depends on how long it is */
         const int32_t track = ow_music_whole_track(&game->sim);
         uint8_t *ogg        = NULL;
@@ -1660,7 +1616,7 @@ int ow_game_step(ow_game *game, uint32_t dt_ms)
 
 int ow_game_step_us(ow_game *game, uint32_t dt_us)
 {
-    int shell_active, menu;
+    int shell_active, menu, net;
     int shell_blocks_sim = 0;
     uint32_t dt_ms;
 
@@ -1686,6 +1642,11 @@ int ow_game_step_us(ow_game *game, uint32_t dt_us)
         shell_blocks_sim |= ow_shell_get_screen(game->shell) != OW_SHELL_IN_GAME;
     }
 
+    /* What the other machines have to say, and the mission when the host has launched one */
+    net = ow_game_net_step(game, &game->net, dt_ms);
+    if (net == OW_GAME_NET_WAITS) shell_blocks_sim = 1;
+    else if (net == OW_GAME_NET_GOES_ON) shell_blocks_sim = 0;
+
     /* A mission goes on until its end has come (ow_sim_ends). */
     if (game->sim.loaded && !shell_blocks_sim &&
         (!shell_active || game->sim.ended == OW_MISSION_RUNNING)) {
@@ -1698,10 +1659,7 @@ int ow_game_step_us(ow_game *game, uint32_t dt_us)
             ow_sim_step_us(&game->sim, dt_us);
     }
 
-    if (game->net_session != NULL &&
-        ow_net_session_get_role(game->net_session) != OW_NET_ROLE_OFFLINE) {
-        (void)ow_net_session_step(game->net_session, &game->sim, dt_ms);
-    }
+    if (net == OW_GAME_NET_GOES_ON) ow_net_session_sends(game->net.session, &game->sim);
 
     menu = ow_shell_music(game->shell);
     if (menu != OW_MUSIC_NOT_YET) ow_music_menu(&game->sim, menu);
@@ -1718,26 +1676,6 @@ int ow_game_step_us(ow_game *game, uint32_t dt_us)
         ow_audio_bridge_menu(game->audio_bridge, &game->sim, NULL, dt_ms);
     } else if (game->audio_bridge != NULL && game->sim.loaded && !game->audio_muted) {
         (void)ow_audio_bridge_sync(game->audio_bridge, &game->sim, NULL, dt_ms);
-    }
-#endif
-
-#if defined(OW_STANDALONE_HAVE_NET) && OW_STANDALONE_HAVE_NET
-    if (game->net != NULL) {
-        ow_net_event evs[8];
-        uint32_t n = ow_net_poll(game->net, evs, 8u);
-        uint32_t ei;
-        for (ei = 0u; ei < n; ei++) {
-            if (evs[ei].type == OW_NET_EVT_PEER_JOIN) {
-                game->net_connected = 1;
-            } else if (evs[ei].type == OW_NET_EVT_DISCONNECTED) {
-                game->net_connected = 0;
-            }
-        }
-        if (ow_net_local_peer_id(game->net) == OW_NET_PEER_NONE) {
-            game->net_connected = 0;
-        } else {
-            game->net_connected = 1;
-        }
     }
 #endif
 
@@ -2222,7 +2160,12 @@ struct ow_shell *ow_game_shell(ow_game *game)
 
 struct ow_net_session *ow_game_net_session(ow_game *game)
 {
-    return (game != NULL) ? game->net_session : NULL;
+    return (game != NULL) ? game->net.session : NULL;
+}
+
+struct ow_game_net *ow_game_net_of(ow_game *game)
+{
+    return (game != NULL) ? &game->net : NULL;
 }
 
 struct ow_audio_ctx *ow_game_audio(ow_game *game)
@@ -2374,117 +2317,5 @@ restore:
 #else
     (void)game; (void)out_png; (void)visual_mode; (void)width; (void)height; (void)out_receipt;
     return -1;
-#endif
-}
-
-int ow_game_net_host(ow_game *game, const char *mission, uint8_t mp_mode,
-                     const char *lobby_url, const char *session_name,
-                     const char *password)
-{
-    ow_net_session_config scfg;
-    if (game == NULL || game->net_session == NULL) {
-        return -1;
-    }
-    ow_net_session_config_defaults(&scfg);
-    scfg.backend      = (game->net_backend[0] != '\0' && !ci_eq(game->net_backend, "none"))
-                      ? game->net_backend : "webrtc";
-    scfg.lobby_url    = (lobby_url != NULL && lobby_url[0] != '\0')
-                      ? lobby_url : (game->net_lobby_url[0] ? game->net_lobby_url : NULL);
-    scfg.callsign     = game->net_callsign;
-    scfg.session_name = (session_name != NULL && session_name[0] != '\0') ? session_name : "OpenOutwars Match";
-    scfg.mission      = (mission != NULL && mission[0] != '\0') ? mission : game->sim.mission_name;
-    scfg.password     = password;
-    scfg.mp_mode      = mp_mode;
-    scfg.seed         = game->sim.seed ? game->sim.seed : 1u;
-    return ow_net_session_host(game->net_session, &game->sim, &scfg);
-}
-
-int ow_game_net_connect(ow_game *game, const char *signal_url, const char *callsign,
-                        const char *password)
-{
-#if defined(OW_STAGE2_HAVE_MP_PROTO) && OW_STAGE2_HAVE_MP_PROTO
-    if (game != NULL && game->net_session != NULL && signal_url != NULL && signal_url[0] != '\0') {
-        ow_net_session_config scfg;
-        ow_net_session_config_defaults(&scfg);
-        scfg.backend    = "webrtc";
-        scfg.signal_url = signal_url;
-        scfg.lobby_url  = game->net_lobby_url[0] ? game->net_lobby_url : NULL;
-        scfg.callsign   = (callsign != NULL && callsign[0] != '\0') ? callsign : game->net_callsign;
-        scfg.password   = password;
-        return ow_net_session_join(game->net_session, &game->sim, &scfg);
-    }
-#endif
-#if defined(OW_STANDALONE_HAVE_NET) && OW_STANDALONE_HAVE_NET
-    ow_net_session_desc desc;
-    int rc;
-
-    if (game == NULL || signal_url == NULL || signal_url[0] == '\0') {
-        return -1;
-    }
-    if (game->net != NULL) {
-        ow_net_shutdown(game->net);
-        ow_net_destroy(game->net);
-        game->net = NULL;
-    }
-    game->net = ow_net_create_webrtc();
-    if (game->net == NULL) return -1;
-
-    {
-        ow_net_config ncfg;
-        ow_net_config_defaults(&ncfg);
-        ncfg.local_callsign = (callsign != NULL && callsign[0] != '\0') ? callsign : game->net_callsign;
-        ncfg.signal_url     = signal_url;
-        if (ow_net_init(game->net, &ncfg) != OW_NET_OK) {
-            return -1;
-        }
-    }
-    ow_net_session_desc_defaults(&desc);
-    if (password != NULL) {
-        copy_str(desc.password, sizeof(desc.password), password);
-    }
-    rc = ow_net_join(game->net, signal_url, &desc);
-    if (rc == OW_NET_OK) {
-        /* For async transports (e.g. browser WebRTC), local_peer_id stays
-         * OW_NET_PEER_NONE until both DataChannels open and handshake completes. */
-        game->net_connected = (ow_net_local_peer_id(game->net) != OW_NET_PEER_NONE) ? 1 : 0;
-        return 0;
-    }
-    game->net_connected = 0;
-    return rc;
-#else
-    (void)game; (void)signal_url; (void)callsign; (void)password;
-    return -1;
-#endif
-}
-
-void ow_game_net_disconnect(ow_game *game)
-{
-    if (game != NULL && game->net_session != NULL) {
-        ow_net_session_disconnect(game->net_session);
-        game->sim.mp_client = 0u;
-    }
-#if defined(OW_STANDALONE_HAVE_NET) && OW_STANDALONE_HAVE_NET
-    if (game != NULL && game->net != NULL) {
-        ow_net_leave(game->net);
-        game->net_connected = 0;
-    }
-#else
-    (void)game;
-#endif
-}
-
-int ow_game_net_is_connected(const ow_game *game)
-{
-    if (game != NULL && game->net_session != NULL && ow_net_session_is_connected(game->net_session)) {
-        return 1;
-    }
-#if defined(OW_STANDALONE_HAVE_NET) && OW_STANDALONE_HAVE_NET
-    if (game == NULL || game->net == NULL) {
-        return 0;
-    }
-    return (ow_net_local_peer_id(game->net) != OW_NET_PEER_NONE) ? 1 : 0;
-#else
-    (void)game;
-    return 0;
 #endif
 }

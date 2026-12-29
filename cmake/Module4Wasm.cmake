@@ -72,6 +72,7 @@ if(EMSCRIPTEN AND OW_ENABLE_WASM)
         src/standalone/ow_updater.c
         src/standalone/ow_release_sig.c
         src/standalone/ow_game.c
+        src/standalone/ow_game_net.c
         src/standalone/ow_stage2_stubs.c
         src/wasm/ow_wasm_window.c
         src/wasm/ow_wasm_tex_cache.c

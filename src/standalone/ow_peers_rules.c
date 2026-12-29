@@ -720,7 +720,7 @@ void peers_rules_event(ow_sim *sim, int slot, uint8_t sort, const int32_t v[4])
 void peers_rules_begin(ow_sim *sim)
 {
     ow_peers *ps = sim->peers;
-    const int32_t minutes = (int32_t)(ps->set.rules >> 8 & 0xFFu);
+    const int32_t minutes = (int32_t)(ps->set.rules >> OW_PEER_RULE_MINUTES & 0xFFu);
     int i;
     for (i = 0; i < OW_PEERS; i++) {
         ps->victim[i] = ps->set.has_victims ? ps->set.victim[i] : -1;
@@ -880,7 +880,7 @@ static void rules_limits(ow_sim *sim)
 {
     ow_peers *ps = sim->peers;
     const int own = ps->set.own, mode = ps->set.mode;
-    const int32_t most = (int32_t)(ps->set.rules >> 16 & 0x7FFu) * 10; /* 0x455790 */
+    const int32_t most = (int32_t)(ps->set.rules >> OW_PEER_RULE_POINTS & 0x7FFu) * 10; /* 0x455790 */
     char points[12];
     int i;
     if (ps->limit_us > 0 && ps->over[own] == 0 && sim->countdown_remaining_us < 1000000) { /* 0x4347AC */

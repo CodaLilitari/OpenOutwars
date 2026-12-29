@@ -6,6 +6,7 @@
 
 #include "standalone/ow_frame_timer.h"
 #include "standalone/ow_game.h"
+#include "standalone/ow_game_net.h"
 #include "standalone/ow_mcp_server.h"
 #include "standalone/ow_replay.h"
 #include "standalone/ow_trace_replay.h"
@@ -20,9 +21,17 @@
 #include <string.h>
 
 #if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
 #  include <io.h>
 #  define ow_stdin_isatty() _isatty(_fileno(stdin))
 #else
+#  include <time.h>
 #  include <unistd.h>
 #  define ow_stdin_isatty() isatty(fileno(stdin))
 #endif
@@ -40,6 +49,18 @@ static int cli_ci_eq(const char *a, const char *b)
         b++;
     }
     return *a == '\0' && *b == '\0';
+}
+
+static void wait_ms(uint32_t ms)
+{
+#if defined(_WIN32)
+    Sleep(ms);
+#else
+    struct timespec ts;
+    ts.tv_sec  = (time_t)(ms / 1000u);
+    ts.tv_nsec = (long)(ms % 1000u) * 1000000L;
+    (void)nanosleep(&ts, NULL);
+#endif
 }
 
 static int parse_mp_mode_str(const char *s, int32_t *out_mode)
@@ -79,11 +100,13 @@ static void print_usage(FILE *fp)
         "  --shell                  Launch into front-end Shell UI / First-Run Asset Setup\n"
         "  --suit <0..4|name>       Override marine suit (infantry|scout|combat|assault|dreadnaut)\n"
         "  --mp-mode <0..5|name>    Override MP mode (ffa|assassin|smear|team|ctf|rugby)\n"
-        "  --host                   Host authoritative OWP2 multiplayer match\n"
-        "  --join <url>             Join OWP2 multiplayer match (direct signal or Dropzone URL)\n"
-        "  --lobby <url>            Dropzone lobby server base URL\n"
-        "  --callsign <name>        Multiplayer pilot callsign (default: Pilot)\n"
-        "  --password <pw>          Optional multiplayer session password\n"
+        "  --host                   Open a waiting room for a network game (--mission, --mp-mode)\n"
+        "  --join <url>             Go into somebody else's (his address, or the lobby's for his game)\n"
+        "  --lobby <url>            The lobby that shows the game, and through which they meet\n"
+        "  --callsign <name>        What the others call you (default: Pilot)\n"
+        "  --password <pw>          For the waiting room\n"
+        "  --launch <n>             Be ready at once, and as the host launch with n players\n"
+        "  --missions-dir <dir>     Where missions from others go, and yours are that others can get\n"
         "  --renderer <name>        gl3 | sdl3gpu | none (default: gl3)\n"
         "  --visual-mode <mode>     classic_sw | classic_d3d | enhanced (default: classic_d3d)\n"
         "  --detail <0..2|name>     Detail level: low(0) | medium(1) | high(2) (default: high)\n"
@@ -109,8 +132,7 @@ static void print_usage(FILE *fp)
         "  --trace-continuous       Use only the first tick's RNG seed and check every next start\n"
         "  --trace-dump <f.owtr>    With --replay-trace, write the standalone's own frames as OWTR v1\n"
         "  --capture-png <out.png>  Capture final frame offscreen to PNG + print SHA-256 (also after a replay)\n"
-        "  --net <backend>          none | loopback | webrtc (default: none)\n"
-        "  --signal <url>           WebRTC signaling endpoint (host:port or http://...)\n"
+        "  --net <backend>          How the machines of a network game meet: webrtc (default) | loopback\n"
         "  --tex-pack <dir>         HD texture pack directory (<sha256>.png)\n"
         "  --sfx-pack <dir>         HD sound pack directory (<sha256>.wav)\n"
         "  --limit-mix              Protect overlapping sounds from clipping (+3.1 ms)\n"
@@ -389,6 +411,10 @@ int main(int argc, char **argv)
             cfg.net_callsign = argv[++i];
         } else if (strcmp(a, "--password") == 0 && i + 1 < argc) {
             cfg.mp_password = argv[++i];
+        } else if (strcmp(a, "--launch") == 0 && i + 1 < argc) {
+            cfg.mp_launch = atoi(argv[++i]);
+        } else if (strcmp(a, "--missions-dir") == 0 && i + 1 < argc) {
+            cfg.mp_missions_dir = argv[++i];
         } else if (strcmp(a, "--renderer") == 0 && i + 1 < argc) {
             cfg.renderer_name = argv[++i];
             renderer_explicit = 1;
@@ -483,8 +509,6 @@ int main(int argc, char **argv)
             capture_png = argv[++i];
         } else if (strcmp(a, "--net") == 0 && i + 1 < argc) {
             cfg.net_backend = argv[++i];
-        } else if (strcmp(a, "--signal") == 0 && i + 1 < argc) {
-            cfg.net_signal_url = argv[++i];
         } else if (strcmp(a, "--tex-pack") == 0 && i + 1 < argc) {
             cfg.tex_pack_dir = argv[++i];
         } else if (strcmp(a, "--sfx-pack") == 0 && i + 1 < argc) {
@@ -570,7 +594,8 @@ int main(int argc, char **argv)
     if (json_control) {
         ow_mcp_server *srv;
         if (cfg.game_dir != NULL || cfg.game_iso != NULL) {
-            if (ow_game_create(&cfg, &game) != 0) {
+            if ((cfg.mp_host || cfg.mp_join_url != NULL) && !cfg.headless) cfg.enable_shell = 1; /* it has the waiting room */
+    if (ow_game_create(&cfg, &game) != 0) {
                 fprintf(stderr, "openoutwars: failed to initialize game assets\n");
                 return 1;
             }
@@ -625,8 +650,10 @@ int main(int argc, char **argv)
         ow_game_set_camera_override(game, cam_eye, cam_target, NULL);
     }
 
-    if (!cfg.enable_shell || mission_explicit || replay_path != NULL || trace_loaded ||
-        cfg.headless || cfg.mp_host || cfg.mp_join_url != NULL) {
+    if (cfg.mp_host && !mission_explicit) mission_name = "rag2m"; /* Mik01 is for one */
+    if (cfg.mp_host || cfg.mp_join_url != NULL) {
+        /* The mission is loaded when the host launches it. */
+    } else if (!cfg.enable_shell || mission_explicit || replay_path != NULL || trace_loaded || cfg.headless) {
         if (ow_game_load_mission(game, mission_name, mission_file, seed) != 0) {
             fprintf(stderr, "openoutwars: failed to load mission '%s'\n",
                     mission_file ? mission_file : mission_name);
@@ -637,18 +664,17 @@ int main(int argc, char **argv)
     }
 
     if (cfg.mp_host) {
-        uint8_t mode = (cfg.mp_mode >= 0 && cfg.mp_mode <= 5)
-                     ? (uint8_t)cfg.mp_mode : ow_game_sim_const(game)->mp_mode;
-        if (ow_game_net_host(game, mission_name, mode, cfg.mp_lobby_url,
-                             NULL, cfg.mp_password) != 0) {
-            fprintf(stderr, "openoutwars: failed to host multiplayer session\n");
+        if (ow_game_net_host(game, mission_name, cfg.mp_mode, NULL, NULL, cfg.mp_password) != 0) {
+            fprintf(stderr, "openoutwars: cannot host '%s' as a network game\n", mission_name);
             ow_game_destroy(game);
             return 1;
         }
+        printf("HOSTING mission=%s at=%s\n", mission_name, ow_net_session_signal_url(ow_game_net_session(game)));
+        fflush(stdout);
     } else if (cfg.mp_join_url != NULL) {
         if (ow_game_net_connect(game, cfg.mp_join_url, cfg.net_callsign,
                                 cfg.mp_password) != 0) {
-            fprintf(stderr, "openoutwars: failed to join '%s'\n", cfg.mp_join_url);
+            fprintf(stderr, "openoutwars: cannot join '%s'\n", cfg.mp_join_url);
             ow_game_destroy(game);
             return 1;
         }
@@ -736,6 +762,11 @@ int main(int argc, char **argv)
         const ow_sim *sim = ow_game_sim_const(game);
         for (f = 0u; f < limit; f++) {
             (void)ow_game_step(game, dt_ms);
+            if (cfg.mp_host || cfg.mp_join_url != NULL) wait_ms(dt_ms); /* the others have a clock */
+        }
+        if (cfg.mp_host || cfg.mp_join_url != NULL) {
+            static char net[16384];
+            if (ow_game_net_json(game, net, sizeof(net)) > 0) printf("NETGAME %s\n", net);
         }
         ow_sim_compute_state_hash(sim, hash);
         printf("HEADLESS mission=%s seed=%u frames=%lu result=%d pos=(%d,%d,%d) triggers=%u hash=%s\n",
