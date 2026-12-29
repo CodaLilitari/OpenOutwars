@@ -702,6 +702,13 @@ int ow_render_scene_draw_picture(ow_render_scene *scene, struct ow_classic *pict
     return 0;
 }
 
+int ow_render_scene_draw_hard(ow_render_scene *scene, struct ow_classic *picture, ow_sim *sim,
+                              ow_renderer *ren, float fog_end, int down, int rows)
+{
+    (void)scene; (void)picture; (void)sim; (void)ren; (void)fog_end; (void)down; (void)rows;
+    return 0;
+}
+
 int ow_render_scene_draw_frame(ow_render_scene *scene, const ow_sim *sim,
                                ow_renderer *ren, const ow_camera *cam,
                                uint32_t dt_ms)

@@ -73,6 +73,7 @@ if(EMSCRIPTEN AND OW_ENABLE_WASM)
         src/standalone/ow_stage2_stubs.c
         src/wasm/ow_wasm_window.c
         src/wasm/ow_wasm_tex_cache.c
+        src/renderer/ow_tex_dots.c
         src/wasm/ow_net_webrtc_wasm.c
         src/wasm/ow_wasm_main.c
         ${OW_STAGE2_WASM_SOURCES}

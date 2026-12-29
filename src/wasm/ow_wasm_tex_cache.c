@@ -60,10 +60,10 @@ void ow_tex_compute_hash(const ow_p3_tex_desc *tex, char out_hex[OW_SHA256_HEX_S
     uint8_t digest[OW_SHA256_DIGEST_SIZE];
 
     if (tex == NULL || out_hex == NULL) return;
-    ow_tex_decode_palette(tex->palette, tex->is_565, tex->see_through, lut);
+    ow_tex_decode_palette(tex->palette, tex->is_565, tex->see_through & ~OW_TEX_CARD, lut);
     wr_le32(hdr + 0u, tex->width);
     wr_le32(hdr + 4u, tex->height);
-    wr_le32(hdr + 8u, tex->see_through ? 1u : 0u);
+    wr_le32(hdr + 8u, tex->see_through & ~OW_TEX_CARD ? 1u : 0u);
 
     ow_sha256_init(&ctx);
     ow_sha256_update(&ctx, hdr, sizeof(hdr));
@@ -135,9 +135,8 @@ void ow_tex_cache_clear(ow_tex_cache *cache)
 int ow_tex_cache_resolve(ow_tex_cache *cache, uint32_t slot,
                          const ow_p3_tex_desc *tex, ow_tex_resolved *out_res)
 {
-    uint8_t lut[256 * 4];
     uint8_t *rgba;
-    size_t npix, i;
+    size_t npix;
     ow_tex_slot_info *si;
 
     if (cache == NULL || slot >= OW_RENDERER_MAX_TEXTURES ||
@@ -150,11 +149,7 @@ int ow_tex_cache_resolve(ow_tex_cache *cache, uint32_t slot,
     rgba = (uint8_t *)malloc(npix * 4u);
     if (rgba == NULL) return -1;
 
-    ow_tex_decode_palette(tex->palette, tex->is_565, tex->see_through, lut);
-    for (i = 0u; i < npix; i++) {
-        uint8_t idx = tex->pixels[i];
-        memcpy(rgba + i * 4u, lut + (size_t)idx * 4u, 4u);
-    }
+    ow_tex_rgba(tex, rgba);
 
     ow_tex_compute_hash(tex, out_res->sha256_hex);
     out_res->rgba              = rgba;
@@ -162,7 +157,7 @@ int ow_tex_cache_resolve(ow_tex_cache *cache, uint32_t slot,
     out_res->height            = tex->height;
     out_res->orig_width        = tex->width;
     out_res->orig_height       = tex->height;
-    out_res->see_through       = tex->see_through;
+    out_res->see_through       = tex->see_through & ~OW_TEX_CARD ? 1u : 0u;
     out_res->flag_80           = tex->flag_80;
     out_res->is_hd_replacement = 0;
 
@@ -173,7 +168,7 @@ int ow_tex_cache_resolve(ow_tex_cache *cache, uint32_t slot,
     si->orig_height       = tex->height;
     si->active_width      = tex->width;
     si->active_height     = tex->height;
-    si->see_through       = tex->see_through;
+    si->see_through       = out_res->see_through;
     si->flag_40           = tex->flag_40;
     si->flag_80           = tex->flag_80;
     si->is_hd_replacement = 0;

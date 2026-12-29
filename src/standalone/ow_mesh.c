@@ -58,6 +58,8 @@ typedef struct work {
     int32_t              textures; /* the number of the file's first one */
     int32_t              texture;
     uint32_t             colour;
+    int                  through; /* +0x78: a card lets what is behind it through, */
+    int                  mode;    /* +0xB8: in this way */
 } work;
 
 /* ---- the file ------------------------------------------------------------- */
@@ -337,7 +339,7 @@ static int mh_clip(work *w, int plane)
             made = &w->pool[w->used++];
             part = before < 0.0f ? (float)(here / ((double)here - before)) : (float)(before / ((double)before - here));
             for (j = 0; j < 3; j++) made->p[j] = (float)(((double)out->p[j] - in->p[j]) * part + in->p[j]);
-            if (w->f->clip_extents)
+            if (w->f->clip_extents || w->f->hard)
                 for (j = 0; j < 2; j++)
                     made->uv[j] = (float)(((double)out->uv[j] - in->uv[j]) * part + in->uv[j]);
             w->list[w->count++] = made;
@@ -570,6 +572,66 @@ static int mh_cut(work *w, int count, int planes)
     return 1;
 }
 
+/* 0x4D7950: the same for a card. The program has its display's size less a
+ * tenth of a dot as the edge, and lets a texture with holes begin and end in
+ * the middle of its first and last dots, so that nothing of the other side
+ * comes in where the card mixes them. */
+static void mh_hard(const work *w, ow_hard_poly *p)
+{
+    static const float EDGE[2] = {639.9f, 479.9f};
+    const ow_mesh_texture *t = (w->flags & OW_POLY_TEXTURED) != 0u ? &w->f->textures[w->texture] : NULL;
+    float scale[2] = {0.0f, 0.0f}, bias[2] = {0.0f, 0.0f};
+    int i, j;
+    p->count = w->count;
+    p->texture = t != NULL ? w->texture : -1;
+    p->foggy = (w->flags & OW_POLY_CLEAR) == 0u;
+    p->mode = (uint8_t)(w->through ? w->mode : t != NULL && t->keyed ? OW_HARD_HOLES : OW_HARD_SOLID);
+    for (j = 0; j < 2 && t != NULL; j++) {
+        const double size = j != 0 ? t->picture.height : t->picture.width;
+        if (t->keyed && !t->rough) {
+            const double by = 1.0 / size;
+            bias[j] = (float)(0.5 * by);
+            scale[j] = (float)((size - 1.0) * by / (size * 4096.0));
+        } else {
+            scale[j] = (float)(1.0 / (size * 4096.0));
+        }
+    }
+    for (i = 0; i < w->count; i++) {
+        const corner *c = w->list[i];
+        ow_hard_corner *out = &p->corners[i];
+        float at[2], clear;
+        for (j = 0; j < 2; j++) {
+            /* 0x4C576C, 0x4C56B0: whole dots here, and for the software renderer 32nds with an edge */
+            const double wide = (w->f->scale[j] + 0.5) / 32.0, middle = (w->f->centre[j] - 512.0) / 32.0;
+            at[j] = (float)((double)c->p[j] * wide * c->near + middle);
+            if (at[j] < 0.0f) at[j] = 0.0f;
+            if (at[j] > EDGE[j]) at[j] = EDGE[j];
+            out->uv[j] = t != NULL ? (float)((double)c->uv[j] * scale[j] + bias[j]) : 0.0f;
+        }
+        out->x = at[0];
+        out->y = at[1];
+        out->z = c->p[2];
+        out->rhw = c->near;
+        clear = (float)(255.0 - (double)c->p[2] * 255.0 / w->range);
+        out->clear = !p->foggy || clear > 255.0f ? 0xFF000000u : clear > 0.0f ? (uint32_t)(int32_t)clear << 24 : 0u;
+        out->colour = (w->flags & OW_POLY_SHADOW) != 0u ? 0x3C000000u
+                    : t != NULL ? (w->through ? 0xC0FFFFFFu : 0xFFFFFFFFu)
+                                : w->colour | (w->through ? 0x80000000u : 0xFF000000u);
+    }
+}
+
+/* So many as there are polygons */
+static int mh_more(void **all, uint32_t *room, uint32_t wanted, size_t size)
+{
+    void *more;
+    if (wanted <= *room) return 1;
+    more = realloc(*all, wanted * size);
+    if (more == NULL) return 0;
+    *all = more;
+    *room = wanted;
+    return 1;
+}
+
 /* It goes to the end of the list. 0 without memory. */
 static int mh_give(work *w, int32_t depth, int given, ow_mesh_list *list)
 {
@@ -578,17 +640,22 @@ static int mh_give(work *w, int32_t depth, int given, ow_mesh_list *list)
     if (w->count > OW_POLY_CORNERS) return 1;
     if (!mh_room(list)) return 0;
     if (w->f->clip_extents) {
-        if (list->count >= list->face_room) {
-            ow_mesh_face *faces = realloc(list->faces, list->room * sizeof *faces);
-            if (faces == NULL) return 0;
-            list->faces = faces;
-            list->face_room = list->room;
-        }
+        void *faces = list->faces;
+        const int good = mh_more(&faces, &list->face_room, list->room, sizeof *list->faces);
+        list->faces = faces;
+        if (!good) return 0;
         for (i = 0; i < w->count; i++) {
             ow_mesh_vertex *v = &list->faces[list->count].vertices[i];
             memcpy(v->p, w->list[i]->p, sizeof v->p);
             memcpy(v->uv, w->list[i]->uv, sizeof v->uv);
         }
+    }
+    if (w->f->hard) {
+        void *hard = list->hard;
+        const int good = mh_more(&hard, &list->hard_room, list->room, sizeof *list->hard);
+        list->hard = hard;
+        if (!good) return 0;
+        mh_hard(w, &list->hard[list->count]);
     }
     list->depths[list->count] = mh_depth(depth, given, list->behind);
     mh_poly(w, &list->polys[list->count++]);
@@ -653,9 +720,12 @@ static int mh_draw(work *w, uint32_t bytes, ow_mesh_list *list)
     }
 
     w->colour = mh_u32(poly + 0x18) & 0xFFFFFFu;
+    w->through = poly[0x1B] & 2;
+    w->mode = OW_HARD_SOLID;
     if (dots == 0u)
         w->flags &= ~(OW_POLY_TEXTURED | OW_POLY_DEEP);
     else {
+        w->mode = mh_u16(poly + tag) >> 12 & 3;
         if (!mh_textured(w, mh_u16(poly + tag) + (uint32_t)w->mesh->model->textures)) return 1;
         mh_distant(w);
     }
@@ -738,6 +808,8 @@ int ow_mesh_sprite_draw(const ow_mesh_frame *frame, const ow_mesh_sprite *s, ow_
     w.flags = OW_POLY_DEEP;
     w.range = FAR_AWAY;
     w.colour = s->colour;
+    w.through = s->through;
+    w.mode = s->mode;
     mh_basis(&w, frame->turned, frame->at, OW_MESH_SHIFT);
     for (i = 0; i < 4; i++) { /* from the left at the top on, or from another one */
         const int c = (i + s->first) & 3;
@@ -783,6 +855,8 @@ static int mh_draw_broken(work *w, uint32_t bytes, const uint8_t *node, int32_t 
     w->flags = OW_POLY_DEEP | (list->clear ? OW_POLY_CLEAR : 0u);
     w->range = w->f->fog;
     w->colour = mh_u32(poly + 0x18) & 0xFFFFFFu;
+    w->through = poly[0x1B] & 2;
+    w->mode = dots != 0u ? mh_u16(poly + tag) >> 12 & 3 : OW_HARD_SOLID;
     w->farthest = 0.0f;
     w->nearest = 32767.0f;
     if (dots != 0u) mh_uv(w, poly + uv, count);
@@ -853,5 +927,6 @@ void ow_mesh_list_free(ow_mesh_list *list)
     free(list->depths);
     free(list->order);
     free(list->faces);
+    free(list->hard);
     memset(list, 0, sizeof *list);
 }

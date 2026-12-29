@@ -10,7 +10,7 @@
 #pragma STDC FP_CONTRACT OFF
 #endif
 
-enum { HALF = OW_TEXTURE_LISTS / 2, HOLES = 0x10, NO_FOG = 0x20, PALETTE = 8 };
+enum { HALF = OW_TEXTURE_LISTS / 2, HOLES = 0x10, NO_FOG = 0x20, PALETTE = 8, ROUGH = 0x80 };
 
 static uint32_t tx_u32(const uint8_t *p)
 {
@@ -122,6 +122,7 @@ int32_t ow_textures_add(ow_textures *t, const uint8_t *file, size_t size)
         x->picture.width = (uint32_t)tx_u16(record + dots) * 2u;
         x->picture.height = tx_u16(record + dots + 2u);
         x->keyed = (flags & HOLES) != 0u;
+        x->rough = (flags & ROUGH) != 0u;
         if ((size_t)x->picture.width * x->picture.height > left - dots - 4u) return -1;
         x->picture.dots = record + dots + 4u;
         foggy[i] = (flags & NO_FOG) == 0u;

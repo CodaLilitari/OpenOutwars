@@ -1142,7 +1142,8 @@ static void gpu_end_frame(ow_renderer *r)
                         bound_samp = choose_sampler(s, ts, dc->state.wrap_uv);
                         tex_w      = (float)ts->active_w;
                         tex_h      = (float)ts->active_h;
-                        alpha_test = (ts->see_through != 0u || dc->state.blend_mode == OW_BLEND_ALPHA_KEY) ? 1 : 0;
+                        alpha_test = !dc->state.mixed &&
+                                     (ts->see_through != 0u || dc->state.blend_mode == OW_BLEND_ALPHA_KEY) ? 1 : 0;
                         if (picture_coverage(s, &dc->state)) alpha_test = ts->is_hd ? 3 : 2;
                         half_texel = (s->visual.half_texel_uv != 0 && ts->flag_80 == 0u && !dc->state.wrap_uv) ? 1 : 0;
                     }

@@ -137,6 +137,7 @@ void ow_tex_compute_hash(const ow_p3_tex_desc *tex,
     uint8_t lut[256 * 4];
     uint8_t digest[OW_SHA256_DIGEST_SIZE];
     size_t pixel_count;
+    uint32_t holes;
 
     if (tex == NULL || tex->pixels == NULL || tex->palette == NULL ||
         tex->width == 0u || tex->height == 0u) {
@@ -145,10 +146,11 @@ void ow_tex_compute_hash(const ow_p3_tex_desc *tex,
         return;
     }
 
-    ow_tex_decode_palette(tex->palette, tex->is_565, tex->see_through, lut);
+    holes = tex->see_through & ~OW_TEX_CARD; /* the same name in every mode */
+    ow_tex_decode_palette(tex->palette, tex->is_565, holes, lut);
     wr_le32_bytes(hdr + 0u, tex->width);
     wr_le32_bytes(hdr + 4u, tex->height);
-    wr_le32_bytes(hdr + 8u, tex->see_through ? 1u : 0u);
+    wr_le32_bytes(hdr + 8u, holes ? 1u : 0u);
 
     pixel_count = (size_t)tex->width * (size_t)tex->height;
     ow_sha256_init(&ctx);
@@ -838,11 +840,8 @@ static int resolve_common(ow_tex_cache *cache, uint32_t slot,
 int ow_tex_cache_resolve(ow_tex_cache *cache, uint32_t slot,
                          const ow_p3_tex_desc *tex, ow_tex_resolved *out_res)
 {
-    uint8_t lut[256 * 4];
     char hash_hex[OW_SHA256_HEX_SIZE];
     uint8_t *orig_rgba;
-    size_t count;
-    size_t i;
     int rc;
 
     if (cache == NULL || tex == NULL || tex->pixels == NULL || tex->palette == NULL ||
@@ -850,28 +849,16 @@ int ow_tex_cache_resolve(ow_tex_cache *cache, uint32_t slot,
         return -1;
     }
 
-    ow_tex_decode_palette(tex->palette, tex->is_565, tex->see_through, lut);
     ow_tex_compute_hash(tex, hash_hex);
-    /* Keep the pack identifier based on the original D3D palette. The
-     * collected pictures key index 255, even if another entry is black. */
-    if (tex->see_through == OW_TEX_KEY_INDEX_255) {
-        for (i = 0; i < 255u; i++) lut[4u * i + 3u] = 255u;
-        memset(lut + 255u * 4u, 0, 4u);
-    }
-
-    count = (size_t)tex->width * (size_t)tex->height;
-    orig_rgba = (uint8_t *)malloc(count * 4u);
+    orig_rgba = (uint8_t *)malloc((size_t)tex->width * (size_t)tex->height * 4u);
     if (orig_rgba == NULL) {
         return -1;
     }
-    for (i = 0; i < count; i++) {
-        uint8_t idx = tex->pixels[i];
-        memcpy(orig_rgba + i * 4u, lut + (size_t)idx * 4u, 4u);
-    }
+    ow_tex_rgba(tex, orig_rgba);
 
     rc = resolve_common(cache, slot, hash_hex, orig_rgba,
                         tex->width, tex->height,
-                        tex->see_through, tex->flag_40, tex->flag_80,
+                        tex->see_through & ~OW_TEX_CARD, tex->flag_40, tex->flag_80,
                         out_res);
     free(orig_rgba);
     return rc;

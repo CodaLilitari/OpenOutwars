@@ -305,6 +305,8 @@ void ow_fx_show(const ow_effects *fx, ow_scene *scene, ow_fx_album_id album, int
 {
     const ow_fx_picture *p = ow_fx_picture_of(fx, album, row, number);
     sprite->texture = p != NULL ? p->texture & 0x1FF : -1; /* without one it is black */
+    sprite->through = album == OW_FX_CLOUD || album == OW_FX_FLARE || album == OW_FX_RIBBON; /* 0x4D4B30 */
+    sprite->mode = p != NULL ? (uint8_t)(p->texture >> 12 & 3) : OW_HARD_SOLID;
     if (p != NULL) memcpy(sprite->part, p->part, sizeof sprite->part);
     ow_scene_sprite(scene, sprite);
 }

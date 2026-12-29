@@ -113,6 +113,13 @@ int  ow_render_scene_load_mission(ow_render_scene *scene, const ow_sim *sim,
 int ow_render_scene_draw_picture(ow_render_scene *scene, struct ow_classic *picture, ow_sim *sim,
                                  ow_renderer *ren, const ow_camera *cam);
 
+/* The same as the original gives it to its card (ow_classic_hard), at its own
+ * lens and in a picture of 4 to 3: from the farthest polygon to the nearest,
+ * without a depth buffer. fog_end: the atmosphere's. down: so many of the 480
+ * rows lie above it. rows: how many the picture has in truth. */
+int ow_render_scene_draw_hard(ow_render_scene *scene, struct ow_classic *picture, ow_sim *sim,
+                              ow_renderer *ren, float fog_end, int down, int rows);
+
 /* Render full Stage 2 3D frame (world with per-frame LOD/zone/switch evaluation,
  * animated skeletons, projectiles, explosions, napalm, pickups, flags, skybox, lighting).
  * Returns 1 if Stage 2 rendered the 3D scene, 0 if stub (triggers Phase 4 fallback). */

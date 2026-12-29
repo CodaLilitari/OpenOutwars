@@ -28,9 +28,11 @@ those bits, and the renderer blends that with the fog colour, whose bits
 16-23 the game fills from the mission's fog red (sub_4E7DF0).
 
 Flag bits above the TIM's own:
-  0x10  colour 0x0000 is see-through. Every one of the 5,462 flagged
-        textures has that colour in its palette; the game's other .tpc
-        loader (sub_48D3A8) sets the same table field by looking for it.
+  0x10  palette index 255 is see-through, for the software renderer and on
+        a card (sub_5081B4). It has colour 0x0000 in all of the 5,462 flagged
+        textures. In 46 of them other dots have that colour too, and those
+        are black. The game's other .tpc loader (sub_48D3A8) sets the same
+        table field by looking for the colour.
   0x20  not understood: the loader counts these textures (0x128E8FC) and
         treats their palettes differently.
   0x40  a guess: left at full size by the texture-memory pass (sub_4D4024).
@@ -109,9 +111,9 @@ class Tpc:
         t = self.textures[i]
         clear = bool(t.flags & SEE_THROUGH)
         lut = []
-        for c in self.palette(i):
+        for index, c in enumerate(self.palette(i)):
             r, g, b = (c >> 10) & 31, (c >> 5) & 31, c & 31
-            lut.append(bytes((r * 255 // 31, g * 255 // 31, b * 255 // 31, 0 if clear and c == 0 else 255)))
+            lut.append(bytes((r * 255 // 31, g * 255 // 31, b * 255 // 31, 0 if clear and index == 255 else 255)))
         pixels = self.data[t.pixels_at:t.pixels_at + t.width * t.height]
         return b"".join(lut[p] for p in pixels)
 

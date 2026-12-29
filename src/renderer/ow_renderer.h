@@ -35,6 +35,8 @@ typedef enum ow_primitive_type {
  * local fog range. The projection preserves Z as clip W for correct UVs. */
 #define OW_SPACE_PICTURE 2u
 #define OW_TEX_KEY_INDEX_255 2u
+/* With the above or alone: the dots as the original's card has them */
+#define OW_TEX_CARD 4u
 
 /* Unified vertex submitted to both OpenGL 3.3 Core (3B) and SDL3 GPU (3E). */
 typedef struct ow_gpu_vertex {
@@ -53,6 +55,7 @@ typedef struct ow_draw_state {
     uint32_t wrap_uv;         /* 1 = GL_REPEAT, 0 = GL_CLAMP_TO_EDGE */
     uint32_t depth_test;      /* 1 = enable depth test, 0 = disable (2D/HUD) */
     uint32_t depth_write;     /* 1 = write depth buffer */
+    uint32_t mixed;           /* 1 = the alpha of a texture blends, and nothing is cut out by it */
     float    lamp[3];         /* picture space origin */
     float    lamp_inverse_reach;
     float    lamp_strength;   /* bright / 4096 */

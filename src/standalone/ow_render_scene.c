@@ -119,6 +119,7 @@ struct ow_render_scene {
     const ow_renderer *uploaded_ren;
     int               unit_textures_uploaded;
     int32_t           picture_textures;
+    uint32_t          picture_card;     /* OW_TEX_CARD if they are for it */
 
     /* Cached .MC motion clips (gender 0=male, 1=female) */
     ow_mc_motion      clips[2][OW_CLIP_COUNT];
@@ -1373,10 +1374,11 @@ int ow_render_scene_load_mission(ow_render_scene *scene, const ow_sim *sim,
 /* A normal in-game view already has the exact meshes, posed actors and
  * billboards collected by the last simulation tick. Only project them here.
  * Replaying their animations in this pass would make them depend on fps. */
-static int rs_picture_textures(ow_render_scene *s, ow_renderer *ren, const ow_textures *t)
+static int rs_picture_textures(ow_render_scene *s, ow_renderer *ren, const ow_textures *t, uint32_t card)
 {
-    if (s->uploaded_ren != ren || s->picture_textures > t->count)
+    if (s->uploaded_ren != ren || s->picture_textures > t->count || s->picture_card != card)
         s->picture_textures = 0;
+    s->picture_card = card;
     s->unit_textures_uploaded = 0;
     s->uploaded_ren = ren;
     while (s->picture_textures < t->count) {
@@ -1394,7 +1396,7 @@ static int rs_picture_textures(ow_render_scene *s, ow_renderer *ren, const ow_te
         desc.pixels = x->picture.dots;
         desc.width = x->picture.width;
         desc.height = x->picture.height;
-        desc.see_through = x->keyed ? OW_TEX_KEY_INDEX_255 : 0u;
+        desc.see_through = (x->keyed ? OW_TEX_KEY_INDEX_255 : 0u) | card;
         desc.flag_40 = (t->flags[index] & 0x40u) != 0u;
         desc.flag_80 = (t->flags[index] & 0x80u) != 0u;
         if (desc.width && desc.height && ow_renderer_upload_texture(ren, (uint32_t)index, &desc) != 0) return 0;
@@ -1482,7 +1484,7 @@ int ow_render_scene_draw_picture(ow_render_scene *s, ow_classic *c, ow_sim *sim,
     rs_frame_buckets_reset(s);
     for (i = 0u; i < c->list.count; i++)
         if (!rs_picture_face(s, c, i)) return 0;
-    if (!rs_picture_textures(s, ren, &c->textures)) return 0;
+    if (!rs_picture_textures(s, ren, &c->textures, 0u)) return 0;
 
     ow_renderer_set_view_proj(ren, mvp);
     for (pass = 0; pass < 2; pass++) {
@@ -1514,6 +1516,102 @@ int ow_render_scene_draw_picture(ow_render_scene *s, ow_classic *c, ow_sim *sim,
     }
     ow_renderer_set_view_proj(ren, cam->view_proj);
     return 1;
+}
+
+/* How the card is told to draw it (0x4F15B4). It has a mode for what makes
+ * things darker, which is the same as mixing in black without fog. */
+static ow_draw_state rs_hard_state(const ow_hard_poly *p)
+{
+    ow_draw_state st;
+    memset(&st, 0, sizeof st);
+    st.texture_slot = p->texture;
+    st.blend_mode   = p->mode == OW_HARD_SOLID ? OW_BLEND_OPAQUE : OW_BLEND_SEMI_TRANS;
+    st.mixed        = 1u;
+    st.fog_enabled  = p->foggy && p->mode != OW_HARD_DARKER;
+    st.wrap_uv      = 1u;
+    st.primitive    = OW_PRIM_TRIANGLES;
+    return st;
+}
+
+/* Black above and below a scene without the panel */
+static int rs_hard_edges(ow_render_scene *s, ow_renderer *ren, int down)
+{
+    const float edge[4] = {0.0f, (float)down, (float)(down + OW_SCENE_HEIGHT), (float)OW_PANEL_HEIGHT};
+    ow_draw_state st;
+    uint32_t i;
+    memset(&st, 0, sizeof st);
+    st.texture_slot = -1;
+    st.blend_mode   = OW_BLEND_OPAQUE;
+    st.primitive    = OW_PRIM_TRIANGLES;
+    if (rs_ensure_scratch(s, 8u, 12u) != 0) return 0;
+    memset(s->scratch_verts, 0, 8u * sizeof *s->scratch_verts);
+    for (i = 0u; i < 8u; i++) {
+        ow_gpu_vertex *v = &s->scratch_verts[i];
+        v->x = i & 1u ? 1.0f : -1.0f;
+        v->y = 1.0f - edge[i >> 1] / 240.0f;
+        v->z = v->w = 1.0f;
+        v->rgba[3] = 255u;
+    }
+    for (i = 0u; i < 12u; i++) {
+        static const uint8_t corner[6] = {0u, 1u, 2u, 2u, 1u, 3u};
+        s->scratch_idx[i] = corner[i % 6u] + i / 6u * 4u;
+    }
+    return ow_renderer_draw_primitives(ren, s->scratch_verts, 8u, s->scratch_idx, 12u, &st) == 0;
+}
+
+int ow_render_scene_draw_hard(ow_render_scene *s, ow_classic *c, ow_sim *sim,
+                              ow_renderer *ren, float fog_end, int down, int rows)
+{
+    /* Its dots have their middle on the whole numbers, and one that lies on a
+     * left or a top edge belongs to the polygon. So it is a hair less here. */
+    const float half = (0.5f - 1.0f / 256.0f) * (float)OW_PANEL_HEIGHT / (float)rows;
+    float to_clip[16] = {0};
+    ow_draw_state st = {0};
+    uint32_t left, vc = 0u, ic = 0u;
+    if (!s || !c || !sim || !ren || rows <= 0 || sim->picture.scene != &c->scene ||
+        !sim->tick || !sim->picture.level.raw || !c->scene.frame.turns) return 0;
+    if (!ow_classic_hard(c, sim, sim->sim_time_us) ||
+        !rs_picture_textures(s, ren, &c->textures, OW_TEX_CARD)) return 0;
+
+    /* The corners are in the picture already. Put back what the card divides
+     * by, so that it goes over the textures in perspective. */
+    to_clip[0] = to_clip[5] = to_clip[11] = 1.0f;
+    ow_renderer_set_view_proj(ren, to_clip);
+    for (left = c->list.count; left > 0u; left--) {
+        const ow_hard_poly *p = &c->list.hard[c->list.order[left - 1u]];
+        const ow_draw_state next = rs_hard_state(p);
+        uint32_t i;
+        if (p->count < 3 || p->count > OW_POLY_CORNERS) continue;
+        if (vc != 0u && memcmp(&st, &next, sizeof st) != 0) {
+            if (ow_renderer_draw_primitives(ren, s->scratch_verts, vc, s->scratch_idx, ic, &st) != 0) return 0;
+            vc = ic = 0u;
+        }
+        st = next;
+        if (rs_ensure_scratch(s, vc + (uint32_t)p->count, ic + ((uint32_t)p->count - 2u) * 3u) != 0) return 0;
+        for (i = 0u; i < (uint32_t)p->count; i++) {
+            const ow_hard_corner *from = &p->corners[i];
+            ow_gpu_vertex *v = &s->scratch_verts[vc + i];
+            v->x = ((from->x + half) / 320.0f - 1.0f) * from->z;
+            v->y = (1.0f - (from->y + half + (float)down) / 240.0f) * from->z;
+            v->z = from->z;
+            v->w = 1.0f;
+            v->u = from->uv[0];
+            v->v = from->uv[1];
+            v->rgba[0] = p->mode == OW_HARD_DARKER ? 0u : (uint8_t)(from->colour >> 16);
+            v->rgba[1] = p->mode == OW_HARD_DARKER ? 0u : (uint8_t)(from->colour >> 8);
+            v->rgba[2] = p->mode == OW_HARD_DARKER ? 0u : (uint8_t)from->colour;
+            v->rgba[3] = (uint8_t)(from->colour >> 24);
+            v->view_dist = (float)(255u - (from->clear >> 24)) / 255.0f * fog_end;
+            if (i >= 2u) {
+                s->scratch_idx[ic++] = vc;
+                s->scratch_idx[ic++] = vc + i - 1u;
+                s->scratch_idx[ic++] = vc + i;
+            }
+        }
+        vc += (uint32_t)p->count;
+    }
+    if (vc != 0u && ow_renderer_draw_primitives(ren, s->scratch_verts, vc, s->scratch_idx, ic, &st) != 0) return 0;
+    return down == 0 || rs_hard_edges(s, ren, down);
 }
 
 int ow_render_scene_draw_frame(ow_render_scene *scene, const ow_sim *sim,

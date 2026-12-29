@@ -764,7 +764,7 @@ static void gl3_flush_scene_draws(ow_gl3_impl *s)
                 use_tex = s->visual.filter_mode == OW_FILTER_ANISO ? 2 : 1;
                 tex_w = (float)ts->active_w;
                 tex_h = (float)ts->active_h;
-                alpha_test = (ts->see_through != 0u || state->blend_mode == OW_BLEND_ALPHA_KEY) ? 1 : 0;
+                alpha_test = !state->mixed && (ts->see_through != 0u || state->blend_mode == OW_BLEND_ALPHA_KEY) ? 1 : 0;
                 if (s->fbo_msaa > 1 && state->is_screen_space == OW_SPACE_PICTURE &&
                     state->blend_mode == OW_BLEND_ALPHA_KEY) alpha_test = ts->is_hd ? 3 : 2;
                 half_texel = (s->visual.half_texel_uv != 0 && ts->flag_80 == 0u && !state->wrap_uv) ? 1 : 0;

@@ -171,7 +171,7 @@ typedef struct ow_p3_tex_desc {
     const uint16_t *palette;     /* 256 x u16 (555 or 565 per is_565) */
     uint32_t        width;
     uint32_t        height;
-    uint32_t        see_through; /* TIM flag 0x10 (colour 0x0000 transparent) */
+    uint32_t        see_through; /* TIM flag 0x10. 1: colour 0x0000 is transparent. More in ow_renderer.h */
     uint32_t        flag_40;     /* raw flags & 0x40 */
     uint32_t        flag_80;     /* raw flags & 0x80 (unfiltered in D3D) */
     uint32_t        is_565;      /* 0 = RGB555, 1 = RGB565 */
