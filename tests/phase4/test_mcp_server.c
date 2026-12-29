@@ -511,6 +511,36 @@ static void test_mcp_protocol_and_synthetic_tools(void)
     (void)remove(mis_path);
 }
 
+#ifdef OW_TEST_TRACES_DIR
+/* The beginning of a recording that says which level of detail it was, once
+ * with the call going by that and once with a level of its own */
+static void test_recorded_detail(ow_mcp_server *srv, const char *game_dir)
+{
+    static const char path[] = "test_mcp_detail.owtr";
+    static char line[65536], req[4096], resp[65536];
+    FILE *from = fopen(OW_TEST_TRACES_DIR "/Jug01_idle.owtr", "rb"), *to = fopen(path, "wb");
+    int ticks = 0;
+    OW_ASSERT(from != NULL && to != NULL);
+    while (ticks < 30 && fgets(line, sizeof line, from) != NULL) {
+        line[strcspn(line, "\r\n")] = '\0';
+        fprintf(to, "%s%s\n", line, strncmp(line, "OWTR", 4u) == 0 ? " detail=0" : "");
+        ticks += line[0] == 'T';
+    }
+    fclose(from);
+    OW_ASSERT_EQ_INT(fclose(to), 0);
+    snprintf(req, sizeof req, "{\"cmd\":\"compare_trace\",\"game_dir\":\"%s\",\"trace_path\":\"%s\"}", game_dir, path);
+    OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv, req, resp, sizeof resp), 1);
+    OW_ASSERT(strstr(resp, "\"detail\":\"low\"") != NULL);
+    OW_ASSERT(strstr(resp, "\"ticks_compared\":30") != NULL);
+    snprintf(req, sizeof req, "{\"cmd\":\"compare_trace\",\"game_dir\":\"%s\",\"trace_path\":\"%s\",\"detail\":\"high\"}",
+             game_dir, path);
+    OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv, req, resp, sizeof resp), 1);
+    OW_ASSERT(strstr(resp, "\"detail\":\"high\"") != NULL);
+    OW_ASSERT(strstr(resp, "\"matched\":true") != NULL);
+    (void)remove(path);
+}
+#endif
+
 static void test_mcp_real_gog_mik01_and_capture(void)
 {
     const char *game_dir_env = getenv("OW_TEST_GAME_DIR");
@@ -620,6 +650,8 @@ static void test_mcp_real_gog_mik01_and_capture(void)
         OW_ASSERT(strstr(resp2, "\"detail\":\"high\"") != NULL);
         OW_ASSERT(strstr(resp2, "\"matched\":true") != NULL);
         OW_ASSERT(strstr(resp2, "\"alike\":899") != NULL);
+        /* A recording can say at which detail it was played. */
+        test_recorded_detail(srv, esc);
         OW_ASSERT(ow_mcp_server_game(srv) == active);
         OW_ASSERT_EQ_INT(ow_mcp_server_handle_message(srv,
             "{\"cmd\":\"read_state\"}", resp2, sizeof resp2), 1);

@@ -1043,8 +1043,9 @@ static int validate_capture_png_path(const char *out_png, const char *game_dir,
  * --------------------------------------------------------------------------- */
 
 /* Reuse the zero-tolerance CLI comparator. Never reset or advance the
- * server's game, consume its queued input, or write a trace dump. */
-static int compare_trace(const char *args, int32_t detail, jbuf *out, int *is_err)
+ * server's game, consume its queued input, or write a trace dump.
+ * chosen: the call has named the detail. Otherwise the recording may. */
+static int compare_trace(const char *args, int32_t detail, int chosen, jbuf *out, int *is_err)
 {
     char dir[OW_PHASE3_PATH_CAP], path[OW_PHASE3_PATH_CAP];
     char report[4096], counts[192];
@@ -1076,6 +1077,7 @@ static int compare_trace(const char *args, int32_t detail, jbuf *out, int *is_er
         error = "cannot read a valid OWTR recording";
         goto done;
     }
+    if (!chosen && tf.has_detail) detail = tf.detail;
     ow_game_config_defaults(&cfg);
     cfg.game_dir = dir;
     cfg.detail_level = detail;
@@ -1149,7 +1151,7 @@ static int exec_tool(ow_mcp_server *srv, const char *tool_name,
         }
     }
     if (strcmp(tool_name, "compare_trace") == 0)
-        return compare_trace(args_json, detail, out_payload, out_is_err);
+        return compare_trace(args_json, detail, json_obj_find(args_json, "detail") != NULL, out_payload, out_is_err);
 
     if (strcmp(tool_name, "load_mission") == 0) {
         char game_dir[OW_PHASE3_PATH_CAP] = "";

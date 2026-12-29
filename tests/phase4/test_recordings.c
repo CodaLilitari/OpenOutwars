@@ -7,12 +7,17 @@
  * the recorder would have written down: the player, what the script did, every
  * squad with its place, its hit points and its state, the state of the random
  * numbers, and from where the picture is seen. Every 30 updates have a hash of
- * what they and their pictures asked of the sounds and did with the music, but
- * for one sound (LEFT_OUT, here and in the tool). Here the engine plays the same
- * missions, and each of its lines has to be the same, and so has what its own
- * picture draws and what is heard. For the fight and wild recordings
- * compare both the scene on its own and the full software picture,
- * including the panel and sights, before Windows draws text.
+ * what they and their pictures asked of the sounds and did with the music. Here
+ * the engine plays the same missions, and each of its lines has to be the same,
+ * and so has what its own picture draws and what is heard. For the fight and
+ * wild recordings compare both the scene on its own and the full software
+ * picture, including the panel and sights, before Windows draws text.
+ *
+ * With less detail the picture draws other things, takes other random numbers,
+ * and so everything goes another way. The original has played the fight and wild
+ * recordings at both lower levels too, from the same beginning and with the same
+ * keys. For these there is one hash of all lines up to each picture
+ * (picture_low_golden.h and picture_medium_golden.h, tools/emulate_picture.py).
  *
  * That needs the game's files (OW_TEST_GAME_DIR). Without them only the files
  * themselves are looked at. OW_RECORDINGS=TEXT[,TEXT...] takes only those with
@@ -20,7 +25,10 @@
  * the first update. When one fails, make the whole recording
  * again and let the tool say what is not the same:
  *   python3 tools/emulate_game.py again GAME_DIR traces/emulated/FILE.txt --only NAME --out DIR
- *   python3 tools/emulate_game.py compare GAME_DIR BUILD/openoutwars DIR/NAME.owtr */
+ *   python3 tools/emulate_game.py compare GAME_DIR BUILD/openoutwars DIR/NAME.owtr
+ * At a lower level of detail the first of these is
+ *   python3 tools/emulate_picture.py GAME_DIR --pair --detail low --only NAME --out DIR
+ * which also writes the pictures down. */
 #include "renderer/ow_sha256.h"
 #include "standalone/ow_game.h"
 #include "standalone/ow_classic.h"
@@ -222,6 +230,20 @@ static const picture_check COCKPITS[] = {
 #include "cockpit_golden.h"
 };
 
+/* A picture at a lower level of detail, and the lines of all updates before it */
+typedef struct lower_check {
+    picture_check scene;
+    const char *cockpit, *updates;
+} lower_check;
+
+static const lower_check LOW[] = {
+#include "picture_low_golden.h"
+};
+
+static const lower_check MEDIUM[] = {
+#include "picture_medium_golden.h"
+};
+
 /* Compare the RGB565 dots. They are little endian in GOG 1.0.
  * Use the time of its water animation, sampled separately from the
  * frame and mission clocks. Reading a second time must not step it. */
@@ -253,7 +275,7 @@ static void check_picture(ow_game *game, const picture_check *test, int cockpit)
     CHECK(sim->rng_state == seed, "%s: drawing changed the random numbers", test->name);
 }
 
-static size_t checked_scenes;
+static size_t checked_scenes, checked_lower;
 
 typedef struct watcher {
     ow_game *game;
@@ -338,6 +360,46 @@ static void watch(void *user, const ow_trace_frame *fr)
         w->silent = (w->at - 1u) / HEARD * HEARD;
 }
 
+typedef struct lower_watcher {
+    ow_game *game;
+    const lower_check *next;
+    size_t remaining;
+    uint32_t at;
+    ow_sha256_ctx updates;
+    char line[LINE];
+} lower_watcher;
+
+static void watch_lower(void *user, const ow_trace_frame *fr)
+{
+    lower_watcher *w = (lower_watcher *)user;
+    const lower_check *test = w->next;
+    ow_trace_frame own = *fr;
+    size_t n;
+    own.sounds[0] = own.sounds[1] = own.sounds[2] = NULL;
+    n = ow_trace_format_frame(w->line, sizeof w->line, &own);
+    ow_sha256_update(&w->updates, w->line, n);
+    w->at++;
+    if (w->remaining == 0u) return;
+    if (w->at < test->scene.update) {
+        (void)ow_game_software_view(w->game, ow_game_sim_const(w->game)->sim_time_us, 1); /* the panel stays */
+    } else {
+        picture_check cockpit = test->scene;
+        ow_sha256_ctx so_far = w->updates;
+        uint8_t digest[32];
+        char hex[OW_SHA256_HEX_SIZE];
+        cockpit.sha256 = test->cockpit;
+        ow_sha256_final(&so_far, digest);
+        ow_sha256_to_hex(digest, hex);
+        CHECK(strcmp(hex, test->updates) == 0, "%s: the first %u updates are not the same",
+              test->scene.name, (unsigned)w->at);
+        check_picture(w->game, &test->scene, 0);
+        check_picture(w->game, &cockpit, 1);
+        w->next++;
+        w->remaining--;
+        checked_lower++;
+    }
+}
+
 /* The mission's file with the changes: where in the game's own, how many bytes
  * go, and which come */
 static int write_changed(const char *game_dir, const recording *r, const char *path)
@@ -379,36 +441,29 @@ static int write_changed(const char *game_dir, const recording *r, const char *p
     return fclose(f) == 0 && good;
 }
 
-static void play(const char *game_dir, const recording *r)
+/* The recording as a trace, and the game with its mission. file: a changed
+ * one, or NULL. 0 when that cannot be done, and then there is nothing to free. */
+static int begin(const char *game_dir, const recording *r, const char *file, int32_t detail,
+                 ow_trace_file *trace, ow_game **game)
 {
-    static watcher w;
-    char changed[64]; /* of this run alone, for several may go on in the same folder */
     ow_game_config cfg;
-    ow_game *game = NULL;
-    ow_trace_file trace;
-    ow_trace_diff_opts opts;
-    ow_trace_diff_report rep;
     uint32_t i, state = r->first;
     int32_t clock = 0;
 
-    snprintf(changed, sizeof changed, "test_recordings_%ld.mis", own_number());
-    if (r->change[0] != '\0' && !write_changed(game_dir, r, changed)) {
-        CHECK(0, "%s: the mission's file cannot be changed", r->name);
-        return;
-    }
-    memset(&trace, 0, sizeof trace);
-    snprintf(trace.mission, sizeof trace.mission, "%s", r->mission);
-    trace.schema_version = OW_TRACE_SCHEMA_V1;
-    trace.original_sim = 1;
-    trace.tick_rate = 60u;
-    trace.driver_id = r->driver;
-    trace.has_rng_at_load = trace.has_rng_after_load = 1;
-    trace.rng_at_load = r->at_load;
-    trace.rng_after_load = r->after_load;
-    trace.whole[0] = r->whole[0];
-    trace.whole[1] = r->whole[1];
-    trace.frame_count = r->count;
-    trace.frames = calloc(r->count, sizeof *trace.frames);
+    memset(trace, 0, sizeof *trace);
+    snprintf(trace->mission, sizeof trace->mission, "%s", r->mission);
+    trace->schema_version = OW_TRACE_SCHEMA_V1;
+    trace->original_sim = 1;
+    trace->tick_rate = 60u;
+    trace->driver_id = r->driver;
+    trace->has_rng_at_load = trace->has_rng_after_load = 1;
+    trace->rng_at_load = r->at_load;
+    trace->rng_after_load = r->after_load;
+    trace->whole[0] = r->whole[0];
+    trace->whole[1] = r->whole[1];
+    trace->frame_count = r->count;
+    trace->frames = calloc(r->count, sizeof *trace->frames);
+    *game = NULL;
     ow_game_config_defaults(&cfg);
     cfg.game_dir      = game_dir;
     cfg.headless      = 1;
@@ -416,16 +471,16 @@ static void play(const char *game_dir, const recording *r)
     cfg.enable_audio  = 0;
     cfg.enable_input  = 0;
     cfg.renderer_name = "none";
-    if (trace.frames == NULL || ow_game_create(&cfg, &game) != 0 ||
-        ow_game_load_mission(game, r->mission, r->change[0] != '\0' ? changed : NULL, 1u) != 0) {
+    cfg.detail_level  = detail;
+    if (trace->frames == NULL || ow_game_create(&cfg, game) != 0 ||
+        ow_game_load_mission(*game, r->mission, file, 1u) != 0) {
         CHECK(0, "%s: the mission does not load", r->name);
-        free(trace.frames);
-        ow_game_destroy(game);
-        if (r->change[0] != '\0') remove(changed);
-        return;
+        free(trace->frames);
+        ow_game_destroy(*game);
+        return 0;
     }
     for (i = 0u; i < r->count; i++) {
-        ow_trace_frame *fr = &trace.frames[i];
+        ow_trace_frame *fr = &trace->frames[i];
         fr->tick = i;
         fr->actions = (uint64_t)r->keys[i][0];
         fr->mouse_dx = (int32_t)r->keys[i][1];
@@ -438,6 +493,58 @@ static void play(const char *game_dir, const recording *r)
         fr->rng_state = state;
         state = draw(state, r->draws[i][0]);
     }
+    return 1;
+}
+
+/* Its beginning with less detail, on the first random numbers alone */
+static void play_lower(const char *game_dir, const recording *r, int32_t detail, const lower_check *tests, size_t count)
+{
+    static lower_watcher w;
+    ow_game *game;
+    ow_trace_file trace;
+    ow_trace_diff_opts opts;
+    ow_trace_diff_report rep;
+    size_t i;
+    memset(&w, 0, sizeof w);
+    for (i = 0u; i < count; i++) {
+        if (strcmp(tests[i].scene.name, r->name) != 0) continue;
+        if (w.next == NULL) w.next = &tests[i];
+        w.remaining++;
+    }
+    if (w.remaining == 0u || !begin(game_dir, r, NULL, detail, &trace, &game)) return;
+    trace.frame_count = w.next[w.remaining - 1u].scene.update;
+    w.game = game;
+    ow_sha256_init(&w.updates);
+    ow_trace_diff_opts_defaults(&opts);
+    opts.continuous = 1;
+    opts.frame = watch_lower;
+    opts.frame_user = &w;
+    CHECK(ow_trace_replay_diff(ow_game_sim(game), &trace, &opts, &rep) == 0 && w.remaining == 0u,
+          "%s: no whole replay with less detail", r->name);
+    free(trace.frames);
+    ow_game_destroy(game);
+}
+
+static void play(const char *game_dir, const recording *r)
+{
+    static watcher w;
+    char changed[64]; /* of this run alone, for several may go on in the same folder */
+    ow_game *game;
+    ow_trace_file trace;
+    ow_trace_diff_opts opts;
+    ow_trace_diff_report rep;
+    uint32_t i, state = r->first;
+
+    snprintf(changed, sizeof changed, "test_recordings_%ld.mis", own_number());
+    if (r->change[0] != '\0' && !write_changed(game_dir, r, changed)) {
+        CHECK(0, "%s: the mission's file cannot be changed", r->name);
+        return;
+    }
+    if (!begin(game_dir, r, r->change[0] != '\0' ? changed : NULL, OW_DETAIL_HIGH, &trace, &game)) {
+        if (r->change[0] != '\0') remove(changed);
+        return;
+    }
+    for (i = 0u; i < r->count; i++) state = draw(state, r->draws[i][0]);
     memset(&w, 0, sizeof w);
     w.r = r;
     w.game = game;
@@ -519,6 +626,8 @@ int main(void)
             if (!good) break;
             if (game_dir == NULL || !is_wanted(r.name, only)) continue;
             play(game_dir, &r);
+            play_lower(game_dir, &r, OW_DETAIL_LOW, LOW, sizeof LOW / sizeof LOW[0]);
+            play_lower(game_dir, &r, OW_DETAIL_MEDIUM, MEDIUM, sizeof MEDIUM / sizeof MEDIUM[0]);
             played++;
             updates += r.count;
         }
@@ -527,8 +636,10 @@ int main(void)
     if (game_dir == NULL) printf("SKIP the missions themselves (OW_TEST_GAME_DIR unset)\n");
     if (game_dir != NULL && (!only || !*only)) {
         CHECK(checked_scenes == sizeof PICTURES / sizeof PICTURES[0], "some scenes have no recording");
+        CHECK(checked_lower == (sizeof LOW + sizeof MEDIUM) / sizeof LOW[0], "some with less detail have none");
     }
-    printf("recordings: %u missions, %u updates played, %u scene and cockpit pairs, %d checks, %d failed\n",
-           played, updates, (unsigned)checked_scenes, g_checks, g_bad);
+    printf("recordings: %u missions, %u updates played, %u scene and cockpit pairs and %u with less detail, "
+           "%d checks, %d failed\n",
+           played, updates, (unsigned)checked_scenes, (unsigned)checked_lower, g_checks, g_bad);
     return g_bad != 0;
 }

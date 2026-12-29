@@ -29,19 +29,44 @@ class PictureTests(unittest.TestCase):
         frame = object.__new__(picture.Picture)
         frame.set_reg = Mock()
         frame.detail = "medium"
-        frame.pressed = False
+        frame.detailed = False
         frame.in_mission = False
-        frame.detail_key()
+        frame._detail()
         frame.set_reg.assert_not_called()
         frame.in_mission = True
-        frame.detail_key()
-        frame.detail_key()
+        frame._detail()
+        frame._detail()
         frame.set_reg.assert_called_once_with("eax", 1)
         frame.r32 = {0x52D1D4: 1, 0x52D21C: 2248}.__getitem__
         frame.check_detail()
         frame.detail = "high"
         with self.assertRaisesRegex(ValueError, "detail"):
             frame.check_detail()
+
+    def test_a_scene_that_nobody_asks_for_is_passed_over(self):
+        from unittest.mock import Mock
+
+        for cockpit, moved in ((False, True), (True, False)):   # a full frame leaves something for the next one
+            frame = object.__new__(picture.Picture)
+            frame.set_reg = Mock()
+            frame.lines, frame.wanted, frame.cockpit = ["update"], [2], cockpit
+            frame.begin()
+            self.assertEqual(frame.set_reg.call_args_list == [(("eip", picture.DRAWN),)], moved)
+
+    def test_what_is_kept(self):
+        import struct
+        import tempfile
+        from types import SimpleNamespace
+
+        self.assertEqual(picture.rgba(struct.pack("<4H", 0, 0xFFFF, 0xF800, 0x07FF)),
+                         bytes((0, 0, 0, 255, 255, 255, 255, 255, 255, 0, 0, 255, 0, 255, 255, 255)))
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder) / "new"
+            game = SimpleNamespace(dots={20: b"\x34\x12" * (picture.WIDTH * 2)}, cockpit=False)
+            picture.keep(out, "Mik01_low", game, "OWTR 1\n")
+            self.assertEqual((out / "Mik01_low.owtr").read_text(encoding="utf-8"), "OWTR 1\n")
+            head = (out / "Mik01_low_20_scene.png").read_bytes()[:24]
+            self.assertEqual(head, b"\x89PNG\r\n\x1a\n" + struct.pack(">I4s2I", 13, b"IHDR", picture.WIDTH, 2))
 
     def test_reduced_detail_keeps_inputs_and_hashes_the_stream(self):
         import hashlib
@@ -92,6 +117,7 @@ class PictureTests(unittest.TestCase):
         frame.tiles = frame.fill = None
         frame.pixels = 0
         frame.results = {}
+        frame.dots = {}
         frame.mu = Mock()
         frame.mu.mem_read.return_value = struct.pack("<4i", 0, 0, 640, 404)
         frame.r32 = {81: 0x43B9, picture.SURFACE: 0x10000, picture.PITCH: 1280}.__getitem__
@@ -148,6 +174,13 @@ class PictureTests(unittest.TestCase):
                 clocks.append(times)
         if len(clocks) == 2:
             self.assertEqual(clocks[0], clocks[1])
+        for name in ("picture_low_golden.h", "picture_medium_golden.h"):
+            with self.subTest(name=name):
+                rows = (ROOT / "tests/phase4" / name).read_text(encoding="ascii").splitlines()
+                self.assertIn("--pair --detail " + name.split("_")[1], rows[0])
+                for line in rows[1:]:
+                    self.assertRegex(line, r'^\{\{"[\w]+", \d+u, \d+u, "[0-9a-f]{64}"\}, "[0-9a-f]{64}", "[0-9a-f]{64}"\},$')
+                self.assertEqual([(line.split('"')[1], int(line.split(", ")[1][:-1])) for line in rows[1:]], expected)
 
 
 if __name__ == "__main__":

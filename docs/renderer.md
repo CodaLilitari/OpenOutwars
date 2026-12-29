@@ -665,6 +665,8 @@ When a mission starts (`0x48B728`), the game hands the `.MIS` atmosphere block (
 
 Classic Software uses all three settings. Below high detail, a polygon beyond the distance at `0x52D1E0` loses its texture. Nearby lights count only at high detail. Low detail omits the sky and shadows. The low-detail unmasked perspective path at `0x4FC9EC` keeps extra precision in its horizontal coordinate step. Rounding that step to a float too soon can change a sampled texel. See `ow_tiles.c` and the synthetic cases in `test_picture_parts.c`.
 
+**The check.** The original has played the 54 missions of `fight.txt` and `wild.txt` at both lower levels too, from the same beginning and with the same keys ([traces.md](traces.md#5-recordings-made-under-emulation)). `tests/phase4/test_recordings.c` does the same in 23,780 updates, with the random numbers of each frame, and has the same 364 pictures, dot for dot, with and without the panel. What is drawn takes random numbers, so with less detail a mission can go another way. Five of the 54 do.
+
 ### The same picture without a graphics card
 
 In **Classic: Software**, a loaded mission at 640 × 480 uses `ow_classic.c` for both the game camera and captures. The software rasteriser produces RGB565 pixels on the CPU. In play `game_render_frame` uploads them through the active backend. A headless `capture_frame` needs no graphics device for this mode. The general renderer still handles custom cameras, other sizes, menus and scenes without the required model data. The table names the files in `src/standalone/`.
@@ -731,8 +733,11 @@ The public C function `ow_game_software_view` returns the 640 × 404 scene alone
 ```sh
 python3 tools/emulate_picture.py "$GAME_DIR"
 python3 tools/emulate_picture.py "$GAME_DIR" --cockpit
+python3 tools/emulate_picture.py "$GAME_DIR" --pair --detail low --jobs 4
 python3 tools/emulate_picture_parts.py "$GAME_DIR"
 ```
+
+When a picture is not the same, `--only NAME --out DIR` writes the whole play and its pictures down, outside the repository. `tools/emulate_game.py compare` then says whether the play is the same.
 
 `test_picture_parts.c` checks synthetic examples without game files. It compares all 32 colour lists of a shared palette, cycling clouds and their lights, and the coordinates, phase and random stream of three lightning bolts. Fourteen mesh cases check clipped coordinates, depth order, texture planes, fog and two water modes before rasterization. An additional pair checks an absent or out-of-range texture. The reference generator needs the GOG executable, sine table and Unicorn 2.x. See also `test_panel.c` for the contacts, gauges and timers.
 

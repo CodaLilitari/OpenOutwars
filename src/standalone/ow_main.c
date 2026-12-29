@@ -304,6 +304,7 @@ int main(int argc, char **argv)
     int print_state          = 0;
     int print_render_stats   = 0;
     int renderer_explicit    = 0;
+    int detail_explicit      = 0;
     int has_cam_override     = 0;
     float cam_eye[3]         = { 0.0f, 0.0f, 0.0f };
     float cam_target[3]      = { 0.0f, 100.0f, 0.0f };
@@ -401,6 +402,7 @@ int main(int argc, char **argv)
                 fprintf(stderr, "openoutwars: unknown detail level '%s'\n", argv[i]);
                 return 2;
             }
+            detail_explicit = 1;
         } else if (strcmp(a, "--no-fog") == 0) {
             cfg.fog_enabled = 0;
         } else if (strcmp(a, "--no-hud") == 0) {
@@ -594,6 +596,7 @@ int main(int argc, char **argv)
             mission_name = trace_file.mission;
             mission_explicit = 1;
         }
+        if (trace_file.has_detail && !detail_explicit) cfg.detail_level = trace_file.detail;
     }
 
     if (cfg.game_dir == NULL && cfg.game_iso == NULL && mission_file == NULL) {

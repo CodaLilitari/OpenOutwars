@@ -140,6 +140,7 @@ Set on 22 December 2026. What the simulation does now has to be seen. The emulat
 | Suits and units | Local pose, aim, wings, fire, shadow, jets, damage, [both queens](renderer.md#the-two-queens) and [network pilots](renderer.md#network-pilots). | Compare fine aim and animation timing with live network peers. |
 | Effects | Shots, smoke, lighting, fragments, lightning and the remote pilot's blast at the previous position. | Verify those effects under live packet loss and latency. |
 | Instruments | Gauges, radar, icons, brackets, sights and target health use original software coverage. | Verify text separately from the RGB565 surface. |
+| Levels of detail | [All three](renderer.md#fog-clip-range-and-detail-level), each compared dot for dot. | |
 | Other renderers | Enhanced draws [the same scene](enhanced.md#where-the-picture-comes-from) in its own way. Classic Direct3D retains its existing path. | Apply the hardware submission rules at `0x4D7950` to the collected scene. Higher display rates in Enhanced could interpolate between updates. |
 
 ## Goal: the whole campaign on the original's rules

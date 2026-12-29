@@ -5,6 +5,22 @@ what does not work yet, what to pick up next, and how to get set up. Read
 [AGENTS.md](../AGENTS.md) first for contribution rules, address conventions,
 and the no-game-files policy.
 
+**29 December 2026** · Classic: Software with less detail is the original's as well
+(by Red).
+
+- **What was compared.** The original has played the 54 missions of `fight.txt` and
+  `wild.txt` at low and at medium detail. The port does the same in all 23,780
+  updates, down to the random numbers of each frame, and has the same 364 pictures
+  with and without the panel ([the check](renderer.md#fog-clip-range-and-detail-level)).
+  Nothing in Coda's code had to be changed for it.
+- **The tools.** `emulate_picture.py` passes over the scenes that nobody asks for, which
+  makes it five times as fast, plays several missions at once with `--jobs`, and writes
+  whole plays and their pictures down with `--out`. `emulate_game.py record` has
+  `--detail`. A recording says in its header at which level it was made, and the engine
+  goes by that.
+- **Next** is [Classic: Direct3D](roadmap.md#goal-the-picture-is-the-originals) by the
+  original's own rules, and then network players.
+
 **29 December 2026** · Coda's work of 26 and 27 December, checked on Linux and
 brought together for `main` (`red/coda-1227`, by Red).
 
@@ -22,7 +38,8 @@ brought together for `main` (`red/coda-1227`, by Red).
 - **What has been corrected.** Who dies in a fire is on the radar in that frame.
   Android's list of sources had no `ow_cockpit.c`, so it could not have been linked.
   Dead03's comets, the one sound that had been left out of the comparison, are in it.
-- **Next** is what the entry below calls "Resume here".
+- **Next** is what the entry below calls "Resume here". Its first part is done, as the
+  entry above says.
 
 **26 December 2026** · Classic Software and replay checks on `codex/review-red-1226`, based on Red's `red/picture` at `7ab42fc` ([draft #53](https://github.com/CodaLilitari/OpenOutwars/pull/53)).
 
