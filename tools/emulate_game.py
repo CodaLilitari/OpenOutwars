@@ -8,7 +8,7 @@ The game's folder is only read.
 Usage:
     emulate_game.py record GAME_DIR OUT_DIR [MISSION...] [--updates N]
                     [--keys PLAN] [--seed N] [--step US|vary] [--mouse]
-                    [--man | --woman] [--no-keyboard] [--whole] [--jobs N]
+                    [--man | --woman] [--no-keyboard] [--whole] [--detail low|medium|high] [--jobs N]
                     [--rng-at-load N] [--rng-at-spawn N]
                     [--mission-file FILE.mis --name NAME]
     emulate_game.py compare GAME_DIR ENGINE TRACE...
@@ -35,7 +35,10 @@ that mission's file (tools/mis_tool.py makes them), which lets him start beside
 a door, or the script play an effect at once. The recording then says in a
 comment what is changed, so the others need the game's own file only. --whole
 gives him back his hit points and his armour before each update, for as long as
-he lives, so that he goes on for longer.
+he lives, so that he goes on for longer. --detail has him press the key for one
+of the three levels of detail before the first picture. What is drawn takes
+random numbers, so each level is a play of its own, and the recording says which
+it is (detail= in its header, from 0). Without it there is as much as can be.
 
 compare plays such recordings in this repository's engine (ENGINE is the
 program openoutwars) and says what differs, which should be nothing. Among it
@@ -103,6 +106,8 @@ SOUND = 0xFA265C                        # what is asked of the sounds: which, wh
 VIEW = 0x12D6CD0                        # the camera's node: its angles (+0xE4, three words) and its place (+0xEC)
 DISC, DISC_THREAD, DISC_LOOKS = 0x135631C, 0x4F8A98, 0x4F83A0   # who plays the disc, and who looks whether it is over
 HEARD = 30                              # so many updates share a hash of their sounds in a small recording
+DETAILS = ("low", "medium", "high")     # and where the program has asked for the key of each (0x46D0C2)
+DETAIL_KEYS = (0x46D0CE, 0x46D0E3, 0x46D0F8)
 
 # The program's action for each bit of the keys; one for him on foot and one for his wings where they differ.
 # Bits 10 and up: 0x49 the view before, 0x30 the wings, 0x32 and 0x33 the next weapon and the one before, 0x61 he
@@ -254,12 +259,13 @@ class Run:
     states: list[int] = field(default_factory=list)  # and the random numbers before it
     change: list[Change] = field(default_factory=list)
     whole: tuple[int, int] | None = None    # his hit points and armour before each update; (0, 0): what he begins with
+    detail: int | None = None               # of DETAILS, chosen before the first picture. None: he presses no key, high
 
     @classmethod
     def new(cls, mission: str, updates: int, keys: str = "idle", seed: int = 1, step: str = str(STEP),
             mouse: bool = False, woman: bool | None = None, keyboard: bool = True,
             change: list[Change] | None = None, whole: bool = False, *,
-            at_load: int | None = None, at_spawn: int | None = None) -> Run:
+            at_load: int | None = None, at_spawn: int | None = None, detail: int | None = None) -> Run:
         r = random.Random(seed * 7919 + 13)
         if at_load is not None and woman is not None:
             raise ValueError("an explicit load state already determines the pilot")
@@ -275,7 +281,7 @@ class Run:
                        if step == "vary" else int(step) for _ in range(updates)]
         pressed = plan(keys, updates, seed)
         return cls(mission, pressed if mouse else [(k, 0, 0) for k, _, _ in pressed], steps, at_load,
-                   at_spawn, keyboard, change=change or [], whole=(0, 0) if whole else None)
+                   at_spawn, keyboard, change=change or [], whole=(0, 0) if whole else None, detail=detail)
 
 
 class Game(win32_emulator.Windows):
@@ -290,6 +296,7 @@ class Game(win32_emulator.Windows):
         self.heard: list[tuple[list[str], list[str]]] = []  # what each update asks of the sounds, and the frame after it
         self.sounding: set[tuple[int, int]] = set()         # what has begun, and whose it is
         self.update, self.in_mission, self.over, self.running = 0, False, False, False
+        self.detailed = False
         self.music: list[list[str]] = [[]]                  # what the frame after each update does with the music
         self.playing: dict[str, str] = {}
         self.loud: dict[str, int] = {}
@@ -324,6 +331,8 @@ class Game(win32_emulator.Windows):
             self.watch(0x42EB10, lambda: self.set_reg("eax", run.at_spawn))
         if not run.keyboard:                                        # binding_first_key: none is there
             self.watch(0x4F37FB, lambda: self.set_reg("eax", 0))
+        if run.detail is not None:
+            self.watch(DETAIL_KEYS[run.detail], self._detail)
         self.watch(0x47916C, self._begins)
         self.watch(0x47ABE4, self._leaves)
         self.watch(0x4CC38C, self._frame_clock)
@@ -370,6 +379,12 @@ class Game(win32_emulator.Windows):
         self.mu.mem_write(MOUSE_THERE, b"\1")               # without a registry it does nothing
         for row in range(DEFAULTS, DEFAULTS + 5 * 74, 5):
             self.mu.mem_write(MOUSE_DOES + self.r8(row), bytes([self.r8(row + 2)]))
+
+    def _detail(self) -> None:
+        """He presses the key for it once, before the first picture"""
+        if self.in_mission and not self.detailed:
+            self.detailed = True
+            self.set_reg("eax", 1)
 
     def c_Device_GetDeviceState(self, this: int, size: int, at: int) -> int:
         """The program looks at the mouse (16 bytes) before each update"""
@@ -588,7 +603,8 @@ class Game(win32_emulator.Windows):
         lines = [f"# {comment}", *([f"# change {change_text(run.change)}"] if run.change else []),
                  f"OWTR 1 mission={run.mission} original_sim=1 tick_rate=60 seed={seed} driver={driver} "
                  f"rng_at_load={run.at_load:#x} rng_after_load={self.after_load:#x}" +
-                 (f" whole={run.whole[0]},{run.whole[1]}" if run.whole else "")]
+                 (f" whole={run.whole[0]},{run.whole[1]}" if run.whole else "") +
+                 (f" detail={run.detail}" if run.detail is not None else "")]
         lines += [f"{line} e={end:#x}{f' p={self.pictures[i]:#x} v={self.views[i]}' if i < len(self.pictures) else ''}" +
                   "".join(f" {part}={';'.join(said)}" for part, said in zip("sfm", (*self.heard[i], self.music[i])) if said)
                   for i, (line, end) in enumerate(zip(self.lines, self.ends))]
@@ -706,6 +722,10 @@ def whole_of(head: dict[str, str]) -> tuple[int, int] | None:
     return (int(points), int(armour)) if armour else None
 
 
+def detail_of(head: dict[str, str]) -> int | None:
+    return int(head["detail"]) if "detail" in head else None
+
+
 # ---- small recordings ---------------------------------------------------------
 
 def fnv(text: str) -> int:
@@ -757,6 +777,8 @@ def small(trace: Trace, name: str, updates: int | None = None) -> str:
     draws = [draws_between(a, b) for a, b in zip(states, states[1:] + [int(ups[-1].more["e"], 16)])]
     if None in draws:
         raise ValueError(f"{head['mission']}: the random numbers do not follow from each other")
+    if detail_of(head) is not None:
+        raise ValueError(f"{head['mission']}: a small recording has no level of detail")
     steps = list(dict.fromkeys(f"{u.head[0]},{u.head[1]}" for u in ups))
     letters = {step: chr(ord("a") + i) for i, step in enumerate(steps)}
     if len(steps) > 26:
@@ -851,7 +873,8 @@ def _record(job: tuple) -> bool:
     keys, seed, keyboard = options["keys"], options["seed"], options["keyboard"]
     driver = 99 if keyboard else 0 if keys == "idle" else 2
     comment = (f"recorded under emulation (tools/emulate_game.py): --keys {keys} --seed {seed}" +
-               (" --whole" if options["whole"] else ""))
+               (" --whole" if options["whole"] else "") +
+               (f" --detail {DETAILS[options['detail']]}" if options.get("detail") is not None else ""))
     for key in ("at_load", "at_spawn"):
         if options.get(key) is not None:
             comment += f" --rng-{key.replace('_', '-')} {options[key]:#x}"
@@ -863,7 +886,8 @@ def _record(job: tuple) -> bool:
 def record(a: argparse.Namespace) -> bool:
     a.out.mkdir(parents=True, exist_ok=True)
     options = dict(keys=a.keys, seed=a.seed, step=a.step, mouse=a.mouse, woman=a.woman, keyboard=not a.no_keyboard,
-                   whole=a.whole, at_load=a.rng_at_load, at_spawn=a.rng_at_spawn)
+                   whole=a.whole, at_load=a.rng_at_load, at_spawn=a.rng_at_spawn,
+                   detail=DETAILS.index(a.detail) if a.detail else None)
     missions = a.mission or campaign(a.game_dir)
     if a.mission_file:
         if len(a.mission) != 1 or not a.name:
@@ -912,7 +936,7 @@ def again(a: argparse.Namespace) -> bool:
         run = Run(trace.header["mission"], [(int(u.head[2], 16), int(u.head[3]), int(u.head[4])) for u in ups],
                   [int(u.head[1]) for u in ups], int(trace.header["rng_at_load"], 16), keyboard=False,
                   clocks=[int(u.more["c"]) for u in ups], states=[int(u.more["r"], 16) for u in ups],
-                  change=trace.change, whole=whole_of(trace.header))
+                  change=trace.change, whole=whole_of(trace.header), detail=detail_of(trace.header))
         game = Game(a.game_dir, run)
         game.watch(0x4EED54, lambda game=game: game.w32(game.reg("eax") + 0x70, 0))     # the recorder's window
         why = game.play()
@@ -969,6 +993,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--rng-at-spawn", type=rng_state, help="supply the spawn clock seed (0x42EB0B) once")
     p.add_argument("--no-keyboard", action="store_true", help="the keys come from a script, as in most recordings")
     p.add_argument("--whole", action="store_true", help="he is whole again before each update, for as long as he lives")
+    p.add_argument("--detail", choices=DETAILS, help="he chooses that level of detail before the first picture")
     p.add_argument("--mission-file", type=Path, help="a changed copy of MISSION's file")
     p.add_argument("--name", help="the recording's name, for one MISSION")
     p.add_argument("--jobs", type=int, default=1)

@@ -193,6 +193,10 @@ static int parse_header_line(const char *line, ow_trace_file *out)
         out->has_rng_after_load = 1;
     }
     if (take_key(&p, "whole=") && parse_i32_list(&p, ",", 2u, out->whole) != 0) return -1;
+    if (take_key(&p, "detail=")) {
+        if (parse_i32_tok(&p, &out->detail) != 0 || out->detail < 0 || out->detail > 2) return -1;
+        out->has_detail = 1;
+    }
     return *skip_ws(p) == '\0' ? 0 : -1;
 }
 

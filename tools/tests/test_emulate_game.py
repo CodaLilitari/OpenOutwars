@@ -178,6 +178,13 @@ class FormTests(unittest.TestCase):
         self.assertEqual(eg.whole_of({"whole": "7,0"}), (7, 0))
         self.assertIsNone(eg.whole_of({}))
 
+    def test_the_level_of_detail(self):
+        run = eg.Run.new("Mik01", 2, detail=1)
+        self.assertEqual((run.detail, eg.Run.new("Mik01", 2).detail), (1, None))
+        self.assertEqual((eg.detail_of({"detail": "0"}), eg.detail_of({})), (0, None))
+        with self.assertRaisesRegex(ValueError, "detail"):
+            eg.small(eg.Trace(made_up().header | {"detail": "1"}, made_up().lines), "a")
+
     def test_an_older_small_recording_says_nothing_of_the_pictures(self):
         text = eg.small(made_up(), "a")
         older = "\n".join(part for part in text.splitlines() if not part.startswith("moves "))

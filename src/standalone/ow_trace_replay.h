@@ -112,6 +112,11 @@ typedef struct ow_trace_file {
     /* His hit points and armour before each update, for as long as he lives.
      * Without them he has what is left to him: 0, 0. */
     int32_t         whole[2];
+    /* The level of detail (OW_DETAIL_*) at which it was played. What is drawn
+     * takes random numbers, so a replay needs the same one. The caller sets
+     * it, for a simulation does not know. */
+    int32_t         has_detail;
+    int32_t         detail;
     ow_trace_frame *frames;
     uint32_t        frame_count;
     uint32_t        frame_cap;

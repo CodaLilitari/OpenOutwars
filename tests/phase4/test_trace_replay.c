@@ -198,14 +198,15 @@ static void test_parser_boundaries(void)
     };
     static const char *const bad_headers[] = {
         "driver=2", "rng_at_load=12", "rng_at_load=0x0z", "rng_after_load=0x1 rng_at_load=0x2",
-        "whole=50", "whole=50,", "whole=50,40,30", "whole=50;40", "whole=x,40", "whole=50,40 rng_at_load=0x2"
+        "whole=50", "whole=50,", "whole=50,40,30", "whole=50;40", "whole=x,40", "whole=50,40 rng_at_load=0x2",
+        "detail=3", "detail=-1", "detail=low", "detail=", "detail=1 whole=50,40"
     };
     char text[4096], trigs[512] = "", units[2048] = "";
     ow_trace_file tf;
     size_t k;
 
     snprintf(text, sizeof(text),
-             "%s rng_after_load=0x0 whole=50,40\n%s | - | - | r=0x1 c=-2147483648 e=0xFEDCBA98 p=0x7 "
+             "%s rng_after_load=0x0 whole=50,40 detail=1\n%s | - | - | r=0x1 c=-2147483648 e=0xFEDCBA98 p=0x7 "
              "v=-2147483648,2147483647,-3@4,-5,6 m=w1\n%s\n# end\n", header, tick, footer);
     CHECK(ow_trace_parse(text, &tf) == 0 && tf.frame_count == 1u &&
           tf.has_rng_after_load && !tf.has_rng_at_load && tf.seed == UINT32_MAX &&
@@ -215,13 +216,15 @@ static void test_parser_boundaries(void)
           tf.frames[0].has_rng_picture && tf.frames[0].rng_picture == 7u,
           "parse decimal and hex boundaries, dump end states and optional load keys");
     CHECK(tf.whole[0] == 50 && tf.whole[1] == 40, "a player who is whole again");
+    CHECK(tf.has_detail == 1 && tf.detail == 1, "the level of detail at which it was played");
     CHECK(tf.frames[0].has_view == 1 && tf.frames[0].view[0] == INT32_MIN && tf.frames[0].view[1] == INT32_MAX &&
           tf.frames[0].view[2] == -3 && tf.frames[0].eye[0] == 4 && tf.frames[0].eye[1] == -5 && tf.frames[0].eye[2] == 6,
           "how the picture is seen");
     CHECK(tf.frames[0].sounds_sum[0] == 0u && tf.frames[0].sounds_sum[1] == 0u && tf.frames[0].sounds_sum[2] != 0u, "and the music");
     ow_trace_file_free(&tf);
     snprintf(text, sizeof(text), "%s\n%s | - | -\n", header, tick);
-    CHECK(ow_trace_parse(text, &tf) == 0 && tf.whole[0] == 0 && tf.frames[0].has_view == 0, "nothing of that when it is not there");
+    CHECK(ow_trace_parse(text, &tf) == 0 && tf.whole[0] == 0 && tf.has_detail == 0 && tf.frames[0].has_view == 0,
+          "nothing of that when it is not there");
     ow_trace_file_free(&tf);
 
     for (k = 0; k < sizeof(bad_sections) / sizeof(bad_sections[0]); ++k) {
