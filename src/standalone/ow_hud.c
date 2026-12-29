@@ -555,8 +555,9 @@ static int hud_talk(ow_hud *hud, const ow_shell *shell, int32_t x, int32_t y, in
         char text[sizeof l->sender + sizeof l->text + 16];
         const char *from = text;
         if (l->age_ms > HUD_TALK_MS && !writes) continue;
-        if (l->kind == OW_CHAT_SYSTEM) (void)snprintf(text, sizeof text, "%s", l->text);
-        else (void)snprintf(text, sizeof text, "%s%s: %s", l->sender, l->kind == OW_CHAT_TEAM ? " (TEAM)" : "", l->text);
+        if (l->kind == OW_CHAT_SYSTEM) (void)snprintf(text, sizeof text, "%.*s", (int)sizeof l->text - 1, l->text);
+        else (void)snprintf(text, sizeof text, "%.*s%s: %.*s", (int)sizeof l->sender - 1, l->sender,
+                            l->kind == OW_CHAT_TEAM ? " (TEAM)" : "", (int)sizeof l->text - 1, l->text);
         while (*from != '\0') {
             const char *begins = from;
             int size;

@@ -166,7 +166,7 @@ add_library(ow_android_core STATIC
     "${OW_REPO_ROOT}/src/audio/ow_peak_limiter.c"
     "${OW_REPO_ROOT}/src/audio/ow_sdl3_audio.c"
 
-    # Networking Transports (OWP2 + Dropzone HTTP lobby; WebRTC compiled off on NDK)
+    # Networking transports. WebRTC is compiled off on the NDK, so nobody can go to a room from there yet.
     "${OW_REPO_ROOT}/src/net/ow_net_none.c"
     "${OW_REPO_ROOT}/src/net/ow_net_loopback.c"
     "${OW_REPO_ROOT}/src/net/ow_net_dplay_bridge.c"

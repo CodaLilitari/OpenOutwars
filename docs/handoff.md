@@ -24,9 +24,10 @@ middle, on the branch `red/network-rooms`.
   mission that he lacks. The pages and the HUD were looked at in Classic: Direct3D and in
   Enhanced.
 - **What was not checked.**
-  - *The browser.* There is no Emscripten here, so its program was only checked for its
-    types, and the queue of its data channel was tested as a native program.
-    `tests/phase4/dogfood_e2e.mjs` has the new way into a game and has not run with it.
+  - *A game with a browser.* CI builds its program and runs `test_wasm_smoke.js` and
+    `test_page_net.mjs`, and `test_wasm_net` tests the queue of its data channel.
+    `tests/phase4/dogfood_e2e.mjs`, a whole game between a program and a page, has the new
+    way in and has not run with it.
   - *Two real machines*, and somebody with a mouse in the new pages. Nobody has tried
     either yet.
   - *The sanitizers*, on the engine's part in its last form and on everything after it.
@@ -34,14 +35,14 @@ middle, on the branch `red/network-rooms`.
     the points that a message gives by its reason, what is let go of, things that fall, the
     ring of victims, and some lines of text.
 - **Next, in this order.**
-  1. Look at what CI says to this branch, above all to WebAssembly and Windows, and then run
-     the end-to-end test in a browser.
+  1. The end-to-end test in a browser, with CI's WebAssembly bundle or one's own.
   2. Tests for what the last commit has: the digits with Alt and the file of taunts
      (`ow_peers_taunts`, `ow_peers_read_taunts`), the table of points and the lines of talk
      (`hud_table_draw`, `hud_talk` in `ow_hud.c`), and a room for one (`ow_game_net_alone`).
      So far they were only looked at.
   3. The sanitizers, and the tests for the planted mistakes.
-  4. A game between two real machines, and then a transport that stock copies understand.
+  4. A game between two real machines, WebRTC on Android, and then a transport that stock
+     copies understand.
 
 **29 December 2026** · Network games by the original's rules, in the engine (by Red).
 

@@ -28,7 +28,7 @@ openoutwars --game-dir DIR --host --lobby http://LOBBY:27920
 
 **What others need to reach.** Without a lobby the host listens on port 27916, and on 27915 for whoever looks for rooms in the same network. If these are taken he uses another port, which the waiting room shows him. Then his room is in no list, and others have to write the port behind his address. With a [lobby](lobby.md) nobody has to reach the host by himself. There is no public one, so the address in the menu is empty until somebody writes one into it.
 
-**In a browser** one can only join through a lobby. The host's own port does not answer pages from elsewhere (CORS).
+**In a browser** one can only join through a lobby. The host's own port does not answer pages from elsewhere (CORS). **On Android** one can only play alone so far, because that program is built without WebRTC.
 
 **Missions of others.** Whoever does not have the room's mission gets it from the lobby or from the host, and it is checked by its SHA-256. It goes to `missions` in the folder of `config.ini`, or to `--missions-dir`. That is also where one's own fan-made missions have to be for others to get them. Never one of the game's own files goes over the wire.
 

@@ -347,7 +347,8 @@ uint32_t ow_game_net_look(ow_game *game, ow_game_net_found *out, uint32_t cap, i
     uint32_t n = 0u, i, got = 0u;
     *lobby = OW_NET_OK;
     if (net == NULL) return 0u;
-#if defined(OW_STANDALONE_HAVE_NET) && OW_STANDALONE_HAVE_NET && !defined(__EMSCRIPTEN__)
+    /* A page cannot ask its network, and a program without WebRTC (on Android) could not go there. */
+#if defined(OW_STANDALONE_HAVE_NET) && OW_STANDALONE_HAVE_NET && defined(OW_HAVE_WEBRTC) && OW_HAVE_WEBRTC && !defined(__EMSCRIPTEN__)
     if (strcmp(net->backend, "webrtc") == 0) {
         static ow_net_session_desc near_by[8];
         if (ow_lan_signal_discover(OW_NET_DEFAULT_LAN_PORT, NULL, 400u, near_by, 8u, &got) != OW_NET_OK) got = 0u;
