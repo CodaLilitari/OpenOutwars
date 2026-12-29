@@ -15,8 +15,8 @@ middle, on the branch `red/network-rooms`.
   and if it was the host another one decides. There is talk, there are taunts, the names
   over the others, and the table of points. The rules of our own that the port had are gone,
   and so is the sixth game, which nobody can play in the original either.
-- **The branches.** `red/network-games` (#57) has the engine's part and waits for Andrei's
-  yes. `red/network-rooms` stands on it and is to be merged after it.
+- **The branches.** The engine's part (#57) is on `main` since the same evening. The rest is
+  on `red/network-rooms` (#58, a draft).
 - **How it was checked.** All CTests and Python tests on Linux, the eight recordings of the
   real game, and 37 network games of the original with 122 machines, in which our engine does
   the same in every field that `emulate_game.py compare` knows. Two programs without a window
