@@ -185,19 +185,22 @@ void ow_panel_name(ow_sim *sim, int slot, int32_t signature)
     ow_col_ray_result ray;
     int32_t to[3];
     int16_t ang[3];
-    int k;
+    int k, hidden = 0;
     if (away / 32 > panel_range(sim, signature) || (int16_t)(away / 32) > 1000) return;
     for (k = 0; k < 3; k++) to[k] = (int32_t)((uint32_t)at[k] - (uint32_t)p->at[k]);
     ow_hy_vec3_to_angles(to, away, ang);
     k = ow_body_angle_wrap_16((int32_t)ang[2] - p->yaw);
     if (k > 910 || k < -910) return;
-    if (sim->has_dpc && ow_col_hierarchy_raycast(&sim->dpc, p->at, at, 1, &ray)) {
+    if (sim->has_dpc) {
+        hidden = ow_col_hierarchy_raycast(&sim->dpc, p->at, at, 1, &ray);
+        if (ray.leaves) sim->shot_left = ray.left;
+    }
+    if (hidden) {
         p->seen &= (uint8_t)~bit;
     } else {
         p->seen |= bit;
         p->named |= bit;
     }
-    if (sim->has_dpc && ray.leaves) sim->shot_left = ray.left;
 }
 
 /* 0x4412D0, 0x47175A */
