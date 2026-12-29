@@ -2,6 +2,40 @@
 
 How the original's network games work, down to what goes over the wire, is in [network-games.md](network-games.md). This page is about playing: what is in the GOG release, what one can try today, and what OpenOutwars does and plans.
 
+## Playing it in OpenOutwars
+
+This is new since 29 December 2026, and nobody has played it over a real network yet. Two programs on one computer do, with and without a lobby.
+
+**From the menus.** The network games are behind **Group Maneuvers**. The page has one's callsign, a password, a lobby's address, and the rooms that there are in this network and in the lobby.
+
+- **Open a room** makes a waiting room for others to come to. The host chooses the mission, the kind of game, how many can come, the time, the points and what one may have on, as in the original's [waiting room](network-games.md#how-they-meet). When everybody is ready he launches.
+- **Join by address** goes to somebody whose room is not in a list. His address is enough, for example `192.168.1.5`.
+- **T** writes to the others. In the game **Y** writes to one's team, and in the waiting room a switch beside the line says who reads it.
+- In the game **N** shows the points, and Alt with a digit is a [taunt](network-games.md#what-one-hears-of-it).
+- After a game one is back in the room, and the next one can begin.
+
+**Alone.** The network missions are also under **Single Mission**. That opens a room that nobody else can come to, with the same choices, and nothing goes over the network. That game waits while the menu is open. One with others goes on.
+
+**From the command line.**
+
+```bash
+openoutwars --game-dir DIR --host --mission rag2m --mp-mode ctf --callsign Red
+openoutwars --game-dir DIR --join 192.168.1.5 --callsign Vespera
+openoutwars --game-dir DIR --host --lobby http://LOBBY:27920
+```
+
+`--launch N` is for programs without a window: ready at once, and the host launches when N are there.
+
+**What others need to reach.** Without a lobby the host listens on port 27916, and on 27915 for whoever looks for rooms in the same network. If these are taken he uses another port, which the waiting room shows him. Then his room is in no list, and others have to write the port behind his address. With a [lobby](lobby.md) nobody has to reach the host by himself. There is no public one, so the address in the menu is empty until somebody writes one into it.
+
+**In a browser** one can only join through a lobby. The host's own port does not answer pages from elsewhere (CORS).
+
+**Missions of others.** Whoever does not have the room's mission gets it from the lobby or from the host, and it is checked by its SHA-256. It goes to `missions` in the folder of `config.ini`, or to `--missions-dir`. That is also where one's own fan-made missions have to be for others to get them. Never one of the game's own files goes over the wire.
+
+What the menus remember is in `config.ini`: `callsign`, and in `[network]` the `lobby_url` and the last `address`.
+
+All machines need the same version of our protocol, which is 4 now (`ow_net_proto.h`). Copies of the original cannot take part yet.
+
 ## Verdict: intact in the GOG release
 
 The GOG store page lists only single-player, but nothing was removed:
@@ -110,7 +144,7 @@ The reimplementation will put networking behind a transport interface with two b
 | **DirectPlay-compatible** | Speaks the original protocol, so OpenOutwars can play against stock GOG and retail copies. Default for mixed lobbies. |
 | **Modern UDP** (opt-in) | No DirectPlay dependency, IPv6, no port forwarding (see below), an optional dedicated or headless host, and room for fixes the old protocol can't carry. Works only between OpenOutwars clients, in a desktop app or a browser. |
 
-The game-side message layer stays the same in both, so modes, missions and rules don't fork. That layer is there since 29 December 2026: the engine plays a network game [by the original's own rules and messages](network-games.md#in-openoutwars). The menus and the lobby do not use it yet. They still start games by rules of our own (OWP2, [phase4.md](phase4.md)).
+The game-side message layer stays the same in both, so modes, missions and rules don't fork. That layer is [the original's own rules and messages](network-games.md#in-openoutwars), and the menus and the lobby use it since 29 December 2026. The DirectPlay-compatible transport does not exist yet.
 
 ### No port forwarding
 
