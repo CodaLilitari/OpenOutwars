@@ -108,18 +108,20 @@ static void collect(machine *m, uint32_t turn)
     }
 }
 
-/* What a machine sends before an update is still in time for the turn. In the update there is then nothing left to say. */
+/* What a machine sends before an update is still in time for the turn. In the update there is then nothing left to say.
+ * The recorder stops a machine only here, when its last update is over. */
 static void before(machine *m, uint32_t i)
 {
     ow_sim *sim = ow_game_sim(m->game);
+    const uint32_t us = m->trace.frames[i < m->r.count ? i : i - 1u].dt_us;
     m->sent       = 0u;
     m->text[3][0] = '\0';
     memcpy(m->fired, sim->trigger_fire_count, sizeof m->fired);
     sim->audio_event_count = 0u;
-    ow_trace_give_input(sim, &m->trace, i);
-    sim->sim_time_us += m->trace.frames[i].dt_us;
+    if (i < m->r.count) ow_trace_give_input(sim, &m->trace, i);
+    sim->sim_time_us += us;
     ow_peers_before(sim);
-    sim->sim_time_us -= m->trace.frames[i].dt_us;
+    sim->sim_time_us -= us;
     collect(m, m->trace.net_pictures + i + (uint32_t)m->trace.net_delay - 1u);
 }
 
@@ -138,8 +140,12 @@ static void update(machine *m, uint32_t i)
     for (from = 0; from < OW_PEERS; from++)
         for (k = 0u; k < posted; k++) {
             const letter *l = &post[k];
-            if (l->turn == turn && l->from == from && from != own && (l->what.slot < 0 || l->what.slot == own))
+            if (l->turn != turn || l->from != from) continue;
+            if (l->what.size == 1u) {
+                if (from != own || l->what.bytes[0] == OW_PEER_HOST) (void)ow_peers_hear(sim, from, l->what.bytes[0]);
+            } else if (from != own && (l->what.slot < 0 || l->what.slot == own)) {
                 (void)ow_peers_receive(sim, from, l->what.bytes, l->what.size);
+            }
         }
     ow_sim_step_exact(sim, given->dt_ticks, given->dt_us);
     collect(m, turn + (uint32_t)m->trace.net_delay);
@@ -181,6 +187,20 @@ static void update(machine *m, uint32_t i)
     }
 }
 
+/* After his last update somebody leaves, or the next one is the host then: a letter with one byte. */
+static void leaves(uint32_t turn, int from, uint8_t what)
+{
+    letter *l = &post[posted];
+    if (posted == POST) return;
+    memset(l, 0, sizeof *l);
+    l->turn          = turn;
+    l->from          = from;
+    l->what.slot     = -1;
+    l->what.size     = 1u;
+    l->what.bytes[0] = what;
+    posted++;
+}
+
 /* Until all are through, or somebody does something else, for then so do the others. Returns the updates of all
  * machines. */
 static unsigned play(const char *game_dir, int count)
@@ -189,7 +209,7 @@ static unsigned play(const char *game_dir, int count)
     const int change = all[0].r.change[0] != '\0';
     uint32_t turn, k, left, last = 0u;
     unsigned played = 0u;
-    int m, part, good = 1, same = 1;
+    int m, part, good = 1, same = 1, host = 0;
     snprintf(changed, sizeof changed, "test_network_%ld.mis", own_number());
     if (change && !write_changed(game_dir, &all[0].r, changed)) {
         CHECK(0, "%s: the mission's file cannot be changed", all[0].r.name);
@@ -210,11 +230,22 @@ static unsigned play(const char *game_dir, int count)
         for (part = 0; part < 2; part++)
             for (m = 0; m < count; m++) {
                 const uint32_t i = turn - all[m].trace.net_pictures;
-                if (turn < all[m].trace.net_pictures || i >= all[m].r.count) continue; /* he waits, or it is over for him */
-                if (part == 0) before(&all[m], i);
-                else update(&all[m], i);
-                played += (unsigned)part;
+                if (turn < all[m].trace.net_pictures) continue; /* he waits, */
+                if (part == 0 && (i < all[m].r.count || (i == all[m].r.count && ow_game_sim(all[m].game)->ended == OW_MISSION_RUNNING)))
+                    before(&all[m], i);
+                if (part == 0 || i >= all[m].r.count) continue; /* or it is over for him */
+                update(&all[m], i);
+                played++;
                 same = same && !all[m].other && !all[m].unheard;
+                if (i + 1u == all[m].r.count && all[m].trace.net_leaves) {
+                    const uint32_t then = turn + 1u + (uint32_t)all[m].trace.net_delay; /* when that turn is over */
+                    int next = m + 1;
+                    leaves(then, m, OW_PEER_GONE);
+                    if (m != host) continue;
+                    while (next < count && all[next].r.count <= i + 1u) next++;
+                    host = next;
+                    if (host < count) leaves(then, host, OW_PEER_HOST);
+                }
             }
     }
     for (m = 0; m < count; m++) {

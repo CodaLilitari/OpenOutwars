@@ -49,5 +49,6 @@ void     peers_rules_begin(ow_sim *sim);
 void     peers_rules_watch(ow_sim *sim);  /* before an update */
 void     peers_rules_step(ow_sim *sim);   /* in it, after the messages */
 void     peers_rules_event(ow_sim *sim, int slot, uint8_t sort, const int32_t v[4]);
+void     peers_rules_gone(ow_sim *sim, int slot); /* somebody leaves the game */
 
 #endif /* OW_PEERS_INT_H */

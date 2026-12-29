@@ -281,6 +281,22 @@ class DifferenceTests(unittest.TestCase):
                          ["what is heard from update 0 (1 times): nothing, here 54",
                           "what is heard after it from update 0 (1 times): 81.1@1,2,3, here nothing"])
 
+    def test_a_network_game(self):
+        """The others, the points, what is played for, and what it says of all that. The rooms do not count."""
+        def net(**other: str) -> str:
+            fields = {"q": "1,5,6,7;2,8,9,9", "b": "k01:1", "g": "-1,-1,-1;10,0", "n": "1.0500",
+                      "o": "-.111d0100;0.11fe01;-.22aa"} | other
+            return line(3, 1, 2, 900) + "".join(f" {name}={text}" for name, text in fields.items() if text)
+        self.assertEqual(eg.differences([net()], [net()]), [])
+        self.assertEqual(eg.differences([net()], [net(o="-.111d0100;-.22aa", n="")]), [])
+        for other, said in (({"q": "1,5,6,7;2,8,9,8"}, "the others from update 3 (1 times): 2,8,9,9, here 2,8,9,8"),
+                            ({"q": "1,5,6,7"}, "the others from update 3 (1 times): 2,8,9,9, here nothing"),
+                            ({"b": ""}, "the points from update 3 (1 times): k01:1, here "),
+                            ({"g": "0,-1,-1;10,0"}, "the flags or the ball from update 3 (1 times): -1,-1,-1, here 0,-1,-1"),
+                            ({"o": "-.111d0100;-.22ab"}, "what it tells the others from update 3 (1 times): -.22aa, here -.22ab")):
+            self.assertEqual(eg.differences([net()], [net(**other)]), [said])
+        self.assertEqual(eg.of_the_game("-.1104;-.1105;1.111d;2.111e;-.1122;-.1123;-.1124;0.2200"),
+                         "-.1105;1.111d;-.1122;-.1123;0.2200")
 
     def test_the_numbers_of_whole_frames(self):
         said = "FRAME_RNG continuous=0 synchronized=5 compared=4 alike={} first_div={}\n"

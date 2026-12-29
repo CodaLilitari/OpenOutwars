@@ -78,19 +78,35 @@ int peers_place(const int32_t at[3])
     return 1;
 }
 
-int ow_peers_receive(ow_sim *sim, int32_t slot, const uint8_t *bytes, size_t size)
+static int peers_comes_in(ow_peers *ps, int32_t slot, const uint8_t *bytes, size_t size)
 {
-    ow_peers *ps = sim != NULL ? sim->peers : NULL;
-    ow_peer_message *m;
-    if (ps == NULL || bytes == NULL || size < 2u || size > OW_PEER_MESSAGE_CAP ||
-        slot < 0 || slot >= OW_PEERS || slot == ps->set.own || !ps->set.there[slot] || ps->in_count >= PEERS_WAITING)
-        return -1;
-    m = peers_push(&ps->in, &ps->in_count, &ps->in_cap);
+    ow_peer_message *m = peers_push(&ps->in, &ps->in_count, &ps->in_cap);
     if (m == NULL) return -1;
     m->slot = slot;
     m->size = (uint32_t)size;
     memcpy(m->bytes, bytes, size);
     return 0;
+}
+
+int ow_peers_receive(ow_sim *sim, int32_t slot, const uint8_t *bytes, size_t size)
+{
+    ow_peers *ps = sim != NULL ? sim->peers : NULL;
+    if (ps == NULL || bytes == NULL || size < 2u || size > OW_PEER_MESSAGE_CAP ||
+        (bytes[0] != OW_PEER_EVENT && bytes[0] != OW_PEER_STATE) ||
+        slot < 0 || slot >= OW_PEERS || slot == ps->set.own || !ps->set.there[slot] || ps->gone[slot] ||
+        ps->in_count >= PEERS_WAITING)
+        return -1;
+    return peers_comes_in(ps, slot, bytes, size);
+}
+
+int ow_peers_hear(ow_sim *sim, int32_t slot, uint8_t what)
+{
+    const uint8_t bytes[2] = {what, 0u};
+    ow_peers *ps = sim != NULL ? sim->peers : NULL;
+    if (ps == NULL || slot < 0 || slot >= OW_PEERS || !ps->set.there[slot] || ps->gone[slot] ||
+        (what != OW_PEER_HOST && (what != OW_PEER_GONE || slot == ps->set.own)))
+        return -1;
+    return peers_comes_in(ps, slot, bytes, sizeof bytes);
 }
 
 int ow_peers_take(ow_sim *sim, ow_peer_message *out)
@@ -714,6 +730,16 @@ static void peers_event_comes(ow_sim *sim, int slot, uint8_t sort, const uint8_t
     }
 }
 
+/* 0x457B6C: he has left the game. What he has carried falls where he is, on every machine that hears of it. */
+static void peers_gone(ow_sim *sim, int slot)
+{
+    sim->players[slot].active = 0;
+    sim->pilot_picture[slot].figure = 0u; /* and his shadow goes with him (+0x140) */
+    peers_say_of(sim, 0x758u, slot, NULL);
+    peers_rules_gone(sim, slot);
+    sim->peers->gone[slot] = 1u;
+}
+
 /* ---- an update ------------------------------------------------------------ */
 
 void ow_peers_before(ow_sim *sim)
@@ -732,7 +758,12 @@ void ow_peers_step(ow_sim *sim)
     peers_own_state(sim);
     for (i = 0u; i < ps->in_count; i++) {
         const ow_peer_message *m = &ps->in[i];
-        if (m->bytes[0] == OW_PEER_STATE)
+        if (ps->gone[m->slot]) continue;
+        if (m->bytes[0] == OW_PEER_GONE)
+            peers_gone(sim, m->slot);
+        else if (m->bytes[0] == OW_PEER_HOST)
+            ps->set.host = m->slot;
+        else if (m->bytes[0] == OW_PEER_STATE)
             peers_state_comes(sim, m->slot, m->bytes + 2, m->size - 2u);
         else if (m->bytes[0] == OW_PEER_EVENT)
             peers_event_comes(sim, m->slot, m->bytes[1], m->bytes + 2, m->size - 2u);

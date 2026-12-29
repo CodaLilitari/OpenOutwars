@@ -203,6 +203,7 @@ The fourth section holds any of `r=`, `c=`, `e=`, `p=`, `v=`, `s=`, `f=` and `m=
 | `players=<hex>;<hex>...` | what each has put on, from slot 0 on, who is the host |
 | `waits=<ticks>[,<hex>];...` | the pictures of the waiting: how far each goes on, and the random numbers for it |
 | `victims=<slot>,...` | with Assassin, whom each is after at the beginning, or -1 |
+| `leaves=1` | after his last update he leaves the game, and the others hear of it |
 
 and these fields at the end of each line:
 

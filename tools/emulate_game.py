@@ -664,12 +664,25 @@ class Update:
         return [t for t in self.more.get(when, "").split(";") if t]
 
 
+def of_the_game(said: str) -> str:
+    """Of the messages of a network game those that have to do with it, and not with the rooms before it or with
+    whether something has arrived"""
+    def is_it(m: str) -> bool:
+        kind, sort = bytes.fromhex(m.partition(".")[2])[:2]
+        return kind == 0x22 or (kind == 0x11 and (5 <= sort <= 0x1D or sort in (0x22, 0x23)))
+    return ";".join(m for m in said.split(";") if m and is_it(m))
+
+
+NET_FIELDS = (("q", "the others"), ("b", "the points"), ("g", "the flags or the ball"), ("o", "what it tells the others"))
+
+
 def differences(theirs: list[str], ours: list[str]) -> list[str]:
     """What is not the same in two recordings, in the order in which it begins"""
     first: dict[str, tuple[int, str]] = {}
     count: dict[str, int] = {}
     hears = any(" s=" in line or " f=" in line for line in theirs)  # the recorder in the real game does not write them down
     plays = any(" m=" in line for line in theirs)
+    net = any(" g=" in line for line in theirs)
 
     def note(what: str, tick: int, a, b) -> None:
         first.setdefault(what, (tick, f"{a}, here {b}"))
@@ -703,6 +716,10 @@ def differences(theirs: list[str], ours: list[str]) -> list[str]:
             if (plays if when == "m" else hears) and a.sounds(when) != b.sounds(when):
                 pairs = itertools.zip_longest(a.sounds(when), b.sounds(when), fillvalue="nothing")
                 note(what, a.tick, *next(p for p in pairs if p[0] != p[1]))
+        for field, what in NET_FIELDS if net else ():
+            both = [(of_the_game(u.more.get(field, "")) if field == "o" else u.more.get(field, "")).split(";") for u in (a, b)]
+            if both[0] != both[1]:
+                note(what, a.tick, *next(p for p in itertools.zip_longest(*both, fillvalue="nothing") if p[0] != p[1]))
     if len(theirs) != len(ours):
         note("the length", min(len(theirs), len(ours)), len(theirs), len(ours))
     return [f"{what} from update {tick} ({count[what]} times): {said}"

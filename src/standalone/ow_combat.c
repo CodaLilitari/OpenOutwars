@@ -1615,7 +1615,8 @@ static int shot_touches_player(const ow_sim *sim, const ow_sim_projectile *pr, c
     /* his figure stays where his last update has left it, whoever carries him */
     const int32_t *at = rp->combat.body.carried || rp->combat.body.pulled ? rp->combat.body.figure : rp->pos;
     ow_proj_party who;
-    if (!rp->active) return 0; /* 0x477B17: a dead man stops shots too, also when nothing is left of him to be seen */
+    /* 0x477B17: a dead man stops shots too, also when nothing is left of him to be seen, and so does one who has left */
+    if (!rp->active && !(sim->peers != NULL && sim->peers->gone[i])) return 0;
     who = party_player(sim, (int32_t)i);
     if (!shot_notices(sim, pr, from, &who)) return 0;
     /* without it, half his size, inside which the original asks no model */

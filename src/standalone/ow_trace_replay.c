@@ -220,6 +220,7 @@ static int parse_net_header(const char **pp, ow_trace_file *out)
             if (*p == ',') p++;
         }
     }
+    if (take_key(&p, "leaves=") && parse_i32_tok(&p, &out->net_leaves) != 0) return -1;
     out->has_net = 1;
     *pp = p;
     return net->own >= 0 && net->own < OW_PEERS && net->there[net->own] ? 0 : -1;
@@ -1116,6 +1117,7 @@ static int net_write_header(FILE *dump, const ow_trace_file *trace)
     }
     for (k = 0; k < OW_PEERS && trace->has_net && net->has_victims && n >= 0; k++)
         n = fprintf(dump, "%s%d", k ? "," : " victims=", (int)net->victim[k]);
+    if (trace->net_leaves != 0 && n >= 0) n = fprintf(dump, " leaves=%d", (int)trace->net_leaves);
     return n < 0 ? -1 : fprintf(dump, "\n");
 }
 
@@ -1171,9 +1173,8 @@ static const char *net_message(const char *p, ow_peer_message *m)
 static int net_is_the_games(const ow_peer_message *m)
 {
     if (m->size < 2u) return 0;
-    if (m->bytes[0] == OW_PEER_STATE) return 1;
-    return m->bytes[0] == OW_PEER_EVENT && ((m->bytes[1] >= 5u && m->bytes[1] <= 0x1Du) || m->bytes[1] == 0x22u ||
-                                            m->bytes[1] == 0x23u);
+    if (m->bytes[0] != OW_PEER_EVENT) return 1;
+    return (m->bytes[1] >= 5u && m->bytes[1] <= 0x1Du) || m->bytes[1] == 0x22u || m->bytes[1] == 0x23u;
 }
 
 static void net_comes_in(ow_sim *sim, const char *text)
@@ -1181,7 +1182,9 @@ static void net_comes_in(ow_sim *sim, const char *text)
     ow_peer_message m;
     while (text != NULL && *text != '\0') {
         text = net_message(text, &m);
-        if (net_is_the_games(&m)) (void)ow_peers_receive(sim, m.slot, m.bytes, m.size);
+        if (!net_is_the_games(&m)) continue;
+        if (m.bytes[0] == OW_PEER_GONE || m.bytes[0] == OW_PEER_HOST) (void)ow_peers_hear(sim, m.slot, m.bytes[0]);
+        else (void)ow_peers_receive(sim, m.slot, m.bytes, m.size);
     }
 }
 

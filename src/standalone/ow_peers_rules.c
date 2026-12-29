@@ -509,26 +509,36 @@ void ow_peers_touches(ow_sim *sim, int slot, int k)
     }
 }
 
-void ow_peers_drops(ow_sim *sim)
+/* 0x45680C, 0x456DE8 */
+static void things_drop(ow_sim *sim, int slot)
 {
     ow_peers *ps = sim->peers;
-    const int own = ps->set.own;
-    const ow_sim_remote_player *rp = &sim->players[own];
+    const ow_sim_remote_player *rp = &sim->players[slot];
     const ow_body_state *b = &rp->combat.body;
     const int air = b->airborne != 0u;
     int k;
     for (k = 0; k < OW_PEER_THINGS; k++) {
         ow_peer_thing *t = &ps->thing[k];
         int32_t at[3];
-        if (!t->has[own] || ps->set.mode != (k == OW_PEER_BALL ? OW_MP_MODE_SMEAR_CYBORG : OW_MP_MODE_CTF)) continue;
+        if (!t->has[slot] || ps->set.mode != (k == OW_PEER_BALL ? OW_MP_MODE_SMEAR_CYBORG : OW_MP_MODE_CTF)) continue;
         /* a flag where he has carried it, and the ball where he is himself, but both on the ground or as high as he is */
         memcpy(at, k == OW_PEER_BALL ? rp->pos : t->at, sizeof at);
         at[2] = air ? rp->pos[2] : b->ground_z + (k == OW_PEER_BALL ? 5 : 0);
-        things_free(ps, k, own);
+        things_free(ps, k, slot);
         things_put(ps, k, at, air);
-        if (k == OW_PEER_BALL) peers_send(ps, PEER_BALL_FALLS, own, at[0], at[1], at[2]);
+        if (k == OW_PEER_BALL) peers_send(ps, PEER_BALL_FALLS, slot, at[0], at[1], at[2]);
         else peers_send(ps, PEER_FLAG_FALLS, (air ? 2 : 0) + k, at[0], at[1], at[2]);
     }
+}
+
+void ow_peers_drops(ow_sim *sim)
+{
+    things_drop(sim, sim->peers->set.own);
+}
+
+void peers_rules_gone(ow_sim *sim, int slot)
+{
+    things_drop(sim, slot);
 }
 
 void ow_peers_leaves(ow_sim *sim)

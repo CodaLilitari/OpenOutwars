@@ -43,6 +43,9 @@ struct ow_sim;
  * event. The original's have a head besides, with a number and the time. */
 #define OW_PEER_EVENT     0x11u
 #define OW_PEER_STATE     0x22u
+/* These two nobody else can say: DirectPlay does in the original, and here whoever carries the messages. */
+#define OW_PEER_HOST      0x01u /* somebody is the host from now on (0x457C56), */
+#define OW_PEER_GONE      0x05u /* or has left the game (0x457B6C) */
 
 #define OW_PEER_STATE_SIZE  0x48u  /* up to what has happened */
 #define OW_PEER_NEWS_CAP    0x204u /* and the most that this can take (0x4667B9) */
@@ -103,6 +106,9 @@ typedef struct ow_peer_thing {
 
 typedef struct ow_peers {
     ow_peers_setup set;
+    /* He has left. Nobody sees him any more, but shots still end where he was (0x477B17), and in the lists of
+     * players he stays (0x4F583C frees his place there and not what is in it): .set.there is still 1. */
+    uint8_t  gone[OW_PEERS];
     uint8_t  state[OW_PEERS][OW_PEER_STATE_SIZE]; /* 0x71F398: everybody's last one, as it goes over the wire */
     uint8_t  told[OW_PEERS][OW_PEER_WEAPONS]; /* 0x720670: how many shots of each weapon he has told of, */
     uint8_t  kind[OW_PEERS][OW_PEER_WEAPONS]; /* 0x7206A0: which weapon that was, */
@@ -150,8 +156,11 @@ int  ow_peers_rule(const struct ow_sim *sim, int rule);
 /* Somebody else sits at the machine that decides about him */
 int  ow_peers_is_other(const struct ow_sim *sim, int slot);
 
-/* A message has come in. It is read in the next update. */
+/* A message of one of the others has come in, a state or an event. It is read in the next update. */
 int  ow_peers_receive(struct ow_sim *sim, int32_t slot, const uint8_t *bytes, size_t size);
+
+/* So is this: OW_PEER_HOST or OW_PEER_GONE. Whoever has left does not come back. */
+int  ow_peers_hear(struct ow_sim *sim, int32_t slot, uint8_t what);
 
 /* The oldest one that has to go out. Returns 0 when there is none. */
 int  ow_peers_take(struct ow_sim *sim, ow_peer_message *out);
