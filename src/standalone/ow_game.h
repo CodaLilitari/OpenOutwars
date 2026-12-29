@@ -69,7 +69,7 @@ typedef struct ow_game_config {
     const char *mp_join_url;       /* or go into somebody else's */
     const char *mp_lobby_url;      /* the lobby through which they meet */
     const char *mp_password;
-    const char *mp_missions_dir;   /* where missions from others go, and where there are some */
+    const char *mp_missions_dir;   /* where missions from others go, and where there are some, or NULL for the usual place */
     int32_t     mp_launch;         /* ready at once, and a host launches with so many players. 0 = as he says */
     int32_t     mp_mode;           /* -1 = mission default, else ow_mp_mode (0..5) */
     int32_t     suit_class;        /* -1 = mission default, else ow_suit_class (0..4) */
@@ -173,6 +173,8 @@ int ow_game_in_menu(const ow_game *game);
  * cleared in keys. Without them Escape quits. F10 changes the visual mode and
  * F11 the level of detail, to the next one and from the last to the first. */
 void ow_game_read_keys(ow_game *game, uint8_t keys[256]);
+/* What somebody has written, for the menus and the chat (ow_shell_writes) */
+void ow_game_read_text(ow_game *game, const char *text);
 
 /* How he plays. For no game: as it is at first. */
 void ow_game_set_controls(ow_game *game, const ow_game_controls *controls);

@@ -22,6 +22,11 @@ struct ow_input_ctx {
     double            mouse_acc_wheel; /* fine wheels send parts of a notch */
     uint32_t          mouse_buttons;   /* bits 0..4: L, R, M, X1, X2 */
 
+    /* What somebody has written, while that is wanted */
+    char              text[128];
+    size_t            text_size;
+    int               writes;
+
     /* What has gone down since somebody has read it last. A click may be over before that. */
     uint32_t          buttons_pressed;
     uint8_t           dik_pressed[256];
@@ -363,6 +368,34 @@ int ow_input_hold_pointer(ow_input_ctx *ctx, int hold)
     return SDL_GetWindowRelativeMouseMode(win);
 }
 
+void ow_input_write(ow_input_ctx *ctx, int wanted)
+{
+    SDL_Window *win;
+    if (ctx == NULL || !ctx->sdl_initialized) return;
+    if (wanted == 1 && SDL_HasScreenKeyboardSupport()) wanted = 0;
+    if ((wanted != 0) == ctx->writes || (win = SDL_GetKeyboardFocus()) == NULL) return;
+    if (!(wanted ? SDL_StartTextInput(win) : SDL_StopTextInput(win))) return;
+    ctx->writes    = wanted != 0;
+    ctx->text_size = 0u;
+}
+
+static void record_text(ow_input_ctx *ctx, const char *text)
+{
+    for (; *text != '\0' && ctx->text_size < sizeof ctx->text; text++)
+        if ((*text >= ' ' && *text <= '~') || *text == '\b') ctx->text[ctx->text_size++] = *text;
+}
+
+size_t ow_input_read_text(ow_input_ctx *ctx, char *out, size_t cap)
+{
+    size_t n;
+    if (ctx == NULL || cap == 0u) return 0u;
+    n = ctx->text_size < cap ? ctx->text_size : cap - 1u;
+    memcpy(out, ctx->text, n);
+    out[n]         = '\0';
+    ctx->text_size = 0u;
+    return n;
+}
+
 int ow_input_pointer_place(const ow_input_ctx *ctx, float place[2], int32_t size[2])
 {
     SDL_Window *win;
@@ -421,7 +454,12 @@ int ow_input_pump_events(ow_input_ctx *ctx)
             if (!ev.key.repeat) {
                 record_key_transition(ctx, (int)ev.key.scancode, 1,
                                       (uint32_t)(ev.key.timestamp / 1000000ull));
+            } else if (ctx->writes && ev.key.scancode == SDL_SCANCODE_BACKSPACE) {
+                record_text(ctx, "\b");
             }
+            break;
+        case SDL_EVENT_TEXT_INPUT:
+            if (ctx->writes) record_text(ctx, ev.text.text);
             break;
         case SDL_EVENT_KEY_UP:
             record_key_transition(ctx, (int)ev.key.scancode, 0,

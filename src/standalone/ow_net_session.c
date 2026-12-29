@@ -981,6 +981,7 @@ const char *ow_net_session_fetch_mission(ow_net_session *s)
     if (strstr(url, "://") != NULL ? ow_net_http_validate_pinned_mission_url(url, origin, NULL, 0u) != OW_NET_OK
                                    : ow_net_http_validate_mis_name(url) != OW_NET_OK)
         return NULL;
+    if (ow_lobby_make_dir(s->missions_dir) != OW_NET_OK) return NULL;
     if (ow_net_download_mission(s->transport, url, name, file, sizeof file) != OW_NET_OK || file[0] == '\0') {
         file[0] = '\0';
         if (s->lobby_url[0]) (void)ow_lobby_download_mission(s->lobby_url, url, s->missions_dir, file, sizeof file);

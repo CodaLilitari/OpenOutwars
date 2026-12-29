@@ -886,6 +886,12 @@ ow_shell_screen ow_shell_get_screen(const ow_shell *shell)
     return OW_SHELL_IN_GAME;
 }
 
+int ow_shell_writes(const ow_shell *shell)
+{
+    (void)shell;
+    return 0;
+}
+
 int ow_shell_get_presentation(const ow_shell *shell, ow_shell_presentation *out)
 {
     (void)shell;
@@ -1082,6 +1088,12 @@ int ow_lobby_download_mission(const char *lobby_url, const char *mission_name,
 {
     (void)lobby_url; (void)mission_name; (void)dest_dir;
     if (out_saved_path != NULL && out_cap > 0u) out_saved_path[0] = '\0';
+    return OW_NET_ERR_UNSUPPORTED;
+}
+
+int ow_lobby_make_dir(const char *dir)
+{
+    (void)dir;
     return OW_NET_ERR_UNSUPPORTED;
 }
 

@@ -25,7 +25,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define OW_WASM_NET_QCAP 64u
+/* Nothing of what has come may get lost, also not while the page is hidden and nobody reads it. Eight players
+ * send some 200 messages a second, so this is a few minutes of them. Whoever is further behind is out. */
+#define OW_WASM_NET_QCAP 65536u
 
 typedef struct wasm_net_evt_slot {
     uint32_t type;
@@ -45,11 +47,9 @@ typedef struct wasm_webrtc_impl {
     char                ice_servers[512];
     ow_net_session_desc session;
 
-    wasm_net_evt_slot   queue[OW_WASM_NET_QCAP];
-    uint32_t            q_head;
-    uint32_t            q_count;
-    uint8_t            *hold_bufs[OW_WASM_NET_QCAP];
-    uint32_t            hold_count;
+    wasm_net_evt_slot  *queue; /* a ring */
+    uint32_t            q_cap, q_head, q_count;
+    uint32_t            q_read; /* so many from its head on have been given away, and are free with the next poll */
 } wasm_webrtc_impl;
 
 static wasm_webrtc_impl *g_active_wasm_rtc = NULL;
@@ -84,15 +84,47 @@ static void wr_le32(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)((v >> 24u) & 0xFFu);
 }
 
+static void clear_queue(wasm_webrtc_impl *w)
+{
+    uint32_t i;
+    for (i = 0u; i < w->q_count; i++) free(w->queue[(w->q_head + i) % w->q_cap].data);
+    w->q_head = w->q_count = w->q_read = 0u;
+}
+
+/* Returns 0 when there is no room for one more. */
+static int queue_grows(wasm_webrtc_impl *w)
+{
+    const uint32_t cap = w->q_cap != 0u ? 2u * w->q_cap : 256u;
+    wasm_net_evt_slot *more;
+    uint32_t i;
+    if (w->q_count < w->q_cap) return 1;
+    if (cap > OW_WASM_NET_QCAP) return 0;
+    more = (wasm_net_evt_slot *)calloc(cap, sizeof(*more));
+    if (more == NULL) return 0;
+    for (i = 0u; i < w->q_count; i++) more[i] = w->queue[(w->q_head + i) % w->q_cap];
+    free(w->queue);
+    w->queue  = more;
+    w->q_cap  = cap;
+    w->q_head = 0u;
+    return 1;
+}
+
 static void push_evt(wasm_webrtc_impl *w, uint32_t type, uint32_t peer_id,
                      uint32_t reliable, const uint8_t *data, uint32_t len,
                      const char *name)
 {
-    uint32_t idx;
     wasm_net_evt_slot *slot;
-    if (w == NULL || w->q_count >= OW_WASM_NET_QCAP) return;
-    idx  = (w->q_head + w->q_count) % OW_WASM_NET_QCAP;
-    slot = &w->queue[idx];
+    if (w == NULL) return;
+    if (!queue_grows(w)) {
+        /* With a part missing the rest is no use. */
+        clear_queue(w);
+        w->connected = w->connecting = 0;
+        type         = OW_NET_EVT_DISCONNECTED;
+        data         = NULL;
+        len          = 0u;
+        if (!queue_grows(w)) return;
+    }
+    slot = &w->queue[(w->q_head + w->q_count) % w->q_cap];
     memset(slot, 0, sizeof(*slot));
     slot->type     = type;
     slot->peer_id  = peer_id;
@@ -245,7 +277,8 @@ EM_JS(int, ow_js_webrtc_join, (const char *endpoint_ptr, const char *callsign_pt
         }
     };
     pc.onconnectionstatechange = () => {
-        if (pc.connectionState === "failed" || pc.connectionState === "closed" || pc.connectionState === "disconnected") {
+        /* "disconnected" can still become better by itself, and is "failed" otherwise. */
+        if (pc.connectionState === "failed" || pc.connectionState === "closed") {
             _ow_wasm_webrtc_on_disconnected();
         }
     };
@@ -340,20 +373,9 @@ static int w_init(ow_net_transport *self, const ow_net_config *cfg)
     return OW_NET_OK;
 }
 
-static void w_clear_holds(wasm_webrtc_impl *w)
-{
-    uint32_t i;
-    for (i = 0u; i < w->hold_count; i++) {
-        free(w->hold_bufs[i]);
-        w->hold_bufs[i] = NULL;
-    }
-    w->hold_count = 0u;
-}
-
 static void w_leave(ow_net_transport *self)
 {
     wasm_webrtc_impl *w = (wasm_webrtc_impl *)self->impl;
-    uint32_t i;
     if (w == NULL) return;
     if (w->connected) {
         uint8_t bye[12];
@@ -368,13 +390,7 @@ static void w_leave(ow_net_transport *self)
     w->connecting    = 0;
     w->connected     = 0;
     w->local_peer_id = OW_NET_PEER_NONE;
-    for (i = 0u; i < OW_WASM_NET_QCAP; i++) {
-        free(w->queue[i].data);
-        w->queue[i].data = NULL;
-    }
-    w->q_head  = 0u;
-    w->q_count = 0u;
-    w_clear_holds(w);
+    clear_queue(w);
 }
 
 static void w_shutdown(ow_net_transport *self)
@@ -456,10 +472,15 @@ static uint32_t w_poll(ow_net_transport *self, ow_net_event *out_events, uint32_
     uint32_t out_n = 0u;
 
     if (w == NULL || out_events == NULL || max_events == 0u) return 0u;
-    w_clear_holds(w);
+    for (; w->q_read > 0u; w->q_read--) {
+        free(w->queue[w->q_head].data);
+        w->queue[w->q_head].data = NULL;
+        w->q_head = (w->q_head + 1u) % w->q_cap;
+        w->q_count--;
+    }
 
-    while (w->q_count > 0u && out_n < max_events) {
-        wasm_net_evt_slot *s = &w->queue[w->q_head];
+    while (out_n < w->q_count && out_n < max_events) {
+        const wasm_net_evt_slot *s = &w->queue[(w->q_head + out_n) % w->q_cap];
         ow_net_event *ev = &out_events[out_n++];
         memset(ev, 0, sizeof(*ev));
         ev->type     = s->type;
@@ -468,15 +489,8 @@ static uint32_t w_poll(ow_net_transport *self, ow_net_event *out_events, uint32_
         ev->data_len = s->data_len;
         ev->data     = s->data;
         copy_str(ev->peer_name, sizeof(ev->peer_name), s->peer_name);
-        if (s->data != NULL && w->hold_count < OW_WASM_NET_QCAP) {
-            w->hold_bufs[w->hold_count++] = s->data;
-        } else {
-            free(s->data);
-        }
-        s->data = NULL;
-        w->q_head = (w->q_head + 1u) % OW_WASM_NET_QCAP;
-        w->q_count--;
     }
+    w->q_read = out_n;
     return out_n;
 }
 
@@ -513,6 +527,7 @@ static void w_destroy(ow_net_transport *self)
 {
     if (self == NULL) return;
     w_shutdown(self);
+    if (self->impl != NULL) free(((wasm_webrtc_impl *)self->impl)->queue);
     free(self->impl);
     free(self);
 }

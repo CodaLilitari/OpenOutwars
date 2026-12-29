@@ -1864,7 +1864,10 @@ int32_t ow_game_effective_hud_style(const ow_game *game)
 
 void ow_game_set_input(ow_game *game, const ow_sim_input *in)
 {
+    static const ow_sim_input nothing;
     if (game != NULL) {
+        /* A network game goes on behind a menu, and he stands still there. */
+        if (ow_game_in_menu(game) && ow_net_session_state(game->net.session) == OW_ROOM_PLAYING) in = &nothing;
         ow_sim_set_input(&game->sim, in);
         game->sim.input.letters_aim = game->controls.letters_aim;
     }
@@ -1994,13 +1997,16 @@ int ow_game_read_input(ow_game *game, ow_input_ctx *input, ow_sim_input *in)
 {
     ow_p3_pointer_state ptr;
     ow_p3_gamepad_state pad;
+    char text[128];
     if (!ow_input_pump_events(input)) {
         game->quit_requested = 1;
         return 0;
     }
+    if (ow_input_read_text(input, text, sizeof text) > 0u) ow_game_read_text(game, text);
     ow_input_read_dik_state(input, in->dik_keys);
     in->has_dik = 1;
     ow_game_read_keys(game, in->dik_keys);
+    ow_input_write(input, ow_shell_writes(game->shell));
 
     ow_input_read_pointer(input, &ptr);
     ow_game_move_mouse(game, (float)ptr.rel_x, (float)ptr.rel_y, in);
@@ -2012,6 +2018,19 @@ int ow_game_read_input(ow_game *game, ow_input_ctx *input, ow_sim_input *in)
     return 1;
 }
 #endif
+
+void ow_game_read_text(ow_game *game, const char *text)
+{
+    ow_shell_event ev;
+    memset(&ev, 0, sizeof ev);
+    if (!ow_shell_writes(game->shell)) return;
+    for (; *text != '\0'; text++) {
+        ev.type     = *text == '\b' ? OW_SHELL_EVT_KEY_DOWN : OW_SHELL_EVT_TEXT_INPUT;
+        ev.dik_code = *text == '\b' ? OW_DIK_BACK : 0u;
+        ev.ch       = *text;
+        (void)ow_shell_handle_event(game->shell, game, &ev);
+    }
+}
 
 void ow_game_read_keys(ow_game *game, uint8_t keys[256])
 {

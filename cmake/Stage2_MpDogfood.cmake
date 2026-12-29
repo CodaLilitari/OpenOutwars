@@ -19,12 +19,11 @@ list(APPEND OW_STAGE2_WASM_SOURCES
 )
 
 list(APPEND OW_STAGE2_WASM_EXPORTS
-    _ow_wasm_mp_get_roster_json
-    _ow_wasm_mp_get_chat_json
-    _ow_wasm_mp_connect_dropzone
-    _ow_wasm_mp_disconnect
-    _ow_wasm_mp_load_net_mission
-    _ow_wasm_mp_get_stats_json
+    _ow_wasm_net_connect
+    _ow_wasm_net_disconnect
+    _ow_wasm_net_json
+    _ow_wasm_net_ready
+    _ow_wasm_net_say
 )
 
 list(APPEND OW_STAGE2_DEFS
@@ -51,9 +50,13 @@ endif()
 function(ow_stage2_register_mp_dogfood_tests)
     set(_ow_net_tests lobby_client)
     if(TARGET ow_net)
-        list(APPEND _ow_net_tests net_session game_net)
+        list(APPEND _ow_net_tests net_session game_net room_menu)
     endif()
-    set(_ow_net_env "OW_TEST_TEMP_DIR=${CMAKE_BINARY_DIR}/test_tmp_mp" "OW_ICE_SERVERS=")
+    set(_ow_net_env
+        "OW_TEST_TEMP_DIR=${CMAKE_BINARY_DIR}/test_tmp_mp"
+        "OW_CONFIG_DIR=${CMAKE_BINARY_DIR}/test_tmp_mp/config"
+        "OW_ICE_SERVERS="
+    )
     if(OW_TEST_GAME_DIR)
         list(APPEND _ow_net_env "OW_TEST_GAME_DIR=${OW_TEST_GAME_DIR}")
     endif()
@@ -63,6 +66,13 @@ function(ow_stage2_register_mp_dogfood_tests)
         add_test(NAME phase4_${_ow_test} COMMAND test_${_ow_test})
         set_tests_properties(phase4_${_ow_test} PROPERTIES ENVIRONMENT "${_ow_net_env}")
     endforeach()
+    # The browser's transport, with a stand-in for Emscripten's header
+    if(NOT MSVC AND TARGET ow_net)
+        add_executable(test_wasm_net tests/phase4/test_wasm_net.c src/net/ow_net_none.c)
+        target_include_directories(test_wasm_net PRIVATE tests/phase4/no_browser src)
+        target_link_libraries(test_wasm_net PRIVATE ow_warnings)
+        add_test(NAME phase4_wasm_net COMMAND test_wasm_net)
+    endif()
 endfunction()
 
 list(APPEND OW_STAGE2_TEST_SETUP ow_stage2_register_mp_dogfood_tests)

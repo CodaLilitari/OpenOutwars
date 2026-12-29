@@ -1074,6 +1074,8 @@ static void test_config_autodetect_and_gog_inno(const char *tmp_dir)
     ow_asset_config_defaults(&cfg_in);
     snprintf(cfg_in.game_dir, sizeof(cfg_in.game_dir), "%s", fake_game);
     snprintf(cfg_in.callsign, sizeof(cfg_in.callsign), "Vespera");
+    snprintf(cfg_in.lobby_url, sizeof(cfg_in.lobby_url), "http://lobby.example:27920");
+    snprintf(cfg_in.net_address, sizeof(cfg_in.net_address), "192.168.1.5:27916");
     cfg_in.visual_mode = OW_VMODE_ENHANCED;
     cfg_in.width       = 1280;
     cfg_in.height      = 720;
@@ -1083,6 +1085,16 @@ static void test_config_autodetect_and_gog_inno(const char *tmp_dir)
     CHECK(ow_asset_config_load(&cfg_out) == OW_ASSET_OK, "ow_asset_config_load");
     CHECK(strcmp(cfg_out.game_dir, fake_game) == 0, "config game_dir roundtrip");
     CHECK(strcmp(cfg_out.callsign, "Vespera") == 0, "config callsign roundtrip");
+    CHECK(strcmp(cfg_out.lobby_url, "http://lobby.example:27920") == 0 &&
+          strcmp(cfg_out.net_address, "192.168.1.5:27916") == 0, "config network roundtrip");
+    {
+        char missions[512];
+        join_p(pbuf, sizeof(pbuf), cfg_dir, "missions");
+        CHECK(ow_asset_default_missions_dir(missions, sizeof(missions)) == OW_ASSET_OK &&
+              strcmp(missions, pbuf) == 0, "missions of others are beside the config");
+        CHECK(ow_asset_default_missions_dir(missions, strlen(pbuf)) != OW_ASSET_OK && missions[0] == '\0',
+              "a folder that does not fit is none");
+    }
     CHECK(cfg_out.visual_mode == OW_VMODE_ENHANCED && cfg_out.width == 1280 &&
           cfg_out.height == 720 && cfg_out.audio_muted == 1,
           "config numeric fields roundtrip");

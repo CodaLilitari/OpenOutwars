@@ -146,6 +146,7 @@ typedef struct ow_lobby_game_info {
     uint32_t cur_players;
     uint32_t max_players;
     int      has_password;
+    int      playing; /* and does not wait for players */
 } ow_lobby_game_info;
 
 typedef struct ow_lobby_mission_info {
@@ -205,6 +206,9 @@ int ow_lobby_list_missions(const char *lobby_url,
 
 int ow_lobby_download_mission(const char *lobby_url, const char *mission_name,
                               const char *dest_dir, char *out_saved_path, size_t out_cap);
+
+/* The folder for missions from others, with those that it is in, if it is not there yet */
+int ow_lobby_make_dir(const char *dir);
 
 /* Any request, for whoever knows more about the lobby than this file. The caller frees *out_body. */
 int ow_lobby_http_request(const char *url, const char *method,

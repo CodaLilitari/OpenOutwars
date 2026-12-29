@@ -91,9 +91,11 @@ static int far_off(ow_game *const *g)
 static void test_a_mission_says(void)
 {
     static mission_file f;
-    char dir[480], path[512];
+    static char names[64][OW_NET_NAME_CAP];
+    char dir[480], path[512], title[32];
     ow_game *g;
     ow_room r;
+    int i, there = 0;
     where(dir, sizeof dir, NULL, "says");
     (void)make_dir(dir);
     mission_file_make(&f, "Three", 5, OW_MP_MODE_CTF, 0x1Au, 2, "");
@@ -132,10 +134,21 @@ static void test_a_mission_says(void)
     OW_ASSERT_EQ_INT(ow_game_net_mission(g, "../says/three", &r), -1);
     OW_ASSERT_EQ_INT(ow_game_net_mission(g, "", &r), -1);
     OW_ASSERT_EQ_INT(ow_game_net_mission(g, NULL, &r), -1);
-    OW_ASSERT_EQ_INT(ow_game_net_host(g, "alone", -1, NULL, NULL, NULL), -1);
-    OW_ASSERT_EQ_INT(ow_game_net_connect(g, "", NULL, NULL), -1);
+    OW_ASSERT_EQ_INT(ow_game_net_host(g, "alone", -1, NULL, NULL, NULL), OW_NET_ERR_NOT_FOUND);
+    OW_ASSERT_EQ_INT(ow_game_net_connect(g, "", NULL, NULL), OW_NET_ERR_INVALID);
     OW_ASSERT_EQ_INT(ow_game_net_mission(NULL, "three", &r), -1);
-    OW_ASSERT_EQ_INT(ow_game_net_connect(NULL, "x", NULL, NULL), -1);
+    OW_ASSERT_EQ_INT(ow_game_net_connect(NULL, "x", NULL, NULL), OW_NET_ERR_INVALID);
+    /* all that are there, by their names, and what they are called */
+    OW_ASSERT(ow_game_net_missions(g, names, 64u) >= 3u);
+    for (i = 0; i < 64 && names[i][0] != '\0'; i++) there += strcmp(names[i], "three") == 0 || strcmp(names[i], "alone") == 0;
+    OW_ASSERT_EQ_INT(there, 2);
+    OW_ASSERT_EQ_U32(ow_game_net_missions(g, names, 1u), 1u);
+    OW_ASSERT_EQ_INT(ow_game_net_mission(g, "three", &r), 0);
+    ow_game_net_title(g, &r, title, sizeof title);
+    OW_ASSERT_STREQ(title, "Three");
+    r.mission_hash[0] ^= 1u; /* somebody else's of the same name */
+    ow_game_net_title(g, &r, title, sizeof title);
+    OW_ASSERT_STREQ(title, "three");
     ow_game_destroy(g);
 }
 

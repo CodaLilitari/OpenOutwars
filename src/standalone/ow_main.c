@@ -103,7 +103,7 @@ static void print_usage(FILE *fp)
         "  --host                   Open a waiting room for a network game (--mission, --mp-mode)\n"
         "  --join <url>             Go into somebody else's (his address, or the lobby's for his game)\n"
         "  --lobby <url>            The lobby that shows the game, and through which they meet\n"
-        "  --callsign <name>        What the others call you (default: Pilot)\n"
+        "  --callsign <name>        What the others call you (default: as in the menus)\n"
         "  --password <pw>          For the waiting room\n"
         "  --launch <n>             Be ready at once, and as the host launch with n players\n"
         "  --missions-dir <dir>     Where missions from others go, and yours are that others can get\n"
@@ -340,6 +340,8 @@ int main(int argc, char **argv)
     int update_yes           = 0;
     int no_update_check      = 0;
     int channel_explicit     = 0;
+    int callsign_explicit    = 0;
+    static char callsign[64], lobby_url[256];
     ow_update_channel update_channel = OW_UPDATE_CHANNEL_STABLE;
     int i;
     ow_game *game = NULL;
@@ -409,6 +411,7 @@ int main(int argc, char **argv)
             cfg.mp_lobby_url = argv[++i];
         } else if (strcmp(a, "--callsign") == 0 && i + 1 < argc) {
             cfg.net_callsign = argv[++i];
+            callsign_explicit = 1;
         } else if (strcmp(a, "--password") == 0 && i + 1 < argc) {
             cfg.mp_password = argv[++i];
         } else if (strcmp(a, "--launch") == 0 && i + 1 < argc) {
@@ -547,6 +550,11 @@ int main(int argc, char **argv)
         ow_asset_config_defaults(&acfg);
         if (ow_asset_config_load(&acfg) == OW_ASSET_OK) {
             if (!cfg.headless) cfg.controls = (ow_game_controls){acfg.mouse_x, acfg.mouse_y, acfg.letters_aim};
+            /* the names that the menus of network games have kept */
+            snprintf(callsign, sizeof callsign, "%s", acfg.callsign);
+            snprintf(lobby_url, sizeof lobby_url, "%s", acfg.lobby_url);
+            if (!callsign_explicit) cfg.net_callsign = callsign;
+            if (!cfg.headless && cfg.mp_lobby_url == NULL) cfg.mp_lobby_url = lobby_url;
             cfg_update_en = acfg.update_check_enabled ? 1 : 0;
             if (!channel_explicit && acfg.update_channel[0] != '\0') {
                 (void)ow_updater_parse_channel(acfg.update_channel, &update_channel);

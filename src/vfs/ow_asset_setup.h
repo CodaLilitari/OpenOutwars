@@ -63,6 +63,8 @@ typedef struct ow_asset_config {
     char    sfx_pack_dir[OW_PHASE3_PATH_CAP];
     char    music_dir[OW_PHASE3_PATH_CAP];
     char    callsign[64];
+    char    lobby_url[256];         /* where network games are listed, or empty */
+    char    net_address[256];       /* whom he has joined by his address last */
     int32_t visual_mode;
     int32_t width;
     int32_t height;
@@ -109,6 +111,8 @@ void ow_asset_config_defaults(ow_asset_config *cfg);
 
 int  ow_asset_default_config_dir(char *out_dir, size_t out_cap);
 int  ow_asset_default_data_dir(char *out_dir, size_t out_cap);
+/* Where missions from others go in a network game, and where one puts his own for others to have */
+int  ow_asset_default_missions_dir(char *out_dir, size_t out_cap);
 
 /* Load/save persistent config.ini in the platform config directory. */
 int  ow_asset_config_load(ow_asset_config *out_cfg);

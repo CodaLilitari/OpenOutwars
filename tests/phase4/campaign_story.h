@@ -402,8 +402,9 @@ static int play_story(const ow_game_config *config, const char *base, int enhanc
     key(OW_DIK_DOWN);
     accept();
     expect_screen(OW_SHELL_ENLIST);
-    key(OW_DIK_W);
+    key(OW_DIK_W); /* the keys themselves write nothing, */
     key(OW_DIK_2);
+    ow_game_read_text(game, "w2"); /* but the letters that come with them */
     accept();
     read_profile(0, 0);
     for (int i = 0; i < N; ++i) {

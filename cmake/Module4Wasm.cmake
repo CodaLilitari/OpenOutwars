@@ -121,9 +121,7 @@ if(EMSCRIPTEN AND OW_ENABLE_WASM)
         _ow_wasm_init _ow_wasm_mount_dir _ow_wasm_mount_iso _ow_wasm_import_zip _ow_wasm_validate_dir
         _ow_wasm_load_mission _ow_wasm_load_mission_file
         _ow_wasm_step _ow_wasm_set_input _ow_wasm_set_mouse _ow_wasm_set_key _ow_wasm_set_visual_mode _ow_wasm_set_detail_level _ow_wasm_set_audio_muted
-        _ow_wasm_net_connect _ow_wasm_net_disconnect _ow_wasm_net_is_connected
-        _ow_wasm_mp_send_chat _ow_wasm_mp_status_json
-        _ow_wasm_shell_get_state_json _ow_wasm_shell_send_key _ow_wasm_shell_send_pointer
+        _ow_wasm_shell_get_state_json _ow_wasm_shell_send_key _ow_wasm_shell_send_pointer _ow_wasm_write
         _ow_wasm_drain_audio_events_json _ow_wasm_set_suit _ow_wasm_select_weapon
         _ow_wasm_read_state_json _ow_wasm_get_mission_result _ow_wasm_run_replay_csv
         _ow_wasm_start_main_loop _ow_wasm_stop_main_loop _ow_wasm_shutdown

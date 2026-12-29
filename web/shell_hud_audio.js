@@ -15,7 +15,8 @@
     DOWN:   0xD0,
     LEFT:   0xCB,
     RIGHT:  0xCD,
-    BACK:   0x0E
+    BACK:   0x0E,
+    T:      0x14
   };
 
   let app = null;
@@ -27,6 +28,7 @@
   let activeMusicTrack = 0;
   let activeWeaponSlot = 0;
   let chatBarVisible = false;
+  let chatToTeam = false;
   let lastShellActive = false;
 
   let elToolbar = null;
@@ -265,8 +267,10 @@
     }
   }
 
-  function toggleChatBar(show) {
+  function toggleChatBar(show, toTeam) {
     chatBarVisible = (typeof show === 'boolean') ? show : !chatBarVisible;
+    chatToTeam = Boolean(toTeam);
+    if (elChatInput) elChatInput.placeholder = chatToTeam ? 'To your team, and Enter…' : 'To everybody, and Enter…';
     if (elChatWrap) {
       elChatWrap.style.display = chatBarVisible ? 'flex' : 'none';
     }
@@ -284,8 +288,8 @@
     elChatInput.value = '';
     toggleChatBar(false);
     if (!txt) return;
-    if (typeof mod.ccall === 'function' && typeof mod._ow_wasm_mp_send_chat === 'function') {
-      mod.ccall('ow_wasm_mp_send_chat', 'number', ['string'], [txt]);
+    if (typeof mod.ccall === 'function' && typeof mod._ow_wasm_net_say === 'function') {
+      mod.ccall('ow_wasm_net_say', 'number', ['string', 'number'], [txt, chatToTeam ? 1 : 0]);
     }
   }
 
@@ -367,7 +371,7 @@
     elChatInput = document.createElement('input');
     elChatInput.type = 'text';
     elChatInput.maxLength = 160;
-    elChatInput.placeholder = 'Type team/global message and press Enter…';
+    elChatInput.placeholder = 'To everybody, and Enter…';
     elChatInput.style.flex = '1';
     elChatInput.addEventListener('keydown', (ev) => {
       if (ev.code === 'Enter') {
@@ -421,9 +425,9 @@
         return;
       }
 
-      if (ev.code === 'KeyT' && !lastShellActive) {
+      if ((ev.code === 'KeyT' || ev.code === 'KeyY') && !lastShellActive) {
         ev.preventDefault();
-        toggleChatBar(true);
+        toggleChatBar(true, ev.code === 'KeyY');
         return;
       }
 
@@ -435,7 +439,8 @@
         else if (ev.code === 'ArrowRight') dik = DIK.RIGHT;
         else if (ev.code === 'Enter')      dik = DIK.RETURN;
         else if (ev.code === 'Space')      dik = DIK.SPACE;
-        else if (ev.code === 'Backspace')  dik = DIK.BACK;
+        else if (ev.code === 'Backspace' && !ev.repeat) dik = DIK.BACK; /* the rest of them app.js writes */
+        else if (ev.code === 'KeyT')       dik = DIK.T;
         if (dik) {
           ev.preventDefault();
           mod._ow_wasm_shell_send_key(dik, 1);

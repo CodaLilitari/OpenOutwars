@@ -727,6 +727,53 @@ static void in_the_menus(SDL_Window *win, ow_game *game)
     OW_ASSERT_EQ_INT(ow_game_set_visual_mode(game, OW_VMODE_CLASSIC_D3D, PAGE_W, PAGE_H), 0);
 }
 
+static void push_text(const char *text)
+{
+    SDL_Event ev;
+    SDL_zero(ev);
+    ev.type      = SDL_EVENT_TEXT_INPUT;
+    ev.text.text = text;
+    OW_ASSERT(SDL_PushEvent(&ev));
+}
+
+/* He talks. What he writes comes in his own layout and with large letters, but only while the chat is open. */
+static void in_the_chat(SDL_Window *win, ow_game *game)
+{
+    ow_shell_chat_line said[2];
+    SDL_Event ev;
+    int k;
+    OW_ASSERT(!SDL_TextInputActive(win));
+    push_text("not yet");
+    push_scancode(SDL_SCANCODE_T, 1);
+    push_scancode(SDL_SCANCODE_T, 0);
+    frame(game);
+    OW_ASSERT(SDL_TextInputActive(win));
+    push_text("W\xC3\xA4hre Z: /xx");
+    push_scancode(SDL_SCANCODE_W, 1);
+    frame(game);
+    OW_ASSERT_EQ_INT(ow_game_sim(game)->input.dik_keys[OW_DIK_W], 0);
+    push_scancode(SDL_SCANCODE_W, 0);
+    push_scancode(SDL_SCANCODE_BACKSPACE, 1); /* the first one is a key, and held down there are more of them */
+    SDL_zero(ev);
+    ev.type         = SDL_EVENT_KEY_DOWN;
+    ev.key.scancode = SDL_SCANCODE_BACKSPACE;
+    ev.key.down     = true;
+    ev.key.repeat   = true;
+    OW_ASSERT(SDL_PushEvent(&ev));
+    frame(game);
+    push_scancode(SDL_SCANCODE_BACKSPACE, 0);
+    push_text("7");
+    push_scancode(SDL_SCANCODE_RETURN, 1);
+    push_scancode(SDL_SCANCODE_RETURN, 0);
+    frame(game);
+    OW_ASSERT(!SDL_TextInputActive(win));
+    OW_ASSERT_EQ_U32(ow_shell_get_chat(ow_game_shell(game), said, 2u), 1u);
+    OW_ASSERT_STREQ(said[0].text, "Whre Z: /7");
+    push_text("too late");
+    for (k = 0; k < 2; k++) frame(game);
+    OW_ASSERT_EQ_U32(ow_shell_get_chat(ow_game_shell(game), said, 2u), 1u);
+}
+
 /* and in a mission, with the keys and a pad */
 static void in_a_mission(SDL_Window *win, ow_game *game)
 {
@@ -809,6 +856,7 @@ static void in_a_mission(SDL_Window *win, ow_game *game)
     OW_ASSERT(sim->input.actions == OW_SIM_ACT_FIRE_PRIMARY);
     push_button(SDL_BUTTON_LEFT, 0);
     frame(game);
+    in_the_chat(win, game);
 
     /* A pad that is plugged in then */
     SDL_INIT_INTERFACE(&desc);

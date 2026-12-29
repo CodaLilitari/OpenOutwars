@@ -1,15 +1,14 @@
-/* OpenOutwars Stage 2: Browser Outwars Dropzone Client & Live OWP2 Multiplayer UI.
+/* OpenOutwars: network games in the browser.
  *
  * Registers cleanly via window.OWStage2.register('mp', api).
  * Strictly DOM-only construction (createElement / textContent), zero external CDNs, zero bundled game data.
  *
- * Capabilities:
- *   - Live Outwars Dropzone room & game table browser (GET /api/v1/rooms, /api/v1/games)
- *   - One-click Join Table -> browser RTCPeerConnection ("ow-rel" / "ow-unrel")
- *     bridging straight to native 64-bit openoutwars OWP2 hosts
- *   - Custom .MIS fetch from Dropzone (/api/v1/missions, /mission/<name>)
- *     validated (v1.8/v1.9 header + <=256 KB) & written to MEMFS /game/netmisn/<name>
- *   - Live OWP2 in-match player roster & real-time chat overlay
+ * The page asks a lobby (Outwars Dropzone) for its games and goes into one of them. The waiting room, the talk and
+ * the game are the engine's own, on its canvas. What the page still does then:
+ *   - it brings a mission that the room plays and this browser has not got, from the same lobby, checked by the
+ *     SHA-256 that the host has given (/mission/<name>, into MEMFS at MISSIONS_DIR);
+ *   - it shows who is there and what is said beside the canvas, with a button to be ready and a field to talk,
+ *     which is easier to use on a telephone.
  */
 (function () {
   'use strict';
@@ -27,6 +26,8 @@
     'oasis5.mis', 'oasis6.mis', 'oasis7.mis',
     'rag01.mis', 'rag02.mis', 'rag03.mis', 'rag04.mis', 'rag05.mis', 'rag06.mis'
   ]);
+  const MISSIONS_DIR = '/config/openoutwars/missions'; /* ow_asset_default_missions_dir */
+  const OFFLINE = { session: { role: 'offline', state: 'none', players: [], chat: [] } };
   const DOS_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 
   let appRef = null;
@@ -36,6 +37,7 @@
   let currentRoomId = '';
   let cachedGames = [];
   let cachedMissions = [];
+  let askedForHash = '';
 
   /* DOM refs created strictly via createElement / textContent */
   let elLobbyInput = null;
@@ -43,6 +45,7 @@
   let elGamesList = null;
   let elMissionsList = null;
   let elRosterList = null;
+  let elReady = null;
   let elChatLog = null;
   let elChatInput = null;
   let elDropzoneStatus = null;
@@ -220,7 +223,8 @@
     return cachedMissions;
   }
 
-  async function fetchAndMountMission(lobbyUrl, missionName, autoLoad, expectedSha256) {
+  /* A mission from a lobby goes where the engine looks for those that are not the game's own. */
+  async function fetchAndMountMission(lobbyUrl, missionName, expectedSha256) {
     const base = trimTrailingSlashes(lobbyUrl || currentLobbyUrl);
     const clean = sanitizeMisFilename(missionName);
     if (!base) throw new Error('Dropzone URL is required');
@@ -254,23 +258,14 @@
       }
     }
 
-    const relPath = 'netmisn/' + clean;
-    if (appRef && typeof appRef.writeMemfsFile === 'function') {
-      appRef.writeMemfsFile(modRef.FS, relPath, buf);
-    } else {
-      try { modRef.FS.mkdir('/game'); } catch (e) {}
-      try { modRef.FS.mkdir('/game/netmisn'); } catch (e) {}
-      modRef.FS.writeFile('/game/' + relPath, buf);
+    const memfsPath = MISSIONS_DIR + '/' + clean;
+    let dir = '';
+    for (const part of MISSIONS_DIR.split('/').filter(Boolean)) {
+      dir += '/' + part;
+      try { modRef.FS.mkdir(dir); } catch (e) { /* it is there */ }
     }
-
-    const memfsPath = '/game/' + relPath;
-    if (autoLoad && appRef && appRef.isEngineReady && appRef.isEngineReady() &&
-        typeof modRef.ccall === 'function') {
-      const stem = clean.replace(/\.mis$/i, '');
-      modRef.ccall('ow_wasm_mp_load_net_mission', 'number',
-        ['string', 'string', 'number'], [memfsPath, stem, 1]);
-    }
-    setStatusText('Fetched ' + clean + ' (' + buf.length + ' B) into MEMFS ' + memfsPath);
+    modRef.FS.writeFile(memfsPath, buf);
+    setStatusText('Fetched ' + clean + ' (' + buf.length + ' B).');
     return { name: clean, path: memfsPath, bytes: buf.length, sha256: digest };
   }
 
@@ -281,61 +276,19 @@
     }
 
     const options = opts || {};
-    const lobbyBase = trimTrailingSlashes(options.lobbyUrl || currentLobbyUrl);
-    let signalUrl = '';
-    let customMisName = '';
-    let customMisSha = '';
-
-    if (typeof gameOrUrl === 'string') {
-      signalUrl = gameOrUrl.trim();
-    } else if (gameOrUrl && typeof gameOrUrl === 'object') {
-      signalUrl = String(gameOrUrl.signal_url || '').trim();
-      if (gameOrUrl.custom_mission && gameOrUrl.custom_mission.name) {
-        customMisName = String(gameOrUrl.custom_mission.name);
-        if (gameOrUrl.custom_mission.sha256) {
-          customMisSha = String(gameOrUrl.custom_mission.sha256);
-        }
-      }
-    }
+    const signalUrl = String(typeof gameOrUrl === 'string' ? gameOrUrl : (gameOrUrl && gameOrUrl.signal_url) || '').trim();
     if (!signalUrl) throw new Error('Missing game signal_url');
-
-    if (customMisName && lobbyBase) {
-      try {
-        await fetchAndMountMission(lobbyBase, customMisName, true, customMisSha);
-      } catch (err) {
-        setStatusText('Custom mission fetch warning: ' + err.message);
-      }
-    }
-
     const callsign = String(options.callsign || getCallsignValue());
     const password = String(options.password !== undefined ? options.password : getPasswordValue());
 
     const elSig = document.getElementById('input-signal-url');
     if (elSig) elSig.value = signalUrl;
 
-    setStatusText('Connecting WebRTC ("ow-rel" / "ow-unrel") to ' + signalUrl + '…');
-    if (appRef && typeof appRef.setNetStatus === 'function') {
-      appRef.setNetStatus('Negotiating Dropzone WebRTC SDP/ICE with ' + signalUrl + '…');
-    }
-
-    let rc = -1;
-    if (typeof modRef._ow_wasm_mp_connect_dropzone === 'function') {
-      rc = modRef.ccall('ow_wasm_mp_connect_dropzone', 'number',
-        ['string', 'string', 'string', 'string'],
-        [signalUrl, callsign, password, lobbyBase]);
-    } else {
-      rc = modRef.ccall('ow_wasm_net_connect', 'number',
-        ['string', 'string', 'string'],
-        [signalUrl, callsign, password]);
-    }
-
+    askedForHash = '';
+    const rc = modRef.ccall('ow_wasm_net_connect', 'number', ['string', 'string', 'string'], [signalUrl, callsign, password]);
     if (rc === 0) {
-      if (typeof modRef._ow_wasm_start_main_loop === 'function') {
-        modRef._ow_wasm_start_main_loop();
-      }
-      const elLeave = document.getElementById('btn-net-disconnect');
-      if (elLeave) elLeave.disabled = false;
-      setStatusText('WebRTC SDP/ICE negotiating with Dropzone table…');
+      if (appRef && typeof appRef.startLoop === 'function') appRef.startLoop();
+      setStatusText('Going there…');
     } else {
       setStatusText('Join failed (code ' + rc + ')');
     }
@@ -343,54 +296,57 @@
   }
 
   function disconnect() {
-    if (!modRef) return;
-    if (typeof modRef._ow_wasm_mp_disconnect === 'function') {
-      modRef._ow_wasm_mp_disconnect();
-    } else if (typeof modRef._ow_wasm_net_disconnect === 'function') {
-      modRef._ow_wasm_net_disconnect();
-    }
-    setStatusText('Disconnected from multiplayer session.');
+    if (modRef) modRef._ow_wasm_net_disconnect();
   }
 
-  function sendChat(text) {
+  function sendChat(text, toTeam) {
     const clean = String(text || '').trim();
-    if (!clean || !modRef || typeof modRef.ccall !== 'function') return -1;
-    return modRef.ccall('ow_wasm_mp_send_chat', 'number', ['string'], [clean]);
+    if (!clean || !modRef) return -1;
+    return modRef.ccall('ow_wasm_net_say', 'number', ['string', 'number'], [clean, toTeam ? 1 : 0]);
   }
 
-  function getStatus() {
-    if (!modRef) return { role: 'offline', connected: false, welcomed: false, slot: 0 };
-    try {
-      const fn = (typeof modRef._ow_wasm_mp_get_stats_json === 'function')
-        ? modRef._ow_wasm_mp_get_stats_json
-        : modRef._ow_wasm_mp_status_json;
-      if (typeof fn !== 'function') return { role: 'offline', connected: false, welcomed: false, slot: 0 };
-      return JSON.parse(modRef.UTF8ToString(fn()));
-    } catch (e) {
-      return { role: 'offline', connected: false, welcomed: false, slot: 0 };
-    }
+  function setReady(ready) {
+    return modRef ? modRef._ow_wasm_net_ready(ready ? 1 : 0) : -1;
   }
 
-  function getRoster() {
-    if (!modRef || typeof modRef._ow_wasm_mp_get_roster_json !== 'function') {
-      return { local_slot: 0, mp_mode: 0, team_scores: [0, 0], players: [], ctf_flags: [] };
-    }
+  /* All that the engine knows of the network game: .session is the room, its players and the talk, and in a game .table
+   * has everybody's points and place (ow_game_net_json). */
+  function getGame() {
+    if (!modRef || typeof modRef._ow_wasm_net_json !== 'function') return OFFLINE;
     try {
-      return JSON.parse(modRef.UTF8ToString(modRef._ow_wasm_mp_get_roster_json()));
+      const game = JSON.parse(modRef.UTF8ToString(modRef._ow_wasm_net_json()));
+      return game && game.session ? game : OFFLINE;
     } catch (e) {
-      return { local_slot: 0, mp_mode: 0, team_scores: [0, 0], players: [], ctf_flags: [] };
+      return OFFLINE;
     }
   }
 
-  function getChat() {
-    if (!modRef || typeof modRef._ow_wasm_mp_get_chat_json !== 'function') {
-      return [];
-    }
+  function getSession() {
+    return getGame().session;
+  }
+
+  function ownSeat(session) {
+    return (session.players || []).find((p) => p.slot === session.own) || null;
+  }
+
+  /* The room plays something that is not here. The lobby through which we have come may have it. */
+  function bringMission(session) {
+    const seat = ownSeat(session);
+    const hash = session.mission_hash;
+    if (!seat || !seat.lacks || !session.mission_url || !hash || hash === askedForHash) return;
+    askedForHash = hash;
+    let origin = '';
     try {
-      return JSON.parse(modRef.UTF8ToString(modRef._ow_wasm_mp_get_chat_json()));
+      origin = new URL(session.signal_url).origin;
+      const url = new URL(session.mission_url, origin);
+      if (url.origin !== origin) throw new Error('it is somewhere else than the lobby');
     } catch (e) {
-      return [];
+      setStatusText('This room plays a mission that is not here: ' + e.message);
+      return;
     }
+    setStatusText('Fetching the mission of this room…');
+    fetchAndMountMission(origin, session.mission, hash)
+      .catch((err) => setStatusText('The mission of this room cannot be had: ' + err.message));
   }
 
   /* -------------------------------------------------------------------------
@@ -471,7 +427,7 @@
       btn.className = 'ow-btn ow-btn-secondary';
       btn.textContent = 'Fetch .MIS';
       btn.addEventListener('click', () => {
-        fetchAndMountMission(currentLobbyUrl, m.name, true, m.sha256 || '')
+        fetchAndMountMission(currentLobbyUrl, m.name, m.sha256 || '')
           .catch((err) => setStatusText('Fetch error: ' + err.message));
       });
 
@@ -481,40 +437,54 @@
     }
   }
 
+  const STATES = {
+    none: '', entering: 'Asking the host to come in…', room: 'In the waiting room',
+    loading: 'The game begins…', playing: 'In the game'
+  };
+  const WHY = {
+    version: 'The host has another version of the program.', full: 'The room is full.',
+    removed: 'The host has removed you.', gone: 'The host is gone, and the room with him.'
+  };
+  let lastState = 'none';
+
+  function addLine(to, text) {
+    const line = document.createElement('div');
+    line.style.fontSize = '11px';
+    line.textContent = text;
+    to.appendChild(line);
+  }
+
   function renderLiveRosterAndChat() {
     if (!modRef || !uiMounted) return;
-    const st = getStatus();
-    const roster = getRoster();
-    const chat = getChat();
+    const game = getGame();
+    const session = game.session;
+    const seat = ownSeat(session);
+    bringMission(session);
 
+    if (session.state !== lastState) {
+      const text = STATES[session.state] || WHY[session.why] || 'Offline (local simulation)';
+      if (appRef && typeof appRef.setNetStatus === 'function') appRef.setNetStatus(text, session.state !== 'none');
+      if (session.state === 'none') setStatusText(text);
+      lastState = session.state;
+    }
+    if (elReady) {
+      elReady.disabled = session.state !== 'room' || !seat || Boolean(seat.lacks);
+      elReady.textContent = seat && seat.ready ? 'Not ready' : 'Ready';
+    }
     if (elRosterList) {
       elRosterList.replaceChildren();
-      const hdr = document.createElement('div');
-      hdr.style.fontSize = '11px';
-      hdr.style.opacity = '0.85';
-      hdr.textContent = 'OWP2: ' + st.role +
-        (st.welcomed ? (' (slot ' + st.slot + ', rx=' + (st.snapshots_rx || 0) + ')') : '');
-      elRosterList.appendChild(hdr);
-
-      if (Array.isArray(roster.players)) {
-        for (const p of roster.players) {
-          const line = document.createElement('div');
-          line.style.fontSize = '11px';
-          line.textContent = '#' + p.slot + ' ' + (p.callsign || 'Pilot') +
-            ' | HP:' + p.hp + ' AR:' + p.armor + ' SCR:' + p.score;
-          elRosterList.appendChild(line);
-        }
+      if (session.mission) addLine(elRosterList, session.name + ': ' + session.mission + ', ' + session.mode_name);
+      for (const p of session.players || []) {
+        const row = (game.table || []).find((t) => t.slot === p.slot);
+        addLine(elRosterList, p.name + (p.slot === session.host ? ' (host)' : '') +
+          (session.state === 'playing' && row ? ' | ' + row.points + ' points, ' + row.kills + ' kills'
+            : p.lacks ? ' | has not got the mission' : p.ready ? ' | ready' : ''));
       }
     }
-
-    if (elChatLog && Array.isArray(chat)) {
+    if (elChatLog) {
       elChatLog.replaceChildren();
-      const recent = chat.slice(-8);
-      for (const c of recent) {
-        const line = document.createElement('div');
-        line.style.fontSize = '11px';
-        line.textContent = '[' + (c.sender || ('Slot ' + c.slot)) + '] ' + (c.text || '');
-        elChatLog.appendChild(line);
+      for (const c of (session.chat || []).slice(-8)) {
+        addLine(elChatLog, c.slot < 0 ? c.text : c.name + (c.team ? ' (to the team)' : '') + ': ' + c.text);
       }
     }
   }
@@ -640,6 +610,19 @@
     elRosterList.style.marginTop = '8px';
     root.appendChild(elRosterList);
 
+    elReady = document.createElement('button');
+    elReady.id = 'btn-mp-ready';
+    elReady.type = 'button';
+    elReady.className = 'ow-btn ow-btn-primary';
+    elReady.textContent = 'Ready';
+    elReady.disabled = true;
+    elReady.addEventListener('click', () => {
+      const seat = ownSeat(getSession());
+      setReady(!(seat && seat.ready));
+      renderLiveRosterAndChat();
+    });
+    root.appendChild(elReady);
+
     elChatLog = document.createElement('div');
     elChatLog.id = 'mp-chat-log';
     elChatLog.style.marginTop = '6px';
@@ -653,7 +636,7 @@
     elChatInput = document.createElement('input');
     elChatInput.id = 'input-mp-chat';
     elChatInput.type = 'text';
-    elChatInput.placeholder = 'Match chat…';
+    elChatInput.placeholder = 'Talk to the others…';
     elChatInput.maxLength = 190;
     const btnSendChat = document.createElement('button');
     btnSendChat.id = 'btn-mp-chat-send';
@@ -708,9 +691,9 @@
     joinTable,
     disconnect,
     sendChat,
-    getStatus,
-    getRoster,
-    getChat
+    setReady,
+    getGame,
+    getSession
   };
 
   if (window.OWStage2 && typeof window.OWStage2.register === 'function') {

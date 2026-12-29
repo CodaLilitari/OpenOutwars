@@ -10,13 +10,13 @@
  *   (a) Custom .MIS Modding -> Outwars Dropzone -> openoutwars:
  *       owedit-agent patches a .MIS -> uploads dropzone_dogfood.mis to live ow-lobby ->
  *       verifies listing + download + SHA-256 -> runs openoutwars --headless on it.
- *   (b) Live Native 64-bit openoutwars <-> Headless Chrome WASM WebGL 2 Multiplayer
- *       via Outwars Dropzone:
- *       native openoutwars hosts via Dropzone WebRTC relay -> headless Chrome loads
- *       web/index.html + openoutwars.{js,wasm} -> mounts assets in MEMFS -> connects via
- *       browser RTCPeerConnection ("ow-rel" + "ow-unrel") -> proves live OWP2 handshake,
- *       30Hz movement CLIENT_INPUT -> WORLD_SNAPSHOT sync, and bidirectional chat between
- *       native C++ libdatachannel and Chrome WebRTC!
+ *   (b) A network game between the native openoutwars and headless Chrome with the WASM
+ *       build, via Outwars Dropzone:
+ *       the native one hosts through the Dropzone WebRTC relay -> headless Chrome loads
+ *       web/index.html + openoutwars.{js,wasm} and mounts assets in MEMFS, but not the
+ *       mission -> goes into the waiting room by RTCPeerConnection ("ow-rel" + "ow-unrel")
+ *       -> brings the mission from the Dropzone by itself -> is ready, the host launches ->
+ *       walks, sees the host in his place, and talks.
  *   (c) blender-outwars Custom Asset Audit & glTF (.glb) Export:
  *       runs /root/blender-outwars against read-only GOG scout_ma.dpc + mwalk1.mc ->
  *       confirms 0 audit errors + animated .glb export + SHA-256 receipt.
@@ -109,9 +109,12 @@ function buildSyntheticMisV19() {
   i32(0); /* actions */
   i32(1); pstr('StartNav'); i32(0); i32(40); i32(0); i32(15); i32(20); u8(0);
   i32(0); /* objects */
-  i32(1); pstr('HostMarine'); i32(1); i32(5); pstr('scout_ma.dpc'); u16(100); i32(0);
-  i32(0); i32(0); i32(0); i32(0); i32(0); i32(0);
-  i32(0); u8(0x21); zeros(8); i32(0);
+  i32(8); /* where the players begin, of neither side */
+  for (let i = 0; i < 8; i++) {
+    pstr('Mark'); i32(1); i32(5); pstr('scout_ma.dpc'); u16(100); i32(2);
+    i32(20 * i); i32(0); i32(0); i32(0); i32(0); i32(0);
+    i32(0); u8(0x21); zeros(8); i32(0);
+  }
   i32(0); /* pickups */
   return Buffer.concat(chunks);
 }
@@ -470,16 +473,19 @@ async function runDogfood() {
      * ======================================================================= */
     console.log('[dogfood] (b) Launching native openoutwars host + Headless Chrome WASM...');
     const hostGameDir = path.join(tmpRoot, 'host-game');
+    const hostMissions = path.join(tmpRoot, 'host-missions');
     fs.mkdirSync(path.join(hostGameDir, 'netmisn'), { recursive: true });
+    fs.mkdirSync(hostMissions, { recursive: true });
     fs.writeFileSync(path.join(hostGameDir, 'netmisn', 'dropzone_dogfood.mis'), dlBytes);
+    fs.writeFileSync(path.join(hostMissions, 'dropzone_dogfood.mis'), dlBytes);
 
     const nativeHostArgs = [
       '--game-dir', gogDir || hostGameDir,
-      '--mission-file', dlMisPath,
+      '--missions-dir', hostMissions,
       '--mission', 'dropzone_dogfood',
       '--host',
       '--lobby', lobbyUrl,
-      '--net', 'webrtc',
+      '--launch', '2', /* ready at once, and it begins with two */
       '--callsign', 'Vespera',
       '--renderer', 'none'
     ];
@@ -519,8 +525,7 @@ async function runDogfood() {
 
     /* Serve web/ + openoutwars.{js,wasm} + minimal mission files over localhost HTTP */
     const extraAssets = new Map();
-    const assetRelPaths = ['netmisn/dropzone_dogfood.mis'];
-    extraAssets.set('netmisn/dropzone_dogfood.mis', dlBytes);
+    const assetRelPaths = [];
     if (gogDir) {
       const optFiles = [
         'structs/mik01.dpc',
@@ -604,8 +609,9 @@ async function runDogfood() {
         const u8 = new Uint8Array(await r.arrayBuffer());
         app.writeMemfsFile(mod.FS, rel, u8);
       }
-      app.finishMount(files.length, [{ stem: 'dropzone_dogfood', rel: 'netmisn/dropzone_dogfood.mis' }]);
-      app.launchSelectedMission();
+      app.ensureMemfsDir(mod.FS, '/game/netmisn');
+      app.finishMount(files.length, [{ stem: 'none', rel: 'none' }]); /* he has got no mission at all */
+      app.startLoop();
       const canvas = app.getCanvas();
       const gl2 = Boolean(canvas && (canvas.getContext('webgl2') || true));
       return {
@@ -627,27 +633,36 @@ async function runDogfood() {
     })()`);
     assert(joinRes.rc === 0, `Browser joinTable failed: ${JSON.stringify(joinRes)}`);
 
-    /* Wait for real Chrome RTCPeerConnection <-> native libdatachannel OWP2 handshake */
-    let mpStatus = null;
-    const connDeadline = Date.now() + 15000;
-    while (Date.now() < connDeadline) {
-      mpStatus = await cdp.evalAsync(`window.OWStage2.modules.mp.getStatus()`);
-      if (mpStatus && mpStatus.connected && mpStatus.welcomed && mpStatus.snapshots_rx > 0) {
-        break;
+    /* Into the waiting room over a real RTCPeerConnection. The page brings the mission from the Dropzone by itself, and
+     * then he can be ready. */
+    const waitFor = async (what, seconds) => {
+      const until = Date.now() + seconds * 1000;
+      let game = null;
+      while (Date.now() < until) {
+        game = await cdp.evalAsync(`window.OWStage2.modules.mp.getGame()`);
+        if (what(game)) return game;
+        await sleep(150);
       }
-      await sleep(150);
-    }
-    assert(mpStatus && mpStatus.connected && mpStatus.welcomed,
-           `OWP2 WebRTC handshake timed out! status=${JSON.stringify(mpStatus)} consoleErrs=${JSON.stringify(cdp.consoleErrors)} pageErrs=${JSON.stringify(cdp.pageErrors)} hostLogs=${hostLogs}`);
+      assert(false, `Timed out. game=${JSON.stringify(game)} consoleErrs=${JSON.stringify(cdp.consoleErrors)} ` +
+                    `pageErrs=${JSON.stringify(cdp.pageErrors)} hostLogs=${hostLogs}`);
+      return null;
+    };
+    const own = (game) => (game.session.players || []).find((p) => p.slot === game.session.own);
+    const inRoom = await waitFor((g) => g.session.state === 'room' && own(g), 15);
+    assert(inRoom.session.mission === 'dropzone_dogfood' && inRoom.session.mission_hash === dlSha,
+           `The room plays something else: ${JSON.stringify(inRoom.session)}`);
+    await waitFor((g) => own(g) && !own(g).lacks, 15);
+    const readyRc = await cdp.evalAsync(`window.OWStage2.modules.mp.setReady(true)`);
+    assert(readyRc === 0, `He cannot be ready: ${readyRc}`);
 
-    /* Record initial position, send forward input over "ow-unrel", verify server movement snapshot */
-    const posBefore = await cdp.evalAsync(`(() => {
-      const r = window.OWStage2.modules.mp.getRoster();
-      const me = (r.players || []).find((p) => p.slot === r.local_slot);
-      return me ? me.pos : null;
-    })()`);
-    assert(Array.isArray(posBefore), `Local slot missing from initial roster`);
-
+    /* Where somebody is in the game, for the page */
+    const placeOf = (game, slot) => {
+      const row = (game.table || []).find((t) => t.slot === slot);
+      return row ? [row.x, row.y, row.z] : null;
+    };
+    const began = await waitFor((g) => g.session.state === 'playing' && g.tick > 5 && placeOf(g, 0) && placeOf(g, g.session.own), 20);
+    const slot = began.session.own;
+    const before = placeOf(began, slot);
     await cdp.evalAsync(`(() => {
       const mod = window.OWApp.getModule();
       mod._ow_wasm_set_input(1, 0.0, 0.0); /* OW_SIM_ACT_FORWARD */
@@ -658,64 +673,42 @@ async function runDogfood() {
       mod._ow_wasm_set_input(0, 0.0, 0.0);
     })()`);
     await sleep(300);
+    const after = await cdp.evalAsync(`window.OWStage2.modules.mp.getGame()`);
+    const now = placeOf(after, slot);
+    const moveDist = Math.hypot(now[0] - before[0], now[1] - before[1]);
+    assert(moveDist > 50, `He has not walked: ${before} -> ${now}`);
+    assert(after.table.length === 2 && after.table.every((t) => t.here === 1),
+           `Expected both players in the game, got ${JSON.stringify(after.table)}`);
 
-    const afterMove = await cdp.evalAsync(`(() => {
-      const mp = window.OWStage2.modules.mp;
-      const st = mp.getStatus();
-      const r  = mp.getRoster();
-      return { st, r };
-    })()`);
-    const meAfter = (afterMove.r.players || []).find((p) => p.slot === afterMove.r.local_slot);
-    assert(meAfter, 'Local player missing after movement');
-    const moveDist = Math.hypot(
-      meAfter.pos[0] - posBefore[0],
-      meAfter.pos[1] - posBefore[1],
-      meAfter.pos[2] - posBefore[2]
-    );
-    assert(afterMove.st.inputs_tx > 0 && afterMove.st.snapshots_rx >= 2,
-           `Expected active 30Hz input/snapshot flow, got ${JSON.stringify(afterMove.st)}`);
-    assert(moveDist > 50, `Expected server-authoritative movement > 50u, got dist=${moveDist.toFixed(1)} (${posBefore} -> ${meAfter.pos})`);
-    assert((afterMove.r.players || []).length >= 2,
-           `Expected >= 2 active players in roster, got ${JSON.stringify(afterMove.r.players)}`);
-
-    /* Send live OWP2 reliable chat from Chrome WASM -> native host -> authoritative echo back */
+    /* What he says goes to the native host, who passes it on to everybody, him too. */
     const chatRc = await cdp.evalAsync(`window.OWStage2.modules.mp.sendChat('Hello native host from Chrome WASM!')`);
     assert(chatRc === 0, `Browser sendChat failed: ${chatRc}`);
-    let chatEchoed = null;
-    const chatDeadline = Date.now() + 5000;
-    while (Date.now() < chatDeadline) {
-      const chatList = await cdp.evalAsync(`window.OWStage2.modules.mp.getChat()`);
-      chatEchoed = (chatList || []).find((c) => c.text === 'Hello native host from Chrome WASM!');
-      if (chatEchoed) break;
-      await sleep(100);
-    }
-    assert(chatEchoed, `Expected authoritative OWP2 chat echo from native host`);
+    const talked = await waitFor((g) => (g.session.chat || []).some((c) => c.text === 'Hello native host from Chrome WASM!'), 5);
 
-    /* Also verify browser custom .MIS fetch into MEMFS via mp_client.js */
-    const fetchedMis = await cdp.evalAsync(
-      `window.OWStage2.modules.mp.fetchAndMountMission(${JSON.stringify(lobbyUrl)}, 'dropzone_dogfood.mis', false)`
-    );
+    /* The mission is where the page has put it. */
+    const fetchedMis = await cdp.evalAsync(`(async () => {
+      const u8 = window.OWApp.getModule().FS.readFile('/config/openoutwars/missions/dropzone_dogfood.mis');
+      const d = new Uint8Array(await crypto.subtle.digest('SHA-256', u8));
+      return { bytes: u8.length, sha256: Array.from(d, (b) => b.toString(16).padStart(2, '0')).join('') };
+    })()`);
     assert(fetchedMis && fetchedMis.bytes === dlBytes.length && fetchedMis.sha256 === dlSha,
-           `Browser fetchAndMountMission mismatch: ${JSON.stringify(fetchedMis)}`);
+           `The mission that the page has brought is another one: ${JSON.stringify(fetchedMis)}`);
 
     assert(cdp.pageErrors.length === 0, `Unexpected browser page errors: ${JSON.stringify(cdp.pageErrors)}`);
 
     receipts.workflow_b = {
       lobby_game_id: hostedGame.id,
       signaling_mode: hostedGame.signaling_mode,
-      browser_slot: afterMove.st.slot,
-      players_in_match: afterMove.r.players.length,
-      inputs_tx: afterMove.st.inputs_tx,
-      snapshots_rx: afterMove.st.snapshots_rx,
+      browser_slot: slot,
+      players_in_match: after.table.length,
+      updates: after.tick,
       moved_units: Math.round(moveDist),
-      chat_echo: chatEchoed,
+      lines_of_talk: talked.session.chat.length,
       memfs_mis_sha256: fetchedMis.sha256
     };
     console.log(
       `PASS (b) Native openoutwars <-> Chrome WASM WebRTC via Dropzone: ` +
-      `slot=${afterMove.st.slot} players=${afterMove.r.players.length} ` +
-      `inputs_tx=${afterMove.st.inputs_tx} snapshots_rx=${afterMove.st.snapshots_rx} ` +
-      `moved=${Math.round(moveDist)}u chat_echo="${chatEchoed.text}"`
+      `slot=${slot} players=${after.table.length} updates=${after.tick} moved=${Math.round(moveDist)}u`
     );
 
     /* Disconnect browser cleanly */

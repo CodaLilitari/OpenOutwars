@@ -7,7 +7,6 @@
 #include "standalone/ow_combat.h"
 #include "standalone/ow_frame_timer.h"
 #include "standalone/ow_game.h"
-#include "standalone/ow_net_proto.h"
 #include "standalone/ow_render_scene.h"
 #include "standalone/ow_replay.h"
 #include "standalone/ow_shell.h"
@@ -202,27 +201,6 @@ void ow_wasm_set_audio_muted(int muted)
 }
 
 EMSCRIPTEN_KEEPALIVE
-int ow_wasm_net_connect(const char *signal_url, const char *callsign, const char *password)
-{
-    if (g_wasm_game == NULL) return -1;
-    return ow_game_net_connect(g_wasm_game, signal_url, callsign, password);
-}
-
-EMSCRIPTEN_KEEPALIVE
-void ow_wasm_net_disconnect(void)
-{
-    if (g_wasm_game != NULL) {
-        ow_game_net_disconnect(g_wasm_game);
-    }
-}
-
-EMSCRIPTEN_KEEPALIVE
-int ow_wasm_net_is_connected(void)
-{
-    return (g_wasm_game != NULL) ? ow_game_net_is_connected(g_wasm_game) : 0;
-}
-
-EMSCRIPTEN_KEEPALIVE
 const char *ow_wasm_read_state_json(void)
 {
     if (g_wasm_game == NULL) {
@@ -344,6 +322,15 @@ int ow_wasm_shell_send_key(int dik_code, int pressed)
     return taken;
 }
 
+/* What somebody has written, in his own layout. '\b' takes a letter back. Returns whether the menus want that now. */
+EMSCRIPTEN_KEEPALIVE
+int ow_wasm_write(const char *text)
+{
+    if (g_wasm_game == NULL || text == NULL || !ow_shell_writes(ow_game_shell(g_wasm_game))) return 0;
+    ow_game_read_text(g_wasm_game, text);
+    return 1;
+}
+
 EMSCRIPTEN_KEEPALIVE
 int ow_wasm_shell_send_pointer(int x, int y, int button, int down)
 {
@@ -370,28 +357,6 @@ const char *ow_wasm_drain_audio_events_json(void)
                                               ow_game_sim(g_wasm_game),
                                               g_aux_json_buf, sizeof(g_aux_json_buf)) < 0) {
         return "[]";
-    }
-    return g_aux_json_buf;
-}
-
-EMSCRIPTEN_KEEPALIVE
-int ow_wasm_mp_send_chat(const char *text)
-{
-    if (g_wasm_game == NULL || text == NULL || text[0] == '\0') {
-        return -1;
-    }
-    return ow_net_session_send_chat(ow_game_net_session(g_wasm_game), text);
-}
-
-EMSCRIPTEN_KEEPALIVE
-const char *ow_wasm_mp_status_json(void)
-{
-    if (g_wasm_game == NULL || ow_game_net_session(g_wasm_game) == NULL) {
-        return "{\"role\":\"offline\",\"connected\":false,\"slot\":0}";
-    }
-    if (ow_net_session_serialize_status_json(ow_game_net_session(g_wasm_game),
-                                             g_aux_json_buf, sizeof(g_aux_json_buf)) < 0) {
-        return "{\"role\":\"offline\",\"connected\":false,\"slot\":0}";
     }
     return g_aux_json_buf;
 }

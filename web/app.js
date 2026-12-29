@@ -198,11 +198,17 @@
       return;
     }
     applyVisualMode();
+    startLoop();
+    elCanvas.focus();
+  }
+
+  /* The engine runs, with a mission or with only its menus and the waiting room of a network game. */
+  function startLoop() {
+    if (!engineReady) return;
     mod._ow_wasm_start_main_loop();
     if (!telemetryTimer) {
       telemetryTimer = setInterval(pollTelemetry, 200);
     }
-    elCanvas.focus();
   }
 
   function applyVisualMode() {
@@ -232,10 +238,18 @@
     } catch (e) {
       /* ignore */
     }
-    if (mod._ow_wasm_net_is_connected()) {
-      elNetStatus.textContent = 'Connected via WebRTC DataChannels (ow-rel / ow-unrel)';
-      elNetLeave.disabled = false;
-    }
+  }
+
+  function setNetStatus(text, inGame) {
+    elNetStatus.textContent = text;
+    elNetLeave.disabled = !inGame;
+  }
+
+  /* What somebody writes into the engine's menus comes as letters, in his own layout. Returns whether they want it. */
+  function writeText(ev) {
+    const alt = (ev.ctrlKey || ev.metaKey || ev.altKey) && !ev.getModifierState('AltGraph');
+    const text = ev.key === 'Backspace' && ev.repeat ? '\b' : ev.key;
+    return engineReady && !alt && text.length === 1 && mod.ccall('ow_wasm_write', 'number', ['string'], [text]) !== 0;
   }
 
   function dikOf(code) {
@@ -255,6 +269,10 @@
         elVisualSel.selectedIndex = (elVisualSel.selectedIndex + 1) % elVisualSel.options.length;
         applyVisualMode();
       }
+      return;
+    }
+    if (writeText(ev)) {
+      ev.preventDefault();
       return;
     }
     if (dikOf(ev.code)) {
@@ -368,21 +386,20 @@
       elNetStatus.textContent = 'Enter a signaling URL (e.g. http://127.0.0.1:27916).';
       return;
     }
-    elNetStatus.textContent = `Negotiating WebRTC SDP/ICE with ${url}…`;
     const rc = mod.ccall('ow_wasm_net_connect', 'number',
       ['string', 'string', 'string'], [url, callsign, password]);
     if (rc === 0) {
-      elNetLeave.disabled = false;
+      setNetStatus(`Going to ${url}…`, true);
+      startLoop();
     } else {
-      elNetStatus.textContent = `WebRTC connect returned ${rc}`;
+      setNetStatus(`This does not work (code ${rc})`, false);
     }
   });
 
   elNetLeave.addEventListener('click', () => {
     if (!engineReady) return;
     mod._ow_wasm_net_disconnect();
-    elNetLeave.disabled = true;
-    elNetStatus.textContent = 'Disconnected.';
+    setNetStatus('Offline (local simulation)', false);
   });
 
   function dispatchStage2Hook(hookName, arg) {
@@ -452,7 +469,8 @@
     mountIsoMemfs,
     launchSelectedMission,
     setMountStatus: (txt) => { elMountStatus.textContent = txt; },
-    setNetStatus: (txt) => { elNetStatus.textContent = txt; },
+    startLoop,
+    setNetStatus,
     setTelemetry: (txt) => { elTelemetry.textContent = txt; },
     slots: {
       asset: document.getElementById('ow-stage2-asset-slot'),

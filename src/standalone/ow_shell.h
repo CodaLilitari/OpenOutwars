@@ -47,7 +47,8 @@ typedef enum ow_shell_screen {
     OW_SHELL_OPTIONS          = 10,
     OW_SHELL_CONTROLS         = 11,
     OW_SHELL_ENLIST           = 12,
-    OW_SHELL_CINEMATIC        = 13
+    OW_SHELL_CINEMATIC        = 13,
+    OW_SHELL_MP_ROOM          = 14 /* ow_room_menu.h */
 } ow_shell_screen;
 
 typedef enum ow_shell_event_type {
@@ -118,6 +119,14 @@ typedef struct ow_shell_presentation {
 int  ow_shell_get_presentation(const ow_shell *shell, ow_shell_presentation *out);
 /* Short catalog label for the HUD. A mission file can have a paragraph for a title. */
 const char *ow_shell_mission_label(const char *stem);
+
+/* What the game calls a weapon (ow_weapon_id) and a suit, 1 to 5 */
+const char *ow_shell_weapon_name(const struct ow_game *game, int weapon);
+const char *ow_shell_suit_name(const struct ow_game *game, int suit);
+
+/* Whether somebody can write into the menus now: 2 when he has gone to where that is, and 1 when he only may.
+ * What he writes comes as OW_SHELL_EVT_TEXT_INPUT, and the keys for it do nothing else then. */
+int             ow_shell_writes(const ow_shell *shell);
 
 /* Start a new soundtrack once the mission voices have been silenced. */
 void ow_shell_sync_audio(ow_shell *shell, struct ow_audio_ctx *audio);

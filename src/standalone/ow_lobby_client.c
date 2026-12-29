@@ -151,6 +151,12 @@ int ow_lobby_download_mission(const char *lobby_url, const char *mission_name,
     return OW_NET_ERR_UNSUPPORTED;
 }
 
+int ow_lobby_make_dir(const char *dir)
+{
+    (void)dir;
+    return OW_NET_ERR_UNSUPPORTED;
+}
+
 #else /* Native Linux / macOS / Windows */
 
 #include "net/ow_net_http.h"
@@ -1614,7 +1620,7 @@ int ow_lobby_http_request(const char *url, const char *method,
  * Atomic File & Directory Helpers for Mission Download
  * --------------------------------------------------------------------------- */
 
-static int lobby_ensure_dir(const char *dir)
+int ow_lobby_make_dir(const char *dir)
 {
     char tmp[512];
     size_t len, i;
@@ -1704,7 +1710,7 @@ static int lobby_write_atomic(const char *dir, const char *filename,
     int attempt;
     int rc;
 
-    if (lobby_ensure_dir(dir) != OW_NET_OK) return OW_NET_ERR_IO;
+    if (ow_lobby_make_dir(dir) != OW_NET_OK) return OW_NET_ERR_IO;
     rc = lobby_check_dir_nosymlink(dir);
     if (rc != OW_NET_OK) return rc;
     dlen = strlen(dir);
@@ -1919,6 +1925,11 @@ int ow_lobby_list_games(const char *lobby_url, const char *room_opt,
                 if (j_obj_get_u64(p, "cur_players", &uval)) g->cur_players = (uint32_t)uval;
                 if (j_obj_get_u64(p, "max_players", &uval)) g->max_players = (uint32_t)uval;
                 if (j_obj_get_bool(p, "has_password", &bval)) g->has_password = bval;
+                {
+                    char how[16] = "";
+                    (void)j_obj_get_str(p, "status", how, sizeof how);
+                    g->playing = strcmp(how, "in_progress") == 0;
+                }
                 cm_obj = j_obj_find(p, "custom_mission");
                 if (cm_obj != NULL && *cm_obj == '{') {
                     char cm_url[256];
