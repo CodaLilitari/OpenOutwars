@@ -13,7 +13,7 @@
  *   5  IN_GAME           (ESC -> Pause, N -> Scoreboard, T -> talk to everybody, Y -> to the team)
  *   6  PAUSE             (Resume / Visual Mode / Options / Restart / Main Menu / Quit)
  *   7  DEBRIEF           (Victory/Failure + Next Mission progression)
- *   8  SKIRMISH          (all 11 MP maps + ia01 + fan .MIS + all 6 MP modes)
+ *   8  SKIRMISH          (ia01, and the network missions for one)
  *   9  MP_BROWSER        (network games: the rooms that there are, ow_room_menu.h)
  *  10  OPTIONS           (Visual Mode, Resolution/FOV, Audio, Asset Reconfigure)
  *  11  CONTROLS          (how fast the mouse is, what W, A, S and D do, HUD style)
@@ -103,15 +103,6 @@ static const char *const k_default_mp_maps[12] = {
     "anub1m", "anub2m", "anub3m",
     "rag2m", "rag3m", "rag4m",
     "dead1m", "dead2m", "ia01"
-};
-
-static const char *const k_mp_mode_names[6] = {
-    "Free-For-All",
-    "Assassin",
-    "Smear-the-Cyborg",
-    "Team War",
-    "Capture The Flag",
-    "Battlesuit Rugby"
 };
 
 /* Fallback labels for weapon IDs 0..19, shown only when owres.dll is not
@@ -231,7 +222,7 @@ typedef struct ow_sh_button {
 } ow_sh_button;
 
 typedef enum sh_sortie {
-    SH_DIRECT, SH_CAMPAIGN, SH_EXERCISE, SH_SKIRMISH, SH_ROOM
+    SH_DIRECT, SH_CAMPAIGN, SH_EXERCISE, SH_ROOM
 } sh_sortie;
 
 struct ow_shell {
@@ -275,7 +266,6 @@ struct ow_shell {
     uint32_t          skirmish_count;
     char              skirmish_maps[OW_SH_MAX_SKIRMISH][64];
     uint32_t          skirmish_idx;
-    uint8_t           skirmish_mode; /* 0..5 */
 
     ow_room_menu      net;
     uint32_t          net_heard;      /* so many lines of the session's talk are among chat_lines */
@@ -705,22 +695,12 @@ static int sh_default_kit(ow_game *game, const char *stem, ow_campaign_save *kit
     return 0;
 }
 
-static void sh_launch_mission(ow_shell *sh, ow_game *game, const char *stem, int is_skirmish)
+static void sh_launch_mission(ow_shell *sh, ow_game *game, const char *stem)
 {
-    int rc;
     if (!sh || !game || !stem) return;
-    if (is_skirmish) {
-        rc = ow_game_load_mission(game, stem, NULL, 42u);
-    } else {
-        rc = ow_game_load_sortie(game, stem, 42u, &sh->kit);
-    }
-    if (rc != 0) {
+    if (ow_game_load_sortie(game, stem, 42u, &sh->kit) != 0) {
         snprintf(sh->status_msg, sizeof sh->status_msg, "Unable to load mission '%s' (check assets).", stem);
         return;
-    }
-    if (is_skirmish) {
-        sh->sortie = SH_SKIRMISH;
-        ow_game_sim(game)->mp_mode = sh->skirmish_mode;
     }
     sh->result_seen = 0;
     sh->status_msg[0] = 0;
@@ -731,12 +711,11 @@ static void sh_launch_mission(ow_shell *sh, ow_game *game, const char *stem, int
 static void sh_retry(ow_shell *sh, ow_game *game)
 {
     if (sh->sortie != SH_DIRECT && *sh->deployed) {
-        sh_launch_mission(sh, game, sh->deployed, sh->sortie == SH_SKIRMISH);
+        sh_launch_mission(sh, game, sh->deployed);
     } else {
-        /* A launch outside the menus can be an external file or a network
-         * session. There may be no VFS path from which to reload it. */
-        ow_sim *sim = ow_game_sim(game);
-        if (sim && sim->loaded) ow_sim_reset(sim, sim->seed);
+        /* A launch outside the menus can be an external file. There may be
+         * no VFS path from which to reload it. */
+        ow_game_restart(game, ow_game_sim_const(game)->seed);
         sh->result_seen = 0;
         ow_shell_set_screen(sh, OW_SHELL_IN_GAME);
     }
@@ -940,7 +919,7 @@ static void sh_portrait(ow_shell *sh, ow_game *game)
 
 static void sh_deploy(ow_shell *sh, ow_game *game)
 {
-    sh_launch_mission(sh, game, sh_solo_stem(sh), 0);
+    sh_launch_mission(sh, game, sh_solo_stem(sh));
 }
 
 static void sh_before_play(ow_shell *sh, ow_game *game)
@@ -1052,13 +1031,20 @@ static void sh_enlist(ow_shell *sh, ow_game *game)
     sh_begin_campaign_mission(sh, game);
 }
 
+static void sh_net_wish(ow_shell *sh, ow_game *game, ow_room_menu_wish wish);
+
 static void sh_start_skirmish(ow_shell *sh, ow_game *game)
 {
     const char *stem;
     if (!sh->skirmish_count) return;
     stem = sh->skirmish_maps[sh->skirmish_idx];
-    if (ow_vfs_stricmp(stem, "ia01") != 0) {
-        sh_launch_mission(sh, game, stem, 1);
+    if (ow_vfs_stricmp(stem, "ia01") != 0) { /* a network mission: a waiting room for nobody else */
+        ow_room_menu_open(&sh->net, game);
+        if (ow_game_net_alone(game, stem) != 0) {
+            snprintf(sh->status_msg, sizeof sh->status_msg, "Unable to load mission '%s' (check assets).", stem);
+            return;
+        }
+        sh_net_wish(sh, game, ow_room_menu_step(&sh->net, game));
         return;
     }
     ow_campaign_save_defaults(&sh->kit, sh->save.profile_name);
@@ -1164,6 +1150,9 @@ static void sh_net_wish(ow_shell *sh, ow_game *game, ow_room_menu_wish wish)
     case OW_ROOM_MENU_OUT:
         ow_shell_set_screen(sh, OW_SHELL_MAIN_MENU);
         break;
+    case OW_ROOM_MENU_SOLO:
+        ow_shell_set_screen(sh, OW_SHELL_SKIRMISH);
+        break;
     case OW_ROOM_MENU_ARMS:
         sh_open_room_armory(sh, game);
         break;
@@ -1186,6 +1175,13 @@ static int sh_net_plays(ow_game *game)
     return game != NULL && ow_net_session_state(ow_game_net_session(game)) == OW_ROOM_PLAYING;
 }
 
+/* and somebody else can be there, who does not wait for him */
+static int sh_net_goes_on(ow_game *game)
+{
+    const ow_room *room = sh_net_plays(game) ? ow_net_session_room(ow_game_net_session(game)) : NULL;
+    return room != NULL && !ow_room_is_for_one(room);
+}
+
 /* What the others say is shown in the game, too. */
 static void sh_hear(ow_shell *sh, ow_game *game)
 {
@@ -1194,7 +1190,7 @@ static void sh_hear(ow_shell *sh, ow_game *game)
     if (sh->net_heard > last) sh->net_heard = 0u; /* another room */
     while (sh->net_heard < last) {
         const ow_net_chat_line *l = ow_net_session_chat(s, ++sh->net_heard);
-        if (l != NULL) ow_shell_push_chat(sh, l->name, l->text, l->slot < 0);
+        if (l != NULL) ow_shell_push_chat(sh, l->name, l->text, l->slot < 0 ? OW_CHAT_SYSTEM : l->team ? OW_CHAT_TEAM : OW_CHAT_ALL);
     }
 }
 
@@ -1256,7 +1252,7 @@ static int32_t sh_screen_item_count(const ow_shell *sh)
     case OW_SHELL_BRIEFING:         return 3;
     case OW_SHELL_PAUSE:            return 6;
     case OW_SHELL_DEBRIEF:          return 3;
-    case OW_SHELL_SKIRMISH:         return 4;
+    case OW_SHELL_SKIRMISH:         return 3;
     case OW_SHELL_OPTIONS:          return 10;
     case OW_SHELL_CONTROLS:         return 5;
     case OW_SHELL_IN_GAME:
@@ -1450,12 +1446,9 @@ static void sh_execute_item(ow_shell *sh, ow_game *game, int32_t idx, int dir)
         if (idx == 0 && sh->skirmish_count > 0u) {
             sh->skirmish_idx = (sh->skirmish_idx + (uint32_t)(dir >= 0 ? 1 : (int)sh->skirmish_count - 1)) %
                                sh->skirmish_count;
-        } else if (idx == 1 && sh->skirmish_count &&
-                   ow_vfs_stricmp(sh->skirmish_maps[sh->skirmish_idx], "ia01") != 0) {
-            sh->skirmish_mode = (uint8_t)((sh->skirmish_mode + (dir >= 0 ? 1 : 5)) % 6);
-        } else if (idx == 2) {
+        } else if (idx == 1) {
             sh_start_skirmish(sh, game);
-        } else if (idx == 3) {
+        } else if (idx == 2) {
             ow_shell_set_screen(sh, OW_SHELL_MAIN_MENU);
         }
         break;
@@ -1981,8 +1974,7 @@ static void sh_execute_spt_control(ow_shell *sh, ow_game *game, int32_t ctrl_id,
             sh->skirmish_idx = (sh->skirmish_idx + (uint32_t)(dir >= 0 ? 1 : (int)sh->skirmish_count - 1)) %
                                sh->skirmish_count;
             snprintf(sh->status_msg, sizeof(sh->status_msg),
-                     "Instant Action: %s (%s)", sh->skirmish_maps[sh->skirmish_idx],
-                     k_mp_mode_names[sh->skirmish_mode % 6u]);
+                     "Instant Action: %s", sh->skirmish_maps[sh->skirmish_idx]);
         }
         break;
 
@@ -2398,7 +2390,6 @@ int ow_shell_init(ow_shell **out_shell, struct ow_game *game)
                               ? OW_SHELL_FIRST_RUN_ASSETS : OW_SHELL_IN_GAME;
     sh->options_return_screen = OW_SHELL_MAIN_MENU;
     sh->audio_vol_pct         = 100;
-    sh->skirmish_mode         = OW_MP_MODE_FFA;
     sh->brief_loaded_kind     = -1;
     sh->upd_enabled           = 1;
     {
@@ -2500,7 +2491,7 @@ void ow_shell_set_screen(ow_shell *shell, ow_shell_screen screen)
         shell->sortie = SH_DIRECT;
         shell->deployed[0] = 0;
     }
-    shell->selected_idx      = screen == OW_SHELL_SKIRMISH ? 2 : 0;
+    shell->selected_idx      = screen == OW_SHELL_SKIRMISH ? 1 : 0;
     shell->item_count        = sh_screen_item_count(shell);
     shell->typing_asset_path = 0;
     shell->spt_loaded_screen = -1;
@@ -3590,15 +3581,16 @@ int ow_shell_render(ow_shell *shell, struct ow_game *game,
 
     case OW_SHELL_PAUSE: {
         const char *vm = (game != NULL) ? ow_visual_mode_name(ow_game_get_visual_mode(game)) : "classic_d3d";
-        const int others = sh_net_plays(game); /* and they do not wait */
+        const int room = sh_net_plays(game), others = sh_net_goes_on(game);
         sh_fb_text(font, shell->fb, fb_w, fb_h, px + 14, py + 12,
                    others ? "THE GAME GOES ON // PRESS ESC TO GO BACK" : "MISSION PAUSED // PRESS ESC TO RESUME", c_title, (pw - 24) / 8);
         sh_add_button(shell, font, px + 48, row_y + 0,   pw - 96, 34, 0, others ? "BACK TO THE GAME" : "RESUME MISSION");
         snprintf(line, sizeof(line), "< VISUAL MODE: %s >", vm);
         sh_add_button(shell, font, px + 48, row_y + 42,  pw - 96, 34, 1, line);
         sh_add_button(shell, font, px + 48, row_y + 84,  pw - 96, 34, 2, "OPTIONS");
-        sh_add_button(shell, font, px + 48, row_y + 126, pw - 96, 34, 3, others ? "TO THE WAITING ROOM" : "RESTART MISSION");
-        sh_add_button(shell, font, px + 48, row_y + 168, pw - 96, 34, 4, others ? "LEAVE THE OTHERS" : "ABORT TO MAIN MENU");
+        sh_add_button(shell, font, px + 48, row_y + 126, pw - 96, 34, 3, room ? "TO THE WAITING ROOM" : "RESTART MISSION");
+        sh_add_button(shell, font, px + 48, row_y + 168, pw - 96, 34, 4,
+                      others ? "LEAVE THE OTHERS" : room ? "LEAVE THE MISSION" : "ABORT TO MAIN MENU");
         sh_add_button(shell, font, px + 48, row_y + 210, pw - 96, 34, 5, "QUIT TO DESKTOP");
         break;
     }
@@ -3637,10 +3629,11 @@ int ow_shell_render(ow_shell *shell, struct ow_game *game,
         snprintf(line, sizeof(line), "< MAP (%u/%u): %s >",
                  (unsigned)(shell->skirmish_idx + 1u), (unsigned)shell->skirmish_count, exercise ? "IA01 - SINGLE MISSION" : map);
         sh_add_button(shell, font, px + 32, row_y + 0,   pw - 64, 34, 0, line);
-        snprintf(line, sizeof(line), "< GAME MODE: %s >", k_mp_mode_names[shell->skirmish_mode % 6u]);
-        sh_add_button(shell, font, px + 32, row_y + 44,  pw - 64, 34, 1, exercise ? "SOLO EXERCISE" : line);
-        sh_add_button(shell, font, px + 32, row_y + 88,  pw - 64, 34, 2, exercise ? "MISSION BRIEFING" : "LAUNCH SKIRMISH");
-        sh_add_button(shell, font, px + 32, row_y + 132, pw - 64, 34, 3, "BACK TO MAIN MENU");
+        sh_add_button(shell, font, px + 32, row_y + 44,  pw - 64, 34, 1, exercise ? "MISSION BRIEFING" : "PLAY IT ALONE");
+        sh_add_button(shell, font, px + 32, row_y + 88,  pw - 64, 34, 2, "BACK TO MAIN MENU");
+        if (!exercise)
+            sh_fb_text(font, shell->fb, fb_w, fb_h, px + 34, row_y + 136, "A mission for several. Nobody else can come.",
+                       c_sub, (pw - 68) / 8);
         break;
     }
 
@@ -3710,16 +3703,16 @@ int ow_shell_render(ow_shell *shell, struct ow_game *game,
 }
 
 void ow_shell_push_chat(ow_shell *shell, const char *sender,
-                        const char *text, int is_system)
+                        const char *text, int kind)
 {
     ow_shell_chat_line line;
     if (shell == NULL || text == NULL || text[0] == '\0') return;
     memset(&line, 0, sizeof(line));
     sh_copy_str(line.sender, sizeof(line.sender),
-                (sender != NULL && sender[0] != '\0') ? sender : (is_system ? "SYSTEM" : "Pilot"));
+                (sender != NULL && sender[0] != '\0') ? sender : (kind == OW_CHAT_SYSTEM ? "SYSTEM" : "Pilot"));
     sh_copy_str(line.text, sizeof(line.text), text);
     line.timestamp_ms = shell->clock_ms;
-    line.is_system    = is_system ? 1 : 0;
+    line.kind         = kind;
 
     if (shell->chat_count < OW_SHELL_MAX_CHAT_LINES) {
         shell->chat_lines[shell->chat_count++] = line;
@@ -3739,8 +3732,35 @@ uint32_t ow_shell_get_chat(const ow_shell *shell, ow_shell_chat_line *out_lines,
     if (n > 0u) {
         uint32_t start = shell->chat_count - n;
         memcpy(out_lines, &shell->chat_lines[start], (size_t)n * sizeof(ow_shell_chat_line));
+        for (start = 0u; start < n; start++)
+            out_lines[start].age_ms = (uint32_t)(shell->clock_ms - out_lines[start].timestamp_ms);
     }
     return n;
+}
+
+const char *ow_shell_draft(const ow_shell *shell, int *to_team)
+{
+    if (shell == NULL || !shell->chat_open) return NULL;
+    if (to_team != NULL) *to_team = shell->chat_to_team;
+    return shell->chat_draft;
+}
+
+int ow_shell_shows_points(const ow_shell *shell)
+{
+    return shell != NULL && shell->scoreboard_open;
+}
+
+const char *ow_text_row(const char *text, int columns, int *size)
+{
+    int n = 0, space = 0;
+    while (*text == ' ') text++;
+    while (text[n] != '\0' && n < columns) {
+        if (text[n] == ' ') space = n;
+        n++;
+    }
+    if (text[n] != '\0' && text[n] != ' ' && space > 0) n = space;
+    *size = n;
+    return text + n;
 }
 
 static void sh_json_escape(const char *src, char *dst, size_t cap)
@@ -3823,7 +3843,7 @@ int ow_shell_serialize_state_json(const ow_shell *shell, char *out_buf, size_t o
                  "\"selected_item\":%d,\"campaign_index\":%u,"
                  "\"campaign_mission\":\"%s\",\"suit_class\":%d,"
                  "%s"
-                 "\"gender\":%d,\"mp_mode\":%u,\"audio_vol_pct\":%d,"
+                 "\"gender\":%d,\"audio_vol_pct\":%d,"
                  "\"scoreboard_open\":%s,\"chat_open\":%s,"
                  "\"chat_draft\":\"%s\",\"status\":\"%s\","
                  "\"spt_active\":%s,\"spt_script\":\"%s\",\"spt_focus_id\":%d,"
@@ -3838,7 +3858,6 @@ int ow_shell_serialize_state_json(const ow_shell *shell, char *out_buf, size_t o
                  (int)profile->suit_class,
                  detail,
                  shell->screen == OW_SHELL_ENLIST ? shell->new_gender : (int)profile->gender,
-                 (unsigned)shell->skirmish_mode,
                  (int)shell->audio_vol_pct,
                  shell->scoreboard_open ? "true" : "false",
                  shell->chat_open ? "true" : "false",

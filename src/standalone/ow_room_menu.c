@@ -126,7 +126,7 @@ static void shows_players(const ow_room *r, ow_game *game, int hosts, ow_menu_pa
     int i, y = 50;
     char head[48];
     (void)snprintf(head, sizeof head, "PLAYERS  %d OF %u", count_of(r), (unsigned)r->max_players);
-    line(p, 16, 38, OW_INK_QUIET, head);
+    line(p, 16, 38, OW_INK_QUIET, ow_room_is_for_one(r) ? "THE ONLY ONE" : head);
     for (i = 0; i < OW_PEERS; i++) {
         const ow_room_seat *it = &r->seat[i];
         const char *how = it->plays && r->on != 0u ? "PLAYS" : it->lacks ? "NO MISSION" : it->ready ? "READY" : "";
@@ -163,7 +163,7 @@ static void shows_rules(const ow_room_menu *m, const ow_room *r, int hosts, ow_m
     rule(p, hosts, OW_ROOM_MENU_MISSION, 50, "MISSION", strcmp(m->titled, r->mission) == 0 ? m->title : r->mission);
     rule(p, hosts, OW_ROOM_MENU_KIND, 65, "KIND", ow_room_mode_name(r->mode));
     (void)snprintf(value, sizeof value, "up to %u", (unsigned)r->max_players);
-    rule(p, hosts, OW_ROOM_MENU_PLAYERS, 80, "PLAYERS", value);
+    rule(p, hosts && !ow_room_is_for_one(r), OW_ROOM_MENU_PLAYERS, 80, "PLAYERS", ow_room_is_for_one(r) ? "only you" : value);
     (void)snprintf(value, sizeof value, "%u minutes", (unsigned)minutes);
     rule(p, hosts, OW_ROOM_MENU_MINUTES, 95, "TIME", minutes ? value : "no limit");
     (void)snprintf(value, sizeof value, "%u", (unsigned)points * 10u);
@@ -176,20 +176,6 @@ static void shows_rules(const ow_room_menu *m, const ow_room *r, int hosts, ow_m
     rule(p, hosts, OW_ROOM_MENU_NAMES, 185, "NAMES", choice(r->rules, OW_PEER_RULE_NAMES, "over others", "not shown"));
     rule(p, hosts, OW_ROOM_MENU_WINGS, 200, "WINGS", choice(r->allowed, OW_ROOM_WINGS, "allowed", "not allowed"));
     says(put(p, OW_MENU_ROW, OW_ROOM_MENU_HAVE, 352, 215, 236, 15), OW_INK_QUIET, "%s", "SUITS AND WEAPONS...");
-}
-
-/* The next row of a text that is broken between its words. Returns where the one after it begins. */
-static const char *next_row(const char *text, int columns, int *size)
-{
-    int n = 0, space = 0;
-    while (*text == ' ') text++;
-    while (text[n] != '\0' && n < columns) {
-        if (text[n] == ' ') space = n;
-        n++;
-    }
-    if (text[n] != '\0' && text[n] != ' ' && space > 0) n = space;
-    *size = n;
-    return text + n;
 }
 
 static void shows_talk(const ow_room_menu *m, const ow_net_session *s, ow_menu_page *p)
@@ -209,7 +195,7 @@ static void shows_talk(const ow_room_menu *m, const ow_net_session *s, ow_menu_p
         for (from = text; *from != '\0' && rows < 8; rows++) {
             const char *begins = from;
             while (*begins == ' ') begins++;
-            from       = next_row(from, TALK_COLUMNS, &size[rows]);
+            from       = ow_text_row(from, TALK_COLUMNS, &size[rows]);
             at[rows]   = begins;
         }
         for (i = rows - 1; i >= 0 && row > 0; i--) {
@@ -225,7 +211,7 @@ static void shows_room(const ow_room_menu *m, ow_game *game, const ow_net_sessio
     const ow_room *r = ow_net_session_room(s);
     const ow_room_state state = ow_net_session_state(s);
     const ow_room_seat *own;
-    int hosts, busy, n = 0, x = 12;
+    int hosts, busy, alone, n = 0, x = 12;
     if (r == NULL) {
         copy_text(p->title, sizeof p->title, "WAITING ROOM");
         line(p, 16, 60, OW_INK_PLAIN, state == OW_ROOM_ENTERING ? "Asking the host to come in..." : "There is no room any more.");
@@ -235,10 +221,12 @@ static void shows_room(const ow_room_menu *m, ow_game *game, const ow_net_sessio
     own   = &r->seat[r->own];
     hosts = r->own == r->host && ow_net_session_get_role(s) == OW_NET_ROLE_HOST;
     busy  = r->on != 0u;
-    (void)snprintf(p->title, sizeof p->title, "WAITING ROOM  /  %.40s", r->name);
+    alone = ow_room_is_for_one(r);
+    if (alone) copy_text(p->title, sizeof p->title, "A NETWORK MISSION ALONE");
+    else (void)snprintf(p->title, sizeof p->title, "WAITING ROOM  /  %.40s", r->name);
     shows_players(r, game, hosts, p);
     shows_rules(m, r, hosts && !busy, p);
-    if (state == OW_ROOM_LOADING) line(p, 16, 180, OW_INK_WARN, "The game begins when everybody is there.");
+    if (state == OW_ROOM_LOADING) line(p, 16, 180, OW_INK_WARN, alone ? "It begins." : "The game begins when everybody is there.");
     else if (own->lacks) line(p, 16, 180, OW_INK_WARN, "You have not got this mission yet.");
     else if (busy) line(p, 16, 180, OW_INK_WARN, "The others play. The next game is yours, too.");
     else if (hosts && ow_net_session_signal_url(s)[0] != '\0' && count_of(r) < 2) {
@@ -247,16 +235,21 @@ static void shows_room(const ow_room_menu *m, ow_game *game, const ow_net_sessio
         (void)snprintf(where, sizeof where, "Others can join your address, port %s.", port != NULL ? port + 1 : "27916");
         line(p, 16, 180, OW_INK_QUIET, where);
     }
-    shows_talk(m, s, p);
-    field(m, p, OW_ROOM_MENU_SAY, 12, 348, has_teams(r) ? 440 : 576, "SAY", "", "press T or Enter here to talk");
-    if (has_teams(r))
-        says(put(p, OW_MENU_ROW, OW_ROOM_MENU_TO, 460, 348, 128, 15), OW_INK_PLAIN, "%s", m->to_team ? "to the team" : "to everybody");
+    if (alone) {
+        line(p, 16, 240, OW_INK_QUIET, "Nobody else can come here, and nobody has to be ready but you.");
+        line(p, 16, 254, OW_INK_QUIET, "For a game with others open a room in NETWORK GAMES.");
+    } else {
+        shows_talk(m, s, p);
+        field(m, p, OW_ROOM_MENU_SAY, 12, 348, has_teams(r) ? 440 : 576, "SAY", "", "press T or Enter here to talk");
+        if (has_teams(r))
+            says(put(p, OW_MENU_ROW, OW_ROOM_MENU_TO, 460, 348, 128, 15), OW_INK_PLAIN, "%s", m->to_team ? "to the team" : "to everybody");
+    }
 
     if (state == OW_ROOM_LOADING) {
         button(p, OW_ROOM_MENU_LEAVE, 12, 372, 112, "LEAVE");
         return;
     }
-    n = 3 + has_teams(r) + hosts;
+    n = 3 + has_teams(r) + hosts - alone;
     n = (576 - 4 * (n - 1)) / n;
     button(p, OW_ROOM_MENU_ARMOURY, x, 372, n, "ARMORY");
     x += n + 4;
@@ -265,9 +258,11 @@ static void shows_room(const ow_room_menu *m, ow_game *game, const ow_net_sessio
         says(it, ink_of(r, own->looks), "%s", OW_PEER_LOOKS_TEAM(own->looks) == 2 ? "RED TEAM" : "BLUE TEAM");
         x += n + 4;
     }
-    button(p, OW_ROOM_MENU_READY, x, 372, n, own->ready ? "NOT READY" : "READY");
-    if (own->lacks) p->item[p->count - 1].ink = OW_INK_OFF;
-    x += n + 4;
+    if (!alone) {
+        button(p, OW_ROOM_MENU_READY, x, 372, n, own->ready ? "NOT READY" : "READY");
+        if (own->lacks) p->item[p->count - 1].ink = OW_INK_OFF;
+        x += n + 4;
+    }
     if (hosts) {
         button(p, OW_ROOM_MENU_LAUNCH, x, 372, n, "LAUNCH");
         if (!ow_net_session_can_launch(s)) p->item[p->count - 1].ink = OW_INK_OFF;
@@ -314,14 +309,14 @@ static void shows_allowed(ow_game *game, const ow_net_session *s, ow_menu_page *
 
 /* ---- the points ------------------------------------------------------------------------------ */
 
-static void shows_points(ow_game *game, ow_menu_page *p)
+static void shows_points(const ow_room_menu *m, ow_game *game, ow_menu_page *p)
 {
     const ow_sim *sim   = ow_game_sim_const(game);
     const ow_peers *ps  = sim->peers;
     const int teams     = ps != NULL && (ps->set.mode == OW_MP_MODE_TEAM_WAR || ps->set.mode == OW_MP_MODE_CTF);
     int done[OW_PEERS] = {0}, y = 58, n, i, k;
     copy_text(p->title, sizeof p->title, "THE GAME IS OVER");
-    button(p, OW_ROOM_MENU_BACK, 12, 372, 200, "TO THE WAITING ROOM");
+    button(p, OW_ROOM_MENU_BACK, 12, 372, 200, m->alone ? "BACK" : "TO THE WAITING ROOM");
     if (ps == NULL) return;
     line(p, 16, 42, OW_INK_QUIET, "PLAYER                 POINTS     KILLS     DEATHS");
     for (n = 0; n < OW_PEERS; n++) {
@@ -361,7 +356,7 @@ void ow_room_menu_shows(const ow_room_menu *m, ow_game *game, ow_menu_page *out)
     case OW_ROOM_MENU_GAMES: shows_games(m, net, out); break;
     case OW_ROOM_MENU_ROOM: shows_room(m, game, s, out); break;
     case OW_ROOM_MENU_ALLOWED: shows_allowed(game, s, out); break;
-    default: shows_points(game, out); break;
+    default: shows_points(m, game, out); break;
     }
 }
 
@@ -547,7 +542,7 @@ ow_room_menu_wish ow_room_menu_press(ow_room_menu *m, ow_game *game, int id, int
     case OW_ROOM_MENU_OPEN: does_later(m, id, "Opening a room..."); break;
     case OW_ROOM_MENU_BACK:
         if (m->place == OW_ROOM_MENU_GAMES) return OW_ROOM_MENU_OUT;
-        m->focus = m->place == OW_ROOM_MENU_ALLOWED ? OW_ROOM_MENU_HAVE : OW_ROOM_MENU_READY;
+        m->focus = m->place == OW_ROOM_MENU_ALLOWED ? OW_ROOM_MENU_HAVE : m->alone ? OW_ROOM_MENU_LAUNCH : OW_ROOM_MENU_READY;
         m->place = OW_ROOM_MENU_ROOM;
         break;
     case OW_ROOM_MENU_TO: m->to_team = !m->to_team; break;
@@ -632,7 +627,7 @@ ow_room_menu_wish ow_room_menu_key(ow_room_menu *m, ow_game *game, uint8_t dik)
     case OW_DIK_ESCAPE:
         return ow_room_menu_press(m, game, m->place == OW_ROOM_MENU_ROOM ? OW_ROOM_MENU_LEAVE : OW_ROOM_MENU_BACK, 1);
     case OW_DIK_T:
-        return m->place == OW_ROOM_MENU_ROOM && ow_net_session_room(ow_game_net_session(game)) != NULL
+        return m->place == OW_ROOM_MENU_ROOM && !m->alone && ow_net_session_room(ow_game_net_session(game)) != NULL
                    ? ow_room_menu_press(m, game, OW_ROOM_MENU_SAY, 1) : OW_ROOM_MENU_STAYS;
     case OW_DIK_RETURN:
     case OW_DIK_NUMPADENTER:
@@ -747,15 +742,20 @@ ow_room_menu_wish ow_room_menu_step(ow_room_menu *m, ow_game *game)
         copy_text(m->titled, sizeof m->titled, r->mission);
         ow_game_net_title(game, r, m->title, sizeof m->title);
     }
+    if (r != NULL) m->alone = ow_room_is_for_one(r);
+    if (r != NULL && m->alone && m->was == OW_ROOM_WAITING && !r->seat[r->own].ready) (void)ow_net_session_set_ready(s, 1);
     if (m->was == was) return OW_ROOM_MENU_STAYS;
     m->typing = m->sure = 0;
     switch (m->was) {
-    case OW_ROOM_NONE:
-        m->place = OW_ROOM_MENU_GAMES;
-        m->focus = OW_ROOM_MENU_LOOK;
-        m->rooms = 0u;
+    case OW_ROOM_NONE: {
+        const int alone = m->alone;
+        m->alone        = 0;
+        m->place        = OW_ROOM_MENU_GAMES;
+        m->focus        = OW_ROOM_MENU_LOOK;
+        m->rooms        = 0u;
         copy_text(m->told, sizeof m->told, what_went_wrong(OW_NET_OK, ow_net_session_why(s)));
-        return OW_ROOM_MENU_ENTERS;
+        return alone ? OW_ROOM_MENU_SOLO : OW_ROOM_MENU_ENTERS;
+    }
     case OW_ROOM_PLAYING: return OW_ROOM_MENU_PLAYS;
     case OW_ROOM_WAITING:
         m->told[0] = '\0';
@@ -769,6 +769,6 @@ ow_room_menu_wish ow_room_menu_step(ow_room_menu *m, ow_game *game)
     default: break;
     }
     m->place = OW_ROOM_MENU_ROOM;
-    m->focus = m->was == OW_ROOM_WAITING ? OW_ROOM_MENU_READY : OW_ROOM_MENU_LEAVE;
+    m->focus = m->was != OW_ROOM_WAITING ? OW_ROOM_MENU_LEAVE : m->alone ? OW_ROOM_MENU_LAUNCH : OW_ROOM_MENU_READY;
     return OW_ROOM_MENU_ENTERS;
 }

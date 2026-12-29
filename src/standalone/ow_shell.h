@@ -73,11 +73,19 @@ typedef struct ow_shell_event {
     int32_t  wheel_y;
 } ow_shell_event;
 
+/* Who hears a line */
+typedef enum ow_shell_chat_kind {
+    OW_CHAT_ALL = 0,
+    OW_CHAT_SYSTEM = 1, /* nobody has said it: something has happened in the room */
+    OW_CHAT_TEAM = 2
+} ow_shell_chat_kind;
+
 typedef struct ow_shell_chat_line {
     char     sender[64];
     char     text[192];
     uint64_t timestamp_ms;
-    int32_t  is_system;
+    uint32_t age_ms; /* how long ago that was */
+    int32_t  kind;   /* ow_shell_chat_kind */
 } ow_shell_chat_line;
 
 typedef struct ow_shell ow_shell;
@@ -154,11 +162,18 @@ int             ow_shell_render(ow_shell *shell, struct ow_game *game,
 
 /* Push a chat or system notice line into the shell/HUD chat feed. */
 void            ow_shell_push_chat(ow_shell *shell, const char *sender,
-                                   const char *text, int is_system);
+                                   const char *text, int kind);
 
 /* Read recent chat lines (returns count copied, up to max_lines). */
 uint32_t        ow_shell_get_chat(const ow_shell *shell, ow_shell_chat_line *out_lines,
                                   uint32_t max_lines);
+
+/* What he is writing in the game just now, or NULL, and whether only his team is to hear it */
+const char     *ow_shell_draft(const ow_shell *shell, int *to_team);
+/* He wants to see the points of everybody (N). */
+int             ow_shell_shows_points(const ow_shell *shell);
+/* The next row of a text that is broken between its words. Returns where the rest begins. */
+const char     *ow_text_row(const char *text, int columns, int *size);
 
 /* Serialize shell screen, campaign selection, and options as JSON (for WASM UI bridge). */
 int             ow_shell_serialize_state_json(const ow_shell *shell,

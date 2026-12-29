@@ -1407,6 +1407,30 @@ static void game_load_things(ow_game *game, const ow_mis_mission *mis)
                 game->sim.thing_model[k] = game_model_file(game, mis->model_files[i].name);
 }
 
+/* What the players can shout at one another */
+static void game_load_taunts(ow_game *game)
+{
+    char text[4096];
+    uint8_t *file = NULL;
+    size_t size   = 0u;
+    text[0] = '\0';
+    if (ow_vfs_read_all(game->vfs, "voices/taunts/taunts.txt", &file, &size) == OW_VFS_OK) {
+        if (size >= sizeof text) size = sizeof text - 1u;
+        memcpy(text, file, size);
+        text[size] = '\0';
+        ow_vfs_free(file);
+    }
+    ow_peers_read_taunts(text, game->sim.taunts);
+}
+
+/* A network mission that no session has loaded: he plays it all by himself. */
+static void game_alone(ow_game *game)
+{
+    const ow_room_state state = ow_net_session_state(game->net.session);
+    if (game->sim.loaded && game->sim.mission.multiplayer && state != OW_ROOM_LOADING && state != OW_ROOM_PLAYING)
+        (void)ow_peers_alone(&game->sim, game->cfg.mp_mode, game->net.callsign);
+}
+
 static int game_load_mission(ow_game *game, const char *mission_name,
                              const char *extra_mis_path, uint32_t seed,
                              const ow_campaign_save *loadout)
@@ -1528,6 +1552,7 @@ static int game_load_mission(ow_game *game, const char *mission_name,
             ow_vfs_free(ogg);
         }
     }
+    if (mis->multiplayer && game->vfs != NULL) game_load_taunts(game);
     if (game->archives.units_ff) {
         uint32_t ui;
         game_load_suits(game, mis);
@@ -1546,9 +1571,6 @@ static int game_load_mission(ow_game *game, const char *mission_name,
         game_number_polygons(game, mis);
     }
 
-    if (game->cfg.mp_mode >= 0 && game->cfg.mp_mode <= 5) {
-        game->sim.mp_mode = (uint8_t)game->cfg.mp_mode;
-    }
     if (loadout != NULL) {
         game->sim.players[game->sim.local_player_slot].combat.gender = loadout->gender != 0;
         game->sim.player.combat.gender = loadout->gender != 0;
@@ -1556,6 +1578,7 @@ static int game_load_mission(ow_game *game, const char *mission_name,
         ow_combat_apply_suit_loadout(&game->sim, game->sim.local_player_slot,
                                      game->cfg.suit_class, 0, game->sim.mission.weapons);
     }
+    game_alone(game);
 
     game->has_last_render_stats = 0;
     memset(&game->last_render_stats, 0, sizeof(game->last_render_stats));
@@ -1609,6 +1632,13 @@ int ow_game_load_sortie(ow_game *game, const char *mission_name, uint32_t seed,
     return game_load_mission(game, mission_name, NULL, seed, loadout);
 }
 
+void ow_game_restart(ow_game *game, uint32_t seed)
+{
+    if (game == NULL || !game->sim.loaded) return;
+    ow_sim_reset(&game->sim, seed);
+    game_alone(game);
+}
+
 int ow_game_step(ow_game *game, uint32_t dt_ms)
 {
     return ow_game_step_us(game, dt_ms > 200u ? 200000u : dt_ms * 1000u);
@@ -1659,7 +1689,7 @@ int ow_game_step_us(ow_game *game, uint32_t dt_us)
             ow_sim_step_us(&game->sim, dt_us);
     }
 
-    if (net == OW_GAME_NET_GOES_ON) ow_net_session_sends(game->net.session, &game->sim);
+    ow_net_session_sends(game->net.session, &game->sim);
 
     menu = ow_shell_music(game->shell);
     if (menu != OW_MUSIC_NOT_YET) ow_music_menu(&game->sim, menu);
@@ -1864,7 +1894,7 @@ int32_t ow_game_effective_hud_style(const ow_game *game)
 
 void ow_game_set_input(ow_game *game, const ow_sim_input *in)
 {
-    static const ow_sim_input nothing;
+    static const ow_sim_input nothing = {0};
     if (game != NULL) {
         /* A network game goes on behind a menu, and he stands still there. */
         if (ow_game_in_menu(game) && ow_net_session_state(game->net.session) == OW_ROOM_PLAYING) in = &nothing;

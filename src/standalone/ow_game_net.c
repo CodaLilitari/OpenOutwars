@@ -107,17 +107,15 @@ int ow_game_net_mission(ow_game *game, const char *mission, ow_room *out)
     bytes = mission_bytes(game, net->missions_dir, mission, NULL, &size, net->file, sizeof net->file);
     mis   = (ow_mis_mission *)calloc(1u, sizeof *mis);
     if (bytes != NULL && mis != NULL && ow_mis_parse(bytes, size, mis) == 0 && mis->multiplayer) {
-        const uint8_t is = mis->game_options;
         copy_text(out->mission, sizeof out->mission, mission);
         ow_sha256_bytes(bytes, size, out->mission_hash);
         /* Whoever has not got one that is not the game's own can ask for it by its name. */
         out->mission_url[0] = '\0';
         if (net->file[0] != '\0') (void)snprintf(out->mission_url, sizeof out->mission_url, "%s.mis", mission);
-        out->mode = (uint8_t)(mis->game_type >= 0 && mis->game_type <= OW_MP_MODE_CTF ? mis->game_type : OW_MP_MODE_FFA);
-        if (mis->max_players >= 2 && mis->max_players <= OW_PEERS) out->max_players = (uint8_t)mis->max_players;
-        out->rules = (out->rules & 0x07FFFF00u) | (is >> 1 & 1u) << OW_PEER_RULE_COME_BACK |
-                     (is >> 2 & 1u) << OW_PEER_RULE_PICKUPS | (uint32_t)(is & 1u) << 29 |
-                     (is >> 3 & 1u) << OW_PEER_RULE_RADAR | (uint32_t)(is >> 4 & 1u) << OW_PEER_RULE_NAMES;
+        out->mode = (uint8_t)ow_peers_mode_of(mis);
+        if (mis->max_players >= 2 && mis->max_players <= OW_PEERS && !ow_room_is_for_one(out))
+            out->max_players = (uint8_t)mis->max_players;
+        out->rules   = (out->rules & 0x07FFFF00u) | ow_peers_rules_of(mis);
         out->allowed = ow_room_of_tech(mis->tech_level);
         rc           = 0;
     }
@@ -241,7 +239,7 @@ int ow_game_net_step(ow_game *game, ow_game_net *net, uint32_t dt_ms)
                                                                   net->seed) == 0);
     switch (ow_net_session_state(s)) {
     case OW_ROOM_LOADING: return OW_GAME_NET_WAITS;
-    case OW_ROOM_PLAYING: return OW_GAME_NET_GOES_ON;
+    case OW_ROOM_PLAYING: return ow_room_is_for_one(room) ? OW_GAME_NET_NOTHING : OW_GAME_NET_GOES_ON;
     default:              return OW_GAME_NET_NOTHING;
     }
 }
@@ -298,6 +296,19 @@ int ow_game_net_host(ow_game *game, const char *mission, int mode, const char *l
     rc = ow_net_session_host(net->session, &cfg);
     if (rc == OW_NET_OK || cfg.lobby_url != NULL) return rc;
     cfg.signal_port = cfg.lan_port = 0u; /* another game is there already */
+    return ow_net_session_host(net->session, &cfg);
+}
+
+int ow_game_net_alone(ow_game *game, const char *mission)
+{
+    ow_game_net *net = ow_game_net_of(game);
+    ow_net_session_config cfg;
+    if (net == NULL || net->session == NULL) return OW_NET_ERR_INVALID;
+    net_config(net, &cfg, NULL);
+    cfg.backend          = "loopback"; /* it never leaves this program */
+    cfg.lobby_url        = NULL;
+    cfg.game.max_players = 1u;
+    if (ow_game_net_mission(game, mission, &cfg.game) != 0) return OW_NET_ERR_NOT_FOUND;
     return ow_net_session_host(net->session, &cfg);
 }
 

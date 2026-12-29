@@ -227,7 +227,7 @@ int ow_wasm_run_replay_csv(const char *csv_text, uint32_t seed, uint32_t dt_ms)
     ow_replay_result res;
     if (g_wasm_game == NULL || csv_text == NULL) return -1;
     if (ow_replay_parse_csv(csv_text, &script) != 0) return -1;
-    ow_sim_reset(ow_game_sim(g_wasm_game), seed);
+    ow_game_restart(g_wasm_game, seed);
     if (ow_replay_run(ow_game_sim(g_wasm_game), &script,
                       (dt_ms > 0u) ? dt_ms : OW_SIM_DEFAULT_DT_MS, 1, &res) != 0) {
         ow_replay_free(&script);

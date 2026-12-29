@@ -71,7 +71,7 @@ typedef struct ow_game_config {
     const char *mp_password;
     const char *mp_missions_dir;   /* where missions from others go, and where there are some, or NULL for the usual place */
     int32_t     mp_launch;         /* ready at once, and a host launches with so many players. 0 = as he says */
-    int32_t     mp_mode;           /* -1 = mission default, else ow_mp_mode (0..5) */
+    int32_t     mp_mode;           /* what a network game is about, ow_mp_mode, or -1 for what its mission says */
     int32_t     suit_class;        /* -1 = mission default, else ow_suit_class (0..4) */
     int32_t     hud_style;         /* ow_hud_style: 0=auto, 1=classic, 2=enhanced */
     ow_game_controls controls;
@@ -127,6 +127,9 @@ int  ow_game_load_mission(ow_game *game, const char *mission_name,
 struct ow_campaign_save;
 int ow_game_load_sortie(ow_game *game, const char *mission_name, uint32_t seed,
                         const struct ow_campaign_save *loadout);
+
+/* The mission that is loaded begins again, whatever it has been loaded from. */
+void ow_game_restart(ow_game *game, uint32_t seed);
 
 /* Single non-blocking frame tick (shared by desktop loop, headless CLI, MCP, and WASM). */
 int  ow_game_step(ow_game *game, uint32_t dt_ms);

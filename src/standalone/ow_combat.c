@@ -22,9 +22,6 @@
 #define OW_PI_F 3.14159265358979323846f
 #endif
 
-#define OW_COMBAT_CTF_TOUCH_RADIUS    320
-#define OW_COMBAT_CTF_RETURN_MS       15000
-
 typedef struct ow_combat_ctx {
     ow_combat_state state; /* Must stay first for clean ow_combat_get_state() */
     uint64_t        prev_actions[OW_SIM_MAX_PLAYERS];
@@ -33,7 +30,6 @@ typedef struct ow_combat_ctx {
     int32_t         prev_pos[OW_SIM_MAX_PLAYERS][3];
     float           prev_yaw_deg[OW_SIM_MAX_PLAYERS];
     float           prev_pitch_deg[OW_SIM_MAX_PLAYERS];
-    int32_t         team_wipe_awarded[2];
     int32_t         in_step;
     int32_t         lost_vel[3], lost_turn[3]; /* how the part flies that somebody has lost who died (body +0xA0) */
     int32_t         lost_hits;                 /* 0x648894: how often it has hit the ground */
@@ -77,15 +73,6 @@ static int32_t combat_clamp_i64_i32(int64_t v)
 static int32_t combat_sat_add_i32(int32_t a, int32_t b)
 {
     return combat_clamp_i64_i32((int64_t)a + (int64_t)b);
-}
-
-static int32_t combat_dist_2d(const int32_t a[3], const int32_t b[3])
-{
-    double dx = (double)a[0] - (double)b[0];
-    double dy = (double)a[1] - (double)b[1];
-    double d  = sqrt(dx * dx + dy * dy);
-    if (!isfinite(d) || d >= 2147483647.0) return 2147483647;
-    return (int32_t)d;
 }
 
 static uint32_t combat_clamp_dt_ms(uint32_t dt_ms)
@@ -266,29 +253,6 @@ int32_t ow_combat_mount_weapon(int suit, int mount, int32_t index)
     }
 }
 
-static int combat_in_volume(const ow_sim *sim, uint16_t special_id, const int32_t pos[3])
-{
-    uint32_t vi;
-    if (sim == NULL || !sim->has_dpc) return 0;
-    if (sim->dpc.raw_data != NULL) {
-        ow_col_point_query_result pq;
-        ow_col_world_point_query(&sim->dpc, pos, &pq);
-        for (vi = 0u; vi < pq.count; vi++) {
-            if ((uint16_t)pq.tags[vi] == special_id) {
-                return 1;
-            }
-        }
-        return 0;
-    }
-    for (vi = 0u; vi < sim->dpc.volume_count; vi++) {
-        const ow_dpc_volume *vol = &sim->dpc.volumes[vi];
-        if (vol->special_id == special_id && ow_dpc_volume_contains(vol, pos)) {
-            return 1;
-        }
-    }
-    return 0;
-}
-
 static int combat_query_ground_z(const ow_sim *sim, int32_t wx, int32_t wy, int32_t ref_wz,
                                  int32_t *out_z)
 {
@@ -417,122 +381,6 @@ static void combat_sync_player_to_body(ow_sim_remote_player *rp)
     }
 }
 
-/* Helper to drop any carried CTF flag, Cyball, or Outball when a player dies or switches suit */
-static void combat_drop_carried_objectives(ow_sim *sim, int player_slot)
-{
-    ow_combat_ctx *ctx = combat_ctx_get(sim);
-    ow_sim_remote_player *rp;
-    int f;
-
-    if (ctx == NULL || !combat_valid_slot(player_slot)) return;
-    rp = &sim->players[player_slot];
-
-    for (f = 0; f < 2; f++) {
-        ow_flag_state *fl = &sim->ctf_flags[f];
-        if (fl->active && fl->state == OW_FLAG_CARRIED && fl->carrier_slot == player_slot) {
-            fl->state         = OW_FLAG_DROPPED;
-            fl->carrier_slot  = -1;
-            fl->pos[0]        = rp->pos[0];
-            fl->pos[1]        = rp->pos[1];
-            fl->pos[2]        = rp->pos[2];
-            fl->drop_timer_ms = OW_COMBAT_CTF_RETURN_MS;
-            ow_sim_push_text_message(sim, f == 0 ? "BLUE FLAG DROPPED" : "RED FLAG DROPPED");
-        }
-    }
-    if (sim->mp_mode == OW_MP_MODE_SMEAR_CYBORG && sim->cyball_carrier_slot == player_slot) {
-        sim->cyball_carrier_slot = -1;
-        sim->cyball_active       = 1;
-        sim->cyball_pos[0]       = rp->pos[0];
-        sim->cyball_pos[1]       = rp->pos[1];
-        sim->cyball_pos[2]       = rp->pos[2];
-    }
-    if (sim->mp_mode == OW_MP_MODE_RUGBY && ctx->state.outball_carrier_slot == player_slot) {
-        ctx->state.outball_carrier_slot = -1;
-        ctx->state.outball_active       = 1;
-        ctx->state.outball_pos[0]       = rp->pos[0];
-        ctx->state.outball_pos[1]       = rp->pos[1];
-        ctx->state.outball_pos[2]       = rp->pos[2];
-        rp->combat.weapon_ids[0]        = OW_WEAP_PULSE_RIFLE;
-        rp->combat.weapon_max_ammo[0]   = ow_weapon_get(OW_WEAP_PULSE_RIFLE)->max_ammo;
-        rp->combat.weapon_ammo[0]       = rp->combat.weapon_max_ammo[0];
-    }
-    rp->combat.carrying_flag_team = -1;
-}
-
-static void combat_award_mp_kill(ow_sim *sim, int victim_slot, int attacker_slot)
-{
-    ow_combat_ctx *ctx = combat_ctx_get(sim);
-    ow_sim_remote_player *vp;
-    ow_sim_remote_player *ap;
-
-    if (ctx == NULL || !sim->mission.multiplayer || !combat_valid_slot(victim_slot)) return;
-    vp = &sim->players[victim_slot];
-
-    if (!combat_valid_slot(attacker_slot) || attacker_slot == victim_slot) {
-        /* Suicide / environmental death */
-        if (sim->mp_mode == OW_MP_MODE_FFA || sim->mp_mode == OW_MP_MODE_ASSASSIN) {
-            vp->combat.score--;
-        }
-        return;
-    }
-
-    ap = &sim->players[attacker_slot];
-    if (!ap->active) return;
-
-    switch (sim->mp_mode) {
-    case OW_MP_MODE_FFA:
-        ap->combat.kills++;
-        ap->combat.score += 1;
-        break;
-
-    case OW_MP_MODE_ASSASSIN:
-        ap->combat.kills++;
-        if (ctx->state.assassin_target_slot == victim_slot) {
-            ap->combat.score += 5;
-            ctx->state.assassin_target_slot = -1; /* Reassign next tick */
-            ow_sim_push_text_message(sim, "TARGET ELIMINATED (+5)");
-        } else {
-            ap->combat.score += 1;
-        }
-        break;
-
-    case OW_MP_MODE_SMEAR_CYBORG:
-        ap->combat.kills++;
-        if (sim->cyball_carrier_slot == victim_slot) {
-            ap->combat.score += 2;
-        } else if (sim->cyball_carrier_slot == attacker_slot) {
-            ap->combat.score += 1;
-        } else {
-            ap->combat.score += 1;
-        }
-        break;
-
-    case OW_MP_MODE_TEAM_WAR:
-        if (ap->combat.team != vp->combat.team) {
-            int t = (ap->combat.team == 1) ? 1 : 0;
-            ap->combat.kills++;
-            ap->combat.score += 1;
-            sim->mp_team_scores[t] += 1;
-        } else {
-            ap->combat.score -= 1;
-        }
-        break;
-
-    case OW_MP_MODE_CTF:
-    case OW_MP_MODE_RUGBY:
-        if (ap->combat.team != vp->combat.team) {
-            ap->combat.kills++;
-            ap->combat.score += 1;
-        }
-        break;
-
-    default:
-        ap->combat.kills++;
-        ap->combat.score += 1;
-        break;
-    }
-}
-
 static void combat_recount_pools(ow_combat_ctx *ctx)
 {
     uint32_t i, nc = 0u;
@@ -621,43 +469,6 @@ int ow_combat_in_fire(const ow_sim *sim, const int32_t pos[3], int *owner_slot)
     return 0;
 }
 
-static void combat_score_rugby_goal(ow_sim *sim, int goal_idx, int scorer_slot)
-{
-    ow_combat_ctx *ctx = combat_ctx_get(sim);
-    /* Goal 0 (0xC1E) is Blue's goal -> Red (1) scores; Goal 1 (0xC20) is Red's goal -> Blue (0) scores */
-    int scoring_team = (goal_idx == 0) ? 1 : 0;
-
-    if (ctx == NULL) return;
-    if (combat_valid_slot(scorer_slot) && sim->players[scorer_slot].active) {
-        int scorer_team = (sim->players[scorer_slot].combat.team == 1) ? 1 : 0;
-        if (scorer_team == scoring_team) {
-            sim->players[scorer_slot].combat.score += 10;
-        }
-        if (sim->players[scorer_slot].combat.carrying_flag_team == 2) {
-            sim->players[scorer_slot].combat.carrying_flag_team = -1;
-            sim->players[scorer_slot].combat.weapon_ids[0]      = OW_WEAP_PULSE_RIFLE;
-            sim->players[scorer_slot].combat.weapon_max_ammo[0] = ow_weapon_get(OW_WEAP_PULSE_RIFLE)->max_ammo;
-            sim->players[scorer_slot].combat.weapon_ammo[0]     = sim->players[scorer_slot].combat.weapon_max_ammo[0];
-        }
-    }
-    sim->mp_team_scores[scoring_team] += 10;
-    ctx->state.outball_carrier_slot = -1;
-    ctx->state.outball_active       = 1;
-    if (ctx->state.has_rugby_goals == 3) {
-        ctx->state.outball_pos[0] = (int32_t)(((int64_t)ctx->state.rugby_goal_pos[0][0] +
-                                               (int64_t)ctx->state.rugby_goal_pos[1][0]) / 2);
-        ctx->state.outball_pos[1] = (int32_t)(((int64_t)ctx->state.rugby_goal_pos[0][1] +
-                                               (int64_t)ctx->state.rugby_goal_pos[1][1]) / 2);
-        ctx->state.outball_pos[2] = (int32_t)(((int64_t)ctx->state.rugby_goal_pos[0][2] +
-                                               (int64_t)ctx->state.rugby_goal_pos[1][2]) / 2);
-    } else {
-        ctx->state.outball_pos[0] = 0;
-        ctx->state.outball_pos[1] = 0;
-        ctx->state.outball_pos[2] = 0;
-    }
-    ow_sim_push_text_message(sim, scoring_team == 0 ? "BLUE GOAL (+10)" : "RED GOAL (+10)");
-}
-
 /* ---------------------------------------------------------------------------
  * Public Lifecycle API
  * --------------------------------------------------------------------------- */
@@ -670,8 +481,6 @@ int ow_combat_init(ow_sim *sim)
 
     ctx = (ow_combat_ctx *)calloc(1u, sizeof(*ctx));
     if (ctx == NULL) return -1;
-    ctx->state.assassin_target_slot = -1;
-    ctx->state.outball_carrier_slot = -1;
     sim->combat_ctx = ctx;
     return 0;
 }
@@ -695,8 +504,6 @@ void ow_combat_reset(ow_sim *sim)
     if (ctx == NULL) return;
 
     memset(ctx, 0, sizeof(*ctx));
-    ctx->state.assassin_target_slot = -1;
-    ctx->state.outball_carrier_slot = -1;
 
     /* Apply mission suit & 5-weapon loadout to local player slot */
     {
@@ -711,132 +518,6 @@ void ow_combat_reset(ow_sim *sim)
         ow_effects *fx = &sim->effects;
         if (reach > 0 && bright > 0) fx->lantern = ow_fx_lamp_new(fx, sim->player.pos, reach, bright);
         if (fx->lantern >= 0) fx->lamps[fx->lantern].bounded = 1u;
-    }
-
-    /* Scan DPC volumes for CTF bases (0xC21/0xC22) & Rugby goals (0xC1E/0xC20) */
-    if (sim->has_dpc) {
-        for (i = 0u; i < sim->dpc.volume_count; i++) {
-            const ow_dpc_volume *v = &sim->dpc.volumes[i];
-            const int32_t *at = sim->dpc.raw_data != NULL ? v->place : v->origin;
-            if (v->special_id == OW_VOL_CTF_BASE_0) {
-                ctx->state.ctf_base_pos[0][0] = at[0];
-                ctx->state.ctf_base_pos[0][1] = at[1];
-                ctx->state.ctf_base_pos[0][2] = at[2];
-                ctx->state.has_ctf_bases |= 1;
-                sim->ctf_flags[0].active       = 1;
-                sim->ctf_flags[0].team         = 0;
-                sim->ctf_flags[0].state        = OW_FLAG_AT_BASE;
-                sim->ctf_flags[0].carrier_slot = -1;
-                memcpy(sim->ctf_flags[0].home_pos, at, sizeof(v->place));
-                memcpy(sim->ctf_flags[0].pos, at, sizeof(v->place));
-            } else if (v->special_id == OW_VOL_CTF_BASE_1) {
-                ctx->state.ctf_base_pos[1][0] = at[0];
-                ctx->state.ctf_base_pos[1][1] = at[1];
-                ctx->state.ctf_base_pos[1][2] = at[2];
-                ctx->state.has_ctf_bases |= 2;
-                sim->ctf_flags[1].active       = 1;
-                sim->ctf_flags[1].team         = 1;
-                sim->ctf_flags[1].state        = OW_FLAG_AT_BASE;
-                sim->ctf_flags[1].carrier_slot = -1;
-                memcpy(sim->ctf_flags[1].home_pos, at, sizeof(v->place));
-                memcpy(sim->ctf_flags[1].pos, at, sizeof(v->place));
-            } else if (v->special_id == OW_VOL_RUGBY_GOAL_0) {
-                memcpy(ctx->state.rugby_goal_pos[0], at, sizeof(v->place));
-                ctx->state.has_rugby_goals |= 1;
-            } else if (v->special_id == OW_VOL_RUGBY_GOAL_1) {
-                memcpy(ctx->state.rugby_goal_pos[1], at, sizeof(v->place));
-                ctx->state.has_rugby_goals |= 2;
-            }
-        }
-    }
-
-    /* Scan pickups for CTF flags (2810/2811) and Smear Cyball (2802) */
-    for (i = 0u; i < sim->pickup_count; i++) {
-        ow_sim_pickup *pk = &sim->pickups[i];
-        if (pk->item_id == OW_ITEM_FLAG_BLUE) {
-            sim->ctf_flags[0].active       = 1;
-            sim->ctf_flags[0].team         = 0;
-            sim->ctf_flags[0].state        = OW_FLAG_AT_BASE;
-            sim->ctf_flags[0].carrier_slot = -1;
-            memcpy(sim->ctf_flags[0].home_pos, pk->pos, sizeof(pk->pos));
-            memcpy(sim->ctf_flags[0].pos, pk->pos, sizeof(pk->pos));
-            memcpy(ctx->state.ctf_base_pos[0], pk->pos, sizeof(pk->pos));
-            ctx->state.has_ctf_bases |= 1;
-            pk->active = 0;
-        } else if (pk->item_id == OW_ITEM_FLAG_RED) {
-            sim->ctf_flags[1].active       = 1;
-            sim->ctf_flags[1].team         = 1;
-            sim->ctf_flags[1].state        = OW_FLAG_AT_BASE;
-            sim->ctf_flags[1].carrier_slot = -1;
-            memcpy(sim->ctf_flags[1].home_pos, pk->pos, sizeof(pk->pos));
-            memcpy(sim->ctf_flags[1].pos, pk->pos, sizeof(pk->pos));
-            memcpy(ctx->state.ctf_base_pos[1], pk->pos, sizeof(pk->pos));
-            ctx->state.has_ctf_bases |= 2;
-            pk->active = 0;
-        } else if (pk->item_id == OW_ITEM_CYBALL) {
-            if (sim->mp_mode == OW_MP_MODE_RUGBY) {
-                ctx->state.outball_active       = 1;
-                ctx->state.outball_carrier_slot = -1;
-                memcpy(ctx->state.outball_pos, pk->pos, sizeof(pk->pos));
-            } else {
-                sim->cyball_active       = 1;
-                sim->cyball_carrier_slot = -1;
-                memcpy(sim->cyball_pos, pk->pos, sizeof(pk->pos));
-            }
-            pk->active = 0;
-        }
-    }
-
-    /* Scan mission objects for flag markers (0xAFA/0xAFB) or rugby goals */
-    for (i = 0u; i < sim->mission.object_count; i++) {
-        const ow_mis_object *obj = &sim->mission.objects[i];
-        if (obj->type_id == OW_ITEM_FLAG_BLUE && !sim->ctf_flags[0].active) {
-            sim->ctf_flags[0].active       = 1;
-            sim->ctf_flags[0].team         = 0;
-            sim->ctf_flags[0].state        = OW_FLAG_AT_BASE;
-            sim->ctf_flags[0].carrier_slot = -1;
-            memcpy(sim->ctf_flags[0].home_pos, obj->world_pos, sizeof(obj->world_pos));
-            memcpy(sim->ctf_flags[0].pos, obj->world_pos, sizeof(obj->world_pos));
-            memcpy(ctx->state.ctf_base_pos[0], obj->world_pos, sizeof(obj->world_pos));
-            ctx->state.has_ctf_bases |= 1;
-        } else if (obj->type_id == OW_ITEM_FLAG_RED && !sim->ctf_flags[1].active) {
-            sim->ctf_flags[1].active       = 1;
-            sim->ctf_flags[1].team         = 1;
-            sim->ctf_flags[1].state        = OW_FLAG_AT_BASE;
-            sim->ctf_flags[1].carrier_slot = -1;
-            memcpy(sim->ctf_flags[1].home_pos, obj->world_pos, sizeof(obj->world_pos));
-            memcpy(sim->ctf_flags[1].pos, obj->world_pos, sizeof(obj->world_pos));
-            memcpy(ctx->state.ctf_base_pos[1], obj->world_pos, sizeof(obj->world_pos));
-            ctx->state.has_ctf_bases |= 2;
-        } else if (obj->type_id == OW_ITEM_CYBALL && !sim->cyball_active &&
-                   !ctx->state.outball_active) {
-            if (sim->mp_mode == OW_MP_MODE_RUGBY) {
-                ctx->state.outball_active       = 1;
-                ctx->state.outball_carrier_slot = -1;
-                memcpy(ctx->state.outball_pos, obj->world_pos, sizeof(obj->world_pos));
-            } else {
-                sim->cyball_active       = 1;
-                sim->cyball_carrier_slot = -1;
-                memcpy(sim->cyball_pos, obj->world_pos, sizeof(obj->world_pos));
-            }
-        }
-    }
-
-    if (sim->mission.multiplayer && sim->mp_mode == OW_MP_MODE_RUGBY && !ctx->state.outball_active) {
-        ctx->state.outball_active       = 1;
-        ctx->state.outball_carrier_slot = -1;
-        if (ctx->state.has_rugby_goals == 3) {
-            ctx->state.outball_pos[0] = (int32_t)(((int64_t)ctx->state.rugby_goal_pos[0][0] +
-                                                   (int64_t)ctx->state.rugby_goal_pos[1][0]) / 2);
-            ctx->state.outball_pos[1] = (int32_t)(((int64_t)ctx->state.rugby_goal_pos[0][1] +
-                                                   (int64_t)ctx->state.rugby_goal_pos[1][1]) / 2);
-            ctx->state.outball_pos[2] = (int32_t)(((int64_t)ctx->state.rugby_goal_pos[0][2] +
-                                                   (int64_t)ctx->state.rugby_goal_pos[1][2]) / 2);
-        }
-    }
-    if (sim->mission.multiplayer && sim->mp_mode == OW_MP_MODE_SMEAR_CYBORG && !sim->cyball_active) {
-        sim->cyball_active       = 1;
-        sim->cyball_carrier_slot = -1;
     }
 
     /* 0x482FA4 / 0x483586 -> 0x42EB52 -> 0x42EDAC / 0x472D09:
@@ -908,8 +589,6 @@ void ow_combat_apply_suit_loadout(ow_sim *sim, int player_slot, int suit_cls,
     sp = ow_suit_get(suit_cls);
     if (sp == NULL) return;
 
-    /* Drop any carried CTF flag / Cyball / Outball cleanly instead of orphaning it */
-    combat_drop_carried_objectives(sim, player_slot);
     {
         ow_combat_ctx *lctx = combat_ctx_get(sim);
         if (lctx != NULL) {
@@ -941,9 +620,7 @@ void ow_combat_apply_suit_loadout(ow_sim *sim, int player_slot, int suit_cls,
     rp->combat.radar_sig            = sp->radar_sig;
     rp->combat.fired                = 0;
     rp->combat.anti_jump_burn_ticks = 0;
-    rp->combat.respawn_ticks        = 0;
-    rp->combat.respawn_wait_ms      = 0;
-    rp->combat.carrying_flag_team   = -1;
+    rp->combat.down_ticks           = 0;
     combat_forget_target(&rp->combat);
 
     /* Preserve exact .MIS spawn angles if already initialized on this slot */
@@ -1067,13 +744,12 @@ static void combat_player_cry(ow_sim *sim, const ow_sim_remote_player *rp, int32
  * do nothing. Somebody who falls to his death (+0x4612) is not down yet. */
 static int combat_is_down(const ow_sim_remote_player *rp)
 {
-    return rp->hp <= 0 || rp->combat.respawn_ticks > 0 || rp->combat.body.death_timer_4610 > 0;
+    return rp->hp <= 0 || rp->combat.down_ticks > 0 || rp->combat.body.death_timer_4610 > 0;
 }
 
 /* at: where the others see him. In his own update that is still where the last
  * one has left him. */
-static int combat_player_takes(ow_sim *sim, int player_slot, int raw_dmg, int min_dmg,
-                               int attacker_slot, int source, const int32_t at[3])
+static int combat_player_takes(ow_sim *sim, int player_slot, int raw_dmg, int min_dmg, int source, const int32_t at[3])
 {
     ow_combat_ctx *ctx;
     ow_sim_remote_player *rp;
@@ -1086,26 +762,6 @@ static int combat_player_takes(ow_sim *sim, int player_slot, int raw_dmg, int mi
 
     rp = &sim->players[player_slot];
     if (!rp->active) return 0;
-
-    /* Special mode -3: Outball catch / pass (0x456EA4) */
-    if (raw_dmg == OW_DMG_MODE_OUTBALL) {
-        if (rp->alive && rp->hp > 0) {
-            ctx->state.outball_carrier_slot = player_slot;
-            ctx->state.outball_active       = 1;
-            ctx->state.outball_pos[0]       = rp->pos[0];
-            ctx->state.outball_pos[1]       = rp->pos[1];
-            ctx->state.outball_pos[2]       = rp->pos[2];
-            rp->combat.carrying_flag_team   = 2;
-            rp->combat.weapon_ids[0]        = OW_WEAP_OUTBALL;
-            rp->combat.weapon_max_ammo[0]   = 1;
-            rp->combat.weapon_ammo[0]       = 1;
-            rp->combat.active_weapon_slot   = 0;
-            if (player_slot == sim->local_player_slot) {
-                combat_sync_local_legacy_fields(sim);
-            }
-        }
-        return 0;
-    }
 
     if (combat_is_down(rp)) return 0; /* 0x471C8D */
 
@@ -1193,22 +849,12 @@ static int combat_player_takes(ow_sim *sim, int player_slot, int raw_dmg, int mi
         }
         combat_player_dies(sim, rp, effective, spark);
 
-        if (sim->peers == NULL) {
-            combat_award_mp_kill(sim, player_slot, attacker_slot);
-            combat_drop_carried_objectives(sim, player_slot);
-        }
-
         if (sim->peers != NULL) {
-            rp->combat.body.death_timer_4610 = OW_COMBAT_MP_RESPAWN_TICKS;
+            rp->combat.body.death_timer_4610 = OW_COMBAT_MP_DOWN_TICKS;
             ow_peers_keep_view(sim);
-        } else if (sim->mission.multiplayer) {
-            rp->combat.respawn_ticks         = OW_COMBAT_MP_RESPAWN_TICKS;   /* 10t */
-            rp->combat.respawn_wait_ms       = OW_COMBAT_MP_RESPAWN_WAIT_MS; /* 2000ms */
-            rp->combat.body.death_timer_4610 = OW_COMBAT_MP_RESPAWN_TICKS;
         } else {
-            rp->combat.respawn_ticks         = OW_COMBAT_SP_RESPAWN_TICKS;   /* 500t */
-            rp->combat.respawn_wait_ms       = 0;
-            rp->combat.body.death_timer_4610 = OW_COMBAT_SP_RESPAWN_TICKS;
+            rp->combat.down_ticks            = OW_COMBAT_DOWN_TICKS;
+            rp->combat.body.death_timer_4610 = OW_COMBAT_DOWN_TICKS;
         }
     }
 
@@ -1225,11 +871,11 @@ static int combat_player_hit(ow_sim *sim, int slot, int raw, int minimum, int by
     int32_t before;
     int taken;
     if (sim == NULL || !combat_valid_slot(slot)) return 0;
-    if (sim->peers == NULL || raw == OW_DMG_MODE_OUTBALL)
-        return combat_player_takes(sim, slot, raw, minimum, by, source, at);
+    if (sim->peers == NULL)
+        return combat_player_takes(sim, slot, raw, minimum, source, at);
     before = sim->players[slot].hp;
     if (ow_peers_is_other(sim, slot) || !sim->players[slot].active || before < 1) return 0;
-    taken = combat_player_takes(sim, slot, raw, minimum, by, source, at);
+    taken = combat_player_takes(sim, slot, raw, minimum, source, at);
     ow_peers_hurt(sim, by, before, sim->players[slot].hp);
     return taken;
 }
@@ -1545,7 +1191,7 @@ typedef struct shot_touch {
 /* A player's side is his team, and 0 when he plays alone (0x472C21). */
 static ow_proj_party party_player(const ow_sim *sim, int32_t slot)
 {
-    ow_proj_party p = {slot, 0, sim->mission.multiplayer ? sim->players[slot].combat.team : 0, 1};
+    ow_proj_party p = {slot, 0, sim->peers != NULL ? sim->players[slot].combat.team : 0, 1};
     return p;
 }
 
@@ -1568,7 +1214,7 @@ static ow_proj_party party_shooter(const ow_sim *sim, const ow_sim_projectile *p
 static int shot_notices(const ow_sim *sim, const ow_sim_projectile *pr, const ow_proj_party *from,
                         const ow_proj_party *who)
 {
-    return ow_proj_notices(pr->weapon_id, pr->ttl, from, who, sim->mission.multiplayer,
+    return ow_proj_notices(pr->weapon_id, pr->ttl, from, who, sim->peers != NULL,
                            sim->mp_mode == OW_MP_MODE_TEAM_WAR || sim->mp_mode == OW_MP_MODE_CTF);
 }
 
@@ -1765,12 +1411,6 @@ static int shot_meets(ow_sim *sim, ow_sim_projectile *pr)
     k = ow_proj_world_ray_test(sim->has_dpc ? &sim->dpc : NULL, ramps, pr->prev_pos, pr->pos, &hit);
     if (hit.left.set) sim->shot_left = hit.left.side;
     if (!k) return 0;
-    if (pr->weapon_id == OW_WEAP_OUTBALL && (hit.oid == 0xC1E || hit.oid == 0xC20)) {
-        pr->active = 0;
-        ow_looks_end(sim, (int32_t)(pr - sim->projectiles));
-        combat_score_rugby_goal(sim, hit.oid == 0xC1E ? 0 : 1, pr->owner_player_slot);
-        return 0;
-    }
     under.z = OW_COL_NO_GROUND_Z;
     if (shot_is_mine(pr->weapon_id)) {
         ow_hy_ground_ctx level;
@@ -2050,26 +1690,6 @@ void ow_combat_detonate(ow_sim *sim, int shot)
         shot_goes_off(sim, &sim->projectiles[shot]);
 }
 
-/* The outball in the air: the goals, and where the rules look for it. Returns
- * 1 when it is in a goal. */
-static int shot_ball(ow_sim *sim, ow_combat_ctx *ctx, ow_sim_projectile *pr)
-{
-    static const uint16_t goals[2] = {OW_VOL_RUGBY_GOAL_0, OW_VOL_RUGBY_GOAL_1};
-    int g;
-    memcpy(ctx->state.outball_pos, pr->pos, sizeof pr->pos);
-    for (g = 0; g < 2; g++) {
-        if (!combat_in_volume(sim, goals[g], pr->pos) &&
-            !((ctx->state.has_rugby_goals & (1 << g)) != 0 &&
-              combat_dist_2d(pr->pos, ctx->state.rugby_goal_pos[g]) <= OW_COMBAT_CTF_TOUCH_RADIUS))
-            continue;
-        pr->active = 0;
-        ow_looks_end(sim, (int32_t)(pr - sim->projectiles));
-        combat_score_rugby_goal(sim, g, pr->owner_player_slot);
-        return 1;
-    }
-    return 0;
-}
-
 /* The pool's tick (0x4A9888) */
 static void combat_step_projectiles(ow_sim *sim, ow_combat_ctx *ctx, uint32_t dt_ms)
 {
@@ -2100,7 +1720,6 @@ static void combat_step_projectiles(ow_sim *sim, ow_combat_ctx *ctx, uint32_t dt
             ow_proj_fly(&pr->move, pr->pos, NULL, (float)((double)frames * (1.0 / 60.0)), NULL, NULL);
         }
         if (pr->weapon_id == OW_WEAP_ECM_GRENADE) shot_decoys(sim, i);
-        if (pr->weapon_id == OW_WEAP_OUTBALL && shot_ball(sim, ctx, pr)) continue;
         if (shot_meets(sim, pr)) {
             if (pr->weapon_id == 34) { /* 0x4A9AAC: whatever it meets, it comes back, and does no more harm */
                 if (!pr->back) pr->ttl = 15;
@@ -2137,11 +1756,6 @@ static void combat_step_projectiles(ow_sim *sim, ow_combat_ctx *ctx, uint32_t dt
         ow_looks_dark(sim, i);
         shot_falls_silent(sim, pr, 0);
         shot_goes_on(sim, pr);
-        if (pr->weapon_id == OW_WEAP_OUTBALL) {
-            ctx->state.outball_active       = 1;
-            ctx->state.outball_carrier_slot = -1;
-            memcpy(ctx->state.outball_pos, pr->pos, sizeof pr->pos);
-        }
     }
 }
 
@@ -2162,8 +1776,8 @@ enum {
 static void combat_lock_list(const ow_sim *sim, int slot, ow_lock_actor who[LOCK_CAP])
 {
     const ow_sim_remote_player *own = &sim->players[slot];
-    const int teams = sim->mp_mode >= OW_MP_MODE_TEAM_WAR || sim->peers != NULL; /* there everybody has a side */
-    const int one_side = sim->mp_mode == OW_MP_MODE_ASSASSIN || sim->mp_mode == OW_MP_MODE_SMEAR_CYBORG;
+    const int teams = sim->peers != NULL; /* there everybody has a side */
+    const int one_side = teams && (sim->mp_mode == OW_MP_MODE_ASSASSIN || sim->mp_mode == OW_MP_MODE_SMEAR_CYBORG);
     const int32_t side = teams ? own->combat.team : 0;
     uint32_t i;
     memset(who, 0, LOCK_CAP * sizeof *who);
@@ -2282,8 +1896,7 @@ static const int32_t MUZZLES[OW_SIM_MAX_WEAPON_SLOTS][3] = {
 
 int ow_combat_only_rifle(const ow_sim *sim, int slot)
 {
-    if (!sim->mission.multiplayer || sim->mp_mode != OW_MP_MODE_SMEAR_CYBORG) return 0;
-    return sim->peers != NULL ? !sim->peers->thing[OW_PEER_BALL].has[slot] : sim->cyball_carrier_slot != slot;
+    return sim->peers != NULL && sim->mp_mode == OW_MP_MODE_SMEAR_CYBORG && !sim->peers->thing[OW_PEER_BALL].has[slot];
 }
 
 int32_t ow_combat_rounds(const ow_sim *sim, int mount)
@@ -2377,15 +1990,6 @@ static int combat_fire(ow_sim *sim, int player_slot, int slot_idx)
     if (player_slot == sim->local_player_slot && (guided || slot_idx < 4)) /* 0x4701AE, 0x4702FF */
         rp->combat.body.bent[0] = guided || slot_idx > 1 ? 0x200 : 0x80;
     rp->fire_cooldown_ms      = (*cooldown * 1000) / (int32_t)OW_COMBAT_TICKS_PER_SEC;
-
-    if (wid == OW_WEAP_OUTBALL) {
-        ctx->state.outball_carrier_slot = -1;
-        ctx->state.outball_active       = 1;
-        rp->combat.carrying_flag_team   = -1;
-        rp->combat.weapon_ids[slot_idx]      = OW_WEAP_PULSE_RIFLE;
-        rp->combat.weapon_max_ammo[slot_idx] = ow_weapon_get(OW_WEAP_PULSE_RIFLE)->max_ammo;
-        rp->combat.weapon_ammo[slot_idx]     = rp->combat.weapon_max_ammo[slot_idx];
-    }
 
     combat_push_fx(sim, OW_FX_EVT_MUZZLE_FLASH, shot.from, shot.from, 40.0f, 90u, wid,
                    255u, 200u, 80u, 255u);
@@ -2602,137 +2206,10 @@ int ow_combat_pickup_check(ow_sim *sim, int player_slot)
             return 0;
         }
         pk->active     = 0;
-        pk->respawn_ms = 15000;
         ow_peers_takes(sim, (int32_t)i);
         return pk->item_id;
     }
     return 0;
-}
-
-/* ---------------------------------------------------------------------------
- * Respawn & All 6 Multiplayer Rulesets
- * --------------------------------------------------------------------------- */
-
-void ow_combat_respawn_player(ow_sim *sim, int player_slot)
-{
-    const ow_sim_remote_player *rp;
-    int32_t spawn_pos[3] = { 0, 0, 128 };
-    int found_spawn = 0;
-    uint32_t i;
-
-    if (sim == NULL || !combat_valid_slot(player_slot)) return;
-    rp = &sim->players[player_slot];
-    if (!rp->active) return;
-
-    /* Choose spawn point: 0xAF1 objects, team base in CTF, or player unit spawn */
-    {
-        uint32_t spawn_indices[OW_MIS_MAX_OBJECTS];
-        uint32_t spawn_count = 0u;
-        for (i = 0u; i < sim->mission.object_count && spawn_count < OW_MIS_MAX_OBJECTS; i++) {
-            if (sim->mission.objects[i].type_id == 0xAF1) {
-                spawn_indices[spawn_count++] = i;
-            }
-        }
-        if (spawn_count > 0u) {
-            uint32_t pick = ((uint32_t)player_slot + (uint32_t)rp->combat.deaths) % spawn_count;
-            memcpy(spawn_pos, sim->mission.objects[spawn_indices[pick]].world_pos, sizeof(spawn_pos));
-            spawn_pos[2] += 96;
-            found_spawn = 1;
-        }
-    }
-    if (!found_spawn && (sim->mp_mode == OW_MP_MODE_CTF) &&
-        sim->ctf_flags[(rp->combat.team == 1) ? 1 : 0].active) {
-        int t = (rp->combat.team == 1) ? 1 : 0;
-        memcpy(spawn_pos, sim->ctf_flags[t].home_pos, sizeof(spawn_pos));
-        spawn_pos[2] += 96;
-        found_spawn = 1;
-    }
-    if (!found_spawn && sim->player.unit_index >= 0 &&
-        (uint32_t)sim->player.unit_index < sim->mission.unit_count) {
-        memcpy(spawn_pos, sim->mission.units[sim->player.unit_index].world_pos, sizeof(spawn_pos));
-        spawn_pos[2] += (sim->has_dpc && sim->dpc.raw_data != NULL) ? OW_COL_FEET_CLEARANCE : 0;
-        found_spawn = 1;
-    }
-
-    ow_combat_respawn_at(sim, player_slot, spawn_pos);
-}
-
-void ow_combat_respawn_at(ow_sim *sim, int player_slot, const int32_t spawn_pos[3])
-{
-    ow_combat_ctx *ctx;
-    ow_sim_remote_player *rp;
-    const ow_suit_spec *sp;
-    uint32_t s;
-
-    if (sim == NULL || !combat_valid_slot(player_slot) || spawn_pos == NULL) return;
-    ctx = combat_ctx_get(sim);
-    if (ctx == NULL) return;
-    rp = &sim->players[player_slot];
-    if (!rp->active) return;
-    sp = ow_suit_get(rp->combat.suit_class);
-    if (sp == NULL) sp = ow_suit_get(OW_SUIT_SCOUT);
-
-    rp->alive           = 1;
-    rp->hp              = sp->max_hp;
-    rp->max_hp          = sp->max_hp;
-    rp->armor           = sp->max_armor;
-    rp->max_armor       = sp->max_armor;
-    rp->jets_enabled    = (sp->has_jets && ((sim->active_effects & OW_EFF_JETS_DISABLED) == 0u)) ? 1 : 0;
-    rp->jet_fuel        = rp->jets_enabled ? sp->max_fuel : 0;
-    rp->pos[0]          = spawn_pos[0];
-    rp->pos[1]          = spawn_pos[1];
-    rp->pos[2]          = spawn_pos[2];
-    rp->pos_frac[0]     = 0.0f;
-    rp->pos_frac[1]     = 0.0f;
-    rp->pos_frac[2]     = 0.0f;
-    rp->vel[0]          = 0.0f;
-    rp->vel[1]          = 0.0f;
-    rp->vel[2]          = 0.0f;
-    rp->grounded        = 0;
-    rp->fire_cooldown_ms = 0;
-
-    rp->combat.respawn_ticks        = 0;
-    rp->combat.respawn_wait_ms      = 0;
-    rp->combat.air_frames           = 0;
-    rp->combat.anti_jump_burn_ticks = 0;
-    rp->combat.glider_active        = 0;
-    rp->combat.glider_stalled       = 0;
-    rp->combat.glider_speed         = 0.0f;
-    {
-        int16_t resp_ang[3] = { 0, 0, 0 };
-        const uint8_t aim_free = rp->combat.body.aim_free;
-        int32_t aim_off[3];
-        memcpy(aim_off, rp->combat.body.aim_off, sizeof aim_off);
-        ow_body_init_for_suit(&rp->combat.body, rp->combat.suit_class, rp->pos, resp_ang,
-                              ow_mis_has_wings(&sim->mission));
-        rp->combat.body.aim_free = aim_free; /* he aims as he did before (0x4732C0) */
-        memcpy(rp->combat.body.aim_off, aim_off, sizeof aim_off);
-        combat_sync_body_to_player(rp);
-    }
-    rp->combat.carrying_flag_team   = -1;
-    rp->combat.radar_sig            = sp->radar_sig;
-    combat_forget_target(&rp->combat);
-    ctx->prev_pos[player_slot][0]   = rp->pos[0];
-    ctx->prev_pos[player_slot][1]   = rp->pos[1];
-    ctx->prev_pos[player_slot][2]   = rp->pos[2];
-    ctx->prev_yaw_deg[player_slot]  = rp->yaw_deg;
-    ctx->prev_pitch_deg[player_slot] = rp->pitch_deg;
-    memset(ctx->weapon_regen_ticks[player_slot], 0,
-           sizeof(ctx->weapon_regen_ticks[player_slot]));
-
-    if (rp->combat.weapon_ids[0] == OW_WEAP_OUTBALL) {
-        rp->combat.weapon_ids[0]      = OW_WEAP_PULSE_RIFLE;
-        rp->combat.weapon_max_ammo[0] = ow_weapon_get(OW_WEAP_PULSE_RIFLE)->max_ammo;
-    }
-    for (s = 0u; s < OW_SIM_MAX_WEAPON_SLOTS; s++) {
-        rp->combat.weapon_ammo[s]     = rp->combat.weapon_max_ammo[s];
-        rp->combat.weapon_cd_ticks[s] = 0;
-    }
-
-    if (player_slot == sim->local_player_slot) {
-        ow_body_camera_spawn(&sim->camera, rp->pos);
-        combat_sync_local_legacy_fields(sim);
-    }
 }
 
 /* ---- whoever sits at another machine ---- */
@@ -2852,312 +2329,21 @@ void ow_combat_peer_fires(ow_sim *sim, int slot, int mount, int32_t weapon, cons
     if (!guided && mount == 0) pc->flash = 1; /* 0x4719F2: also when there was no room for it */
 }
 
-void ow_combat_mp_rules_step(ow_sim *sim, uint32_t dt_ms)
+/* Without the others the mission is over some time after he is dead. A fall ends it by itself. */
+static void combat_is_lost(ow_sim *sim, int32_t dt_ticks)
 {
-    ow_combat_ctx *ctx;
-    int32_t dt_ticks;
-    uint32_t i;
-
-    if (sim == NULL) return;
-    ctx = combat_ctx_get(sim);
-    if (ctx == NULL) return;
-    dt_ms    = combat_clamp_dt_ms(dt_ms);
-    dt_ticks = combat_ms_to_ticks(dt_ms);
-
-    /* The host owns respawn timers. Clients receive only the outcome,
-     * so their zero timers must not bring a dead slot back to life. */
-    for (i = 0u; !sim->mp_client && i < OW_SIM_MAX_PLAYERS; i++) {
-        ow_sim_remote_player *rp = &sim->players[i];
-        if (!rp->active || rp->alive) continue;
-
-        if (rp->combat.respawn_ticks > 0) {
-            rp->combat.respawn_ticks -= dt_ticks;
-            if (rp->combat.respawn_ticks < 0) rp->combat.respawn_ticks = 0;
-        }
-        /* 0x470CF8: in single player the body's own stays at its last tick, so what he cries goes on */
-        if (sim->mission.multiplayer || rp->combat.respawn_ticks > 0)
-            rp->combat.body.death_timer_4610 =
-                (int16_t)(rp->combat.respawn_ticks > 32767 ? 32767 : rp->combat.respawn_ticks);
-        if (sim->mission.multiplayer) {
-            if (rp->combat.respawn_ticks == 0) {
-                if (rp->combat.respawn_wait_ms > 0) {
-                    rp->combat.respawn_wait_ms -= (int32_t)dt_ms;
-                    if (rp->combat.respawn_wait_ms < 0) rp->combat.respawn_wait_ms = 0;
-                }
-                if (rp->combat.respawn_wait_ms == 0) {
-                    ow_combat_respawn_player(sim, (int)i);
-                }
-            }
-        } else {
-            if (rp->combat.respawn_ticks == 0 &&
-                rp->combat.body.fall_death_timer_4612 == 0 &&
-                sim->mission_result == OW_MISSION_RUNNING) {
-                ow_sim_ends(sim, OW_MISSION_FAILED, 0);
-                ow_sim_push_text_message(sim, "MISSION FAILED");
-            }
-        }
+    ow_sim_remote_player *rp = &sim->players[sim->local_player_slot];
+    if (!rp->active || rp->alive) return;
+    if (rp->combat.down_ticks > 0) {
+        rp->combat.down_ticks -= dt_ticks;
+        if (rp->combat.down_ticks < 0) rp->combat.down_ticks = 0;
     }
-
-    if (!sim->mission.multiplayer || sim->mp_match_over) {
-        return;
-    }
-
-    /* 2. Mode-specific MP rules */
-    switch (sim->mp_mode) {
-    case OW_MP_MODE_FFA:
-        if (sim->mp_score_limit > 0) {
-            for (i = 0u; i < OW_SIM_MAX_PLAYERS; i++) {
-                if (sim->players[i].active && sim->players[i].combat.score >= sim->mp_score_limit) {
-                    sim->mp_match_over  = 1;
-                    sim->mp_winner_slot = (int32_t)i;
-                    break;
-                }
-            }
-        }
-        break;
-
-    case OW_MP_MODE_ASSASSIN: {
-        int cur = ctx->state.assassin_target_slot;
-        if (!combat_valid_slot(cur) || !sim->players[cur].active || !sim->players[cur].alive) {
-            uint32_t start = combat_valid_slot(cur) ? ((uint32_t)cur + 1u) % OW_SIM_MAX_PLAYERS : 0u;
-            ctx->state.assassin_target_slot = -1;
-            for (i = 0u; i < OW_SIM_MAX_PLAYERS; i++) {
-                uint32_t cand = (start + i) % OW_SIM_MAX_PLAYERS;
-                if (sim->players[cand].active && sim->players[cand].alive) {
-                    ctx->state.assassin_target_slot = (int32_t)cand;
-                    break;
-                }
-            }
-        }
-        if (sim->mp_score_limit > 0) {
-            for (i = 0u; i < OW_SIM_MAX_PLAYERS; i++) {
-                if (sim->players[i].active && sim->players[i].combat.score >= sim->mp_score_limit) {
-                    sim->mp_match_over  = 1;
-                    sim->mp_winner_slot = (int32_t)i;
-                    break;
-                }
-            }
-        }
-        break;
-    }
-
-    case OW_MP_MODE_SMEAR_CYBORG:
-        if (sim->cyball_active) {
-            if (combat_valid_slot(sim->cyball_carrier_slot)) {
-                ow_sim_remote_player *cp = &sim->players[sim->cyball_carrier_slot];
-                if (cp->active && cp->alive) {
-                    sim->cyball_pos[0] = cp->pos[0];
-                    sim->cyball_pos[1] = cp->pos[1];
-                    sim->cyball_pos[2] = cp->pos[2];
-                } else {
-                    sim->cyball_carrier_slot = -1;
-                }
-            } else {
-                for (i = 0u; i < OW_SIM_MAX_PLAYERS; i++) {
-                    ow_sim_remote_player *rp = &sim->players[i];
-                    if (!rp->active || !rp->alive) continue;
-                    if (combat_dist_2d(rp->pos, sim->cyball_pos) <= OW_COMBAT_CTF_TOUCH_RADIUS) {
-                        sim->cyball_carrier_slot      = (int32_t)i;
-                        rp->combat.carrying_flag_team = 2;
-                        ow_sim_push_text_message(sim, "CYBALL PICKED UP");
-                        break;
-                    }
-                }
-            }
-        }
-        if (sim->mp_score_limit > 0) {
-            for (i = 0u; i < OW_SIM_MAX_PLAYERS; i++) {
-                if (sim->players[i].active && sim->players[i].combat.score >= sim->mp_score_limit) {
-                    sim->mp_match_over  = 1;
-                    sim->mp_winner_slot = (int32_t)i;
-                    break;
-                }
-            }
-        }
-        break;
-
-    case OW_MP_MODE_TEAM_WAR: {
-        int active_cnt[2] = { 0, 0 };
-        int alive_cnt[2]  = { 0, 0 };
-        int t;
-        for (i = 0u; i < OW_SIM_MAX_PLAYERS; i++) {
-            if (!sim->players[i].active) continue;
-            t = (sim->players[i].combat.team == 1) ? 1 : 0;
-            active_cnt[t]++;
-            if (sim->players[i].alive) alive_cnt[t]++;
-        }
-        for (t = 0; t < 2; t++) {
-            int opp = 1 - t;
-            if (active_cnt[opp] > 0 && alive_cnt[opp] == 0 && alive_cnt[t] > 0) {
-                if (!ctx->team_wipe_awarded[t]) {
-                    sim->mp_team_scores[t] += 25; /* +25 team elimination bonus (mission.c:26470) */
-                    ctx->team_wipe_awarded[t] = 1;
-                    ow_sim_push_text_message(sim, t == 0 ? "BLUE TEAM BONUS (+25)" : "RED TEAM BONUS (+25)");
-                }
-            } else if (alive_cnt[opp] > 0) {
-                ctx->team_wipe_awarded[t] = 0;
-            }
-        }
-        if (sim->mp_score_limit > 0) {
-            for (t = 0; t < 2; t++) {
-                if (sim->mp_team_scores[t] >= sim->mp_score_limit) {
-                    sim->mp_match_over  = 1;
-                    sim->mp_winner_slot = t;
-                    break;
-                }
-            }
-        }
-        break;
-    }
-
-    case OW_MP_MODE_CTF: {
-        int f;
-        /* Update carried flag positions & dropped auto-return timers */
-        for (f = 0; f < 2; f++) {
-            ow_flag_state *fl = &sim->ctf_flags[f];
-            if (!fl->active) continue;
-            if (fl->state == OW_FLAG_CARRIED) {
-                if (combat_valid_slot(fl->carrier_slot) &&
-                    sim->players[fl->carrier_slot].active &&
-                    sim->players[fl->carrier_slot].alive) {
-                    memcpy(fl->pos, sim->players[fl->carrier_slot].pos, sizeof(fl->pos));
-                } else {
-                    fl->state         = OW_FLAG_DROPPED;
-                    fl->carrier_slot  = -1;
-                    fl->drop_timer_ms = OW_COMBAT_CTF_RETURN_MS;
-                }
-            } else if (fl->state == OW_FLAG_DROPPED) {
-                if (fl->drop_timer_ms > (int32_t)dt_ms) {
-                    fl->drop_timer_ms -= (int32_t)dt_ms;
-                } else {
-                    fl->state         = OW_FLAG_AT_BASE;
-                    fl->carrier_slot  = -1;
-                    fl->drop_timer_ms = 0;
-                    memcpy(fl->pos, fl->home_pos, sizeof(fl->pos));
-                }
-            }
-        }
-
-        /* Evaluate player interactions: take enemy flag, return own dropped flag, capture */
-        for (i = 0u; i < OW_SIM_MAX_PLAYERS; i++) {
-            ow_sim_remote_player *rp = &sim->players[i];
-            int my_team, en_team;
-            ow_flag_state *my_flag;
-            ow_flag_state *en_flag;
-
-            if (!rp->active || !rp->alive) continue;
-            my_team = (rp->combat.team == 1) ? 1 : 0;
-            en_team = 1 - my_team;
-            my_flag = &sim->ctf_flags[my_team];
-            en_flag = &sim->ctf_flags[en_team];
-
-            /* Return own dropped flag on touch */
-            if (my_flag->active && my_flag->state == OW_FLAG_DROPPED &&
-                combat_dist_2d(rp->pos, my_flag->pos) <= OW_COMBAT_CTF_TOUCH_RADIUS) {
-                my_flag->state         = OW_FLAG_AT_BASE;
-                my_flag->carrier_slot  = -1;
-                my_flag->drop_timer_ms = 0;
-                memcpy(my_flag->pos, my_flag->home_pos, sizeof(my_flag->pos));
-                ow_sim_push_text_message(sim, my_team == 0 ? "BLUE FLAG RETURNED" : "RED FLAG RETURNED");
-            }
-
-            /* Pick up enemy flag if at base or dropped */
-            if (en_flag->active && rp->combat.carrying_flag_team < 0 &&
-                (en_flag->state == OW_FLAG_AT_BASE || en_flag->state == OW_FLAG_DROPPED) &&
-                combat_dist_2d(rp->pos, en_flag->pos) <= OW_COMBAT_CTF_TOUCH_RADIUS) {
-                en_flag->state                = OW_FLAG_CARRIED;
-                en_flag->carrier_slot         = (int32_t)i;
-                en_flag->drop_timer_ms        = 0;
-                rp->combat.carrying_flag_team = en_team;
-                memcpy(en_flag->pos, rp->pos, sizeof(en_flag->pos));
-                combat_heard(sim, 0x68, rp->pos); /* 0x455CB0 */
-                ow_sim_push_text_message(sim, en_team == 0 ? "BLUE FLAG TAKEN" : "RED FLAG TAKEN");
-            }
-
-            /* Capture enemy flag at own base (own flag must be AT_BASE) -> +10 points */
-            if (rp->combat.carrying_flag_team == en_team &&
-                my_flag->active && my_flag->state == OW_FLAG_AT_BASE) {
-                int at_home = (combat_dist_2d(rp->pos, my_flag->home_pos) <= OW_COMBAT_CTF_TOUCH_RADIUS) ||
-                              combat_in_volume(sim, (my_team == 0) ? OW_VOL_CTF_BASE_0 : OW_VOL_CTF_BASE_1, rp->pos);
-                if (at_home) {
-                    sim->mp_team_scores[my_team] += 10;
-                    rp->combat.score             += 10;
-                    rp->combat.carrying_flag_team = -1;
-                    en_flag->state                = OW_FLAG_AT_BASE;
-                    en_flag->carrier_slot         = -1;
-                    en_flag->drop_timer_ms        = 0;
-                    memcpy(en_flag->pos, en_flag->home_pos, sizeof(en_flag->pos));
-                    ow_sim_push_text_message(sim, my_team == 0 ? "BLUE TEAM SCORES (+10)" : "RED TEAM SCORES (+10)");
-                }
-            }
-        }
-
-        if (sim->mp_score_limit > 0) {
-            for (f = 0; f < 2; f++) {
-                if (sim->mp_team_scores[f] >= sim->mp_score_limit) {
-                    sim->mp_match_over  = 1;
-                    sim->mp_winner_slot = f;
-                    break;
-                }
-            }
-        }
-        break;
-    }
-
-    case OW_MP_MODE_RUGBY: {
-        int ball_in_flight = 0;
-        for (i = 0u; i < OW_SIM_MAX_PROJECTILES; i++) {
-            if (sim->projectiles[i].active && sim->projectiles[i].weapon_id == OW_WEAP_OUTBALL) {
-                ball_in_flight = 1;
-                break;
-            }
-        }
-        if (ctx->state.outball_active && !ball_in_flight) {
-            if (combat_valid_slot(ctx->state.outball_carrier_slot)) {
-                int cs = ctx->state.outball_carrier_slot;
-                ow_sim_remote_player *cp = &sim->players[cs];
-                if (cp->active && cp->alive) {
-                    int opp_goal = (cp->combat.team == 1) ? 0 : 1;
-                    uint16_t goal_vid = (opp_goal == 0) ? OW_VOL_RUGBY_GOAL_0 : OW_VOL_RUGBY_GOAL_1;
-                    memcpy(ctx->state.outball_pos, cp->pos, sizeof(cp->pos));
-                    if (combat_in_volume(sim, goal_vid, cp->pos) ||
-                        ((ctx->state.has_rugby_goals & (1 << opp_goal)) != 0 &&
-                         combat_dist_2d(cp->pos, ctx->state.rugby_goal_pos[opp_goal]) <= OW_COMBAT_CTF_TOUCH_RADIUS)) {
-                        combat_score_rugby_goal(sim, opp_goal, cs);
-                    }
-                } else {
-                    ctx->state.outball_carrier_slot = -1;
-                }
-            } else {
-                for (i = 0u; i < OW_SIM_MAX_PLAYERS; i++) {
-                    ow_sim_remote_player *rp = &sim->players[i];
-                    if (!rp->active || !rp->alive) continue;
-                    if (combat_dist_2d(rp->pos, ctx->state.outball_pos) <= OW_COMBAT_CTF_TOUCH_RADIUS) {
-                        (void)ow_combat_apply_player_hit(sim, (int)i, OW_DMG_MODE_OUTBALL, 0, -1, 0.0f, 0.0f, 0.0f);
-                        break;
-                    }
-                }
-            }
-        }
-        if (sim->mp_score_limit > 0) {
-            int t;
-            for (t = 0; t < 2; t++) {
-                if (sim->mp_team_scores[t] >= sim->mp_score_limit) {
-                    sim->mp_match_over  = 1;
-                    sim->mp_winner_slot = t;
-                    break;
-                }
-            }
-        }
-        break;
-    }
-
-    default:
-        break;
-    }
-
-    if (combat_valid_slot(sim->local_player_slot) && sim->players[sim->local_player_slot].active) {
-        combat_sync_local_legacy_fields(sim);
+    /* 0x470CF8: the body's own stays at its last tick, so what he cries goes on */
+    if (rp->combat.down_ticks > 0) rp->combat.body.death_timer_4610 = (int16_t)rp->combat.down_ticks;
+    if (rp->combat.down_ticks == 0 && rp->combat.body.fall_death_timer_4612 == 0 &&
+        sim->mission_result == OW_MISSION_RUNNING) {
+        ow_sim_ends(sim, OW_MISSION_FAILED, 0);
+        ow_sim_push_text_message(sim, "MISSION FAILED");
     }
 }
 
@@ -3287,8 +2473,8 @@ static void combat_stays_out(ow_sim *sim, ow_sim_remote_player *rp)
 }
 
 /* The rest of player_local_actions_tick (0x46E974): what he does with his hands, and what he
- * dies of besides what has hit him. Returns 0 when he has been made anew. */
-static int combat_local_actions(ow_sim *sim, int slot, uint64_t keys, uint64_t before, int held, int32_t dt_ticks)
+ * dies of besides what has hit him */
+static void combat_local_actions(ow_sim *sim, int slot, uint64_t keys, uint64_t before, int held, int32_t dt_ticks)
 {
     ow_sim_remote_player *rp = &sim->players[slot];
     const int is_local = slot == sim->local_player_slot;
@@ -3315,7 +2501,7 @@ static int combat_local_actions(ow_sim *sim, int slot, uint64_t keys, uint64_t b
                 ow_fx_cloud_up(&sim->effects, at, 8, 0x60, OW_CLOUD_SMOKE);
                 combat_push_fx(sim, OW_FX_EVT_SPARK_HIT, at, at, 96.0f, 250u, -1, 255u, 150u, 40u, 230u);
             }
-            (void)combat_player_hit(sim, slot, 1, 1, sim->mission.multiplayer ? thrower : -1, OW_BODY_HURT_OTHER, rp->pos);
+            (void)combat_player_hit(sim, slot, 1, 1, sim->peers != NULL ? thrower : -1, OW_BODY_HURT_OTHER, rp->pos);
         }
     }
 
@@ -3324,14 +2510,9 @@ static int combat_local_actions(ow_sim *sim, int slot, uint64_t keys, uint64_t b
         const int16_t saved_4610 = rp->combat.body.death_timer_4610;
         ow_body_last_words words;
         end_res = ow_body_death_timers_tick(&rp->combat.body, dt_ticks,
-                                            sim->mission.multiplayer,
+                                            sim->peers != NULL,
                                             combat_body_rand15, sim, &words,
                                             &mp_resp, &mp_oob);
-        /* In a network game ow_combat_mp_rules_step owns the timer of a death in combat */
-        if (sim->mission.multiplayer && sim->peers == NULL) {
-            rp->combat.body.death_timer_4610 = saved_4610;
-            mp_resp = 0;
-        }
         if ((words.cry != 0 || words.voice != 0) && is_local) ow_sound_hush(sim); /* whoever speaks */
         if (words.cry != 0) ow_sound(sim, words.cry, slot, OW_SOUND_AS_IT_IS, rp->pos);
         if (words.goes != 0) ow_sound_along(sim, words.goes, slot, rp->pos);
@@ -3344,24 +2525,11 @@ static int combat_local_actions(ow_sim *sim, int slot, uint64_t keys, uint64_t b
             if (mp_oob) combat_stays_out(sim, rp);
             if (mp_resp == 2) ow_peers_drops(sim);
             if (mp_resp != 0) ow_peers_down(sim);
-        } else if (mp_oob && rp->alive) {
-            rp->hp = 0;
-            rp->alive = 0;
-            rp->combat.deaths++;
-            rp->combat.respawn_ticks         = OW_COMBAT_MP_RESPAWN_TICKS;
-            rp->combat.respawn_wait_ms       = OW_COMBAT_MP_RESPAWN_WAIT_MS;
-            rp->combat.body.death_timer_4610 = OW_COMBAT_MP_RESPAWN_TICKS;
-            combat_drop_carried_objectives(sim, slot);
-        } else if (mp_resp && rp->combat.body.dead != 0u) {
-            rp->combat.deaths++;
-            ow_combat_respawn_player(sim, slot);
-            return 0;
         }
-        if (!sim->mission.multiplayer && end_res != 0) ow_sim_ends(sim, end_res, 0);
+        if (sim->peers == NULL && end_res != 0) ow_sim_ends(sim, end_res, 0);
     }
 
     combat_heard_along(sim, slot);
-    return 1;
 }
 
 static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
@@ -3440,14 +2608,6 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
      * the queue finishes, so a player coasts to a stop after a win (the
      * original Mik01_route trace, ticks 1518-1547). Results are only set while
      * the mission is still running. */
-
-    /* Retail 0x46E974 (mission.c:26366): while awaiting MP respawn (p[0x4630] != 0),
-     * skip body_control_tick and bounds checks so the dead body does not fall through void. */
-    if (sim->mission.multiplayer && sim->peers == NULL && !rp->alive &&
-        rp->combat.respawn_ticks == 0 && rp->combat.respawn_wait_ms > 0) {
-        rp->combat.anim_time_s += dt_s;
-        return;
-    }
 
     combat_sync_player_to_body(rp);
     if (rp->combat.body.carried != 0u) {
@@ -3549,10 +2709,7 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
 
     /* Exact 0x470EA4 player_world_bounds_check */
     {
-        uint32_t bfl = ow_body_world_bounds_check(&rp->combat.body, rp->pos, sim->mission.bounds);
-        if ((bfl & 1u) != 0u && sim->mission.multiplayer && sim->peers == NULL) {
-            combat_drop_carried_objectives(sim, slot);
-        }
+        const uint32_t bfl = ow_body_world_bounds_check(&rp->combat.body, rp->pos, sim->mission.bounds);
         if ((bfl & 1u) != 0u && sim->peers != NULL) ow_peers_leaves(sim);
     }
     memcpy(rp->combat.body.figure, rp->pos, sizeof rp->combat.body.figure);
@@ -3562,7 +2719,7 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
     (void)ow_combat_pickup_check(sim, slot);
     ow_sim_player_area_tick(sim, rp->pos);
     if (is_local) ow_panel_route(sim);
-    if (!waits && !combat_local_actions(sim, slot, keys, before, held, dt_ticks)) return; /* 0x471637 */
+    if (!waits) combat_local_actions(sim, slot, keys, before, held, dt_ticks); /* 0x471637 */
     if (sim->peers != NULL) ow_peers_hunts(sim, slot);
 
     combat_shows_on(&rp->combat, shows, dt_ticks);
@@ -3586,7 +2743,6 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
 int ow_combat_step_world_pre(ow_sim *sim, uint32_t dt_ms)
 {
     ow_combat_ctx *ctx;
-    uint32_t i;
 
     if (sim == NULL || !sim->loaded) return 0;
     ctx = combat_ctx_get(sim);
@@ -3599,20 +2755,6 @@ int ow_combat_step_world_pre(ow_sim *sim, uint32_t dt_ms)
     /* 1. The pickups that come back (0x46E01C). In a mission for one they never do, whatever its file says: only a
      * network game turns that on (0x4356BD, 0x4357EC). */
     if (sim->peers != NULL) ow_peers_pickups(sim);
-    for (i = 0u; i < sim->pickup_count && sim->mission.multiplayer && sim->peers == NULL; i++) {
-        ow_sim_pickup *pk = &sim->pickups[i];
-        if (!pk->active && (sim->mission.game_options & 0x04u) != 0u && pk->respawn_ms > 0) {
-            if (pk->item_id == OW_ITEM_CYBALL || pk->item_id == OW_ITEM_FLAG_BLUE ||
-                pk->item_id == OW_ITEM_FLAG_RED) {
-                continue;
-            }
-            pk->respawn_ms -= (int32_t)dt_ms;
-            if (pk->respawn_ms <= 0) {
-                pk->active     = 1;
-                pk->respawn_ms = 0;
-            }
-        }
-    }
 
     /* 2. Step the shots (0x4A9888) */
     combat_step_projectiles(sim, ctx, dt_ms);
@@ -3649,16 +2791,12 @@ int ow_combat_step_players(ow_sim *sim, uint32_t dt_ms)
         sim->player.combat.cloak_ticks                          = (int32_t)ct;
     }
 
-    /* A client predicts its own live pilot. Other slots already follow
-     * interpolated host snapshots; stepping them again also moves the
-     * sound and cloud that use the last position when a pilot dies. */
     if (sim->peers != NULL) {
         const int own = sim->local_player_slot;
         combat_wings_key(sim, own, ow_sim_resolve_actions(&sim->players[own].last_input), sim->peers->set.wings);
         ow_peers_step(sim);
     }
     for (i = 0u; i < OW_SIM_MAX_PLAYERS; i++) {
-        if (sim->mp_client && ((int32_t)i != sim->local_player_slot || !sim->players[i].alive)) continue;
         if (sim->players[i].active) {
             sim->players[i].combat.flash = 0; /* 0x47188D */
             if (sim->peers != NULL) ow_peers_squeeze(sim, (int)i, 1);
@@ -3670,8 +2808,7 @@ int ow_combat_step_players(ow_sim *sim, uint32_t dt_ms)
         }
     }
 
-    /* Step MP rulesets & respawns */
-    if (sim->peers == NULL) ow_combat_mp_rules_step(sim, dt_ms);
+    if (sim->peers == NULL) combat_is_lost(sim, dt_ticks);
 
     /* Sync local player back to legacy mirror fields */
     combat_sync_local_legacy_fields(sim);

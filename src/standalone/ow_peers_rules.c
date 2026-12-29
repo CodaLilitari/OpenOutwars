@@ -22,7 +22,9 @@
 #include "standalone/ow_picture.h"
 #include "standalone/ow_sounds.h"
 
+#include <ctype.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* What points are for, which is told along with them */
@@ -58,6 +60,52 @@ static int rules_come_back(const ow_peers *ps)
 static void rules_voice(ow_sim *sim, int32_t line)
 {
     ow_sound_voice(sim, OW_NETWORK_LINES + line);
+}
+
+/* 0x457590: a clip that there is not is the first one instead */
+static void rules_taunt(ow_sim *sim, int32_t clip, int woman)
+{
+    ow_sound_voice(sim, OW_TAUNT_LINES + (woman ? 100 : 0) + (clip > 0 && clip < 0x30 ? clip : 1));
+}
+
+void ow_peers_taunts(ow_sim *sim, int which)
+{
+    ow_peers *ps = sim != NULL ? sim->peers : NULL;
+    int woman;
+    if (ps == NULL || which < 0 || which >= OW_PEER_TAUNTS) return;
+    woman = OW_PEER_LOOKS_WOMAN(ps->set.looks[ps->set.own]);
+    peers_send(ps, PEER_TAUNT, sim->taunts[woman][which], woman, 0, 0);
+    rules_taunt(sim, sim->taunts[woman][which], woman);
+}
+
+/* A word of the file, without the comments, or 0 at its end */
+static int taunts_word(const char **text, char *word, size_t cap)
+{
+    const char *p = *text;
+    size_t n = 0u;
+    while (*p != '\0' && (isspace((unsigned char)*p) || *p == ';')) {
+        if (*p == ';') p += strcspn(p, "\r\n");
+        else p++;
+    }
+    for (; *p != '\0' && *p != ';' && !isspace((unsigned char)*p); p++)
+        if (n + 1u < cap) word[n++] = (char)toupper((unsigned char)*p);
+    word[n] = '\0';
+    *text   = p;
+    return n > 0u;
+}
+
+void ow_peers_read_taunts(const char *text, int32_t clips[2][OW_PEER_TAUNTS])
+{
+    char word[32];
+    int k;
+    for (k = 0; k < OW_PEER_TAUNTS; k++) clips[0][k] = clips[1][k] = k;
+    while (text != NULL && taunts_word(&text, word, sizeof word) && strcmp(word, "END") != 0) {
+        const int woman = strncmp(word, "JETT_T", 6u) == 0;
+        const int digit = word[6] - '0';
+        if ((!woman && strncmp(word, "JUDD_T", 6u) != 0) || digit < 0 || digit > 9 || word[7] != '\0') continue;
+        if (!taunts_word(&text, word, sizeof word)) return;
+        clips[woman][digit] = (int32_t)strtol(word, NULL, 10);
+    }
 }
 
 /* A line of owres.dll about a team, or about two of them */
@@ -327,6 +375,32 @@ int32_t ow_peers_team_score(const ow_sim *sim, int side)
     for (i = 0; i < OW_PEERS; i++)
         if (sim->players[i].combat.team == side) peers_add(&sum, ow_peers_score(sim, i));
     return sum;
+}
+
+void ow_peers_points(const ow_sim *sim, int slot, ow_peer_points *out)
+{
+    const ow_peers *ps = sim->peers;
+    out->goals  = ps->points[slot];
+    out->kills  = score_sum(sim, ps->kills[slot], slot);
+    out->damage = score_sum(sim, ps->damage[slot], slot);
+    out->score  = ow_peers_score(sim, slot);
+}
+
+/* 0x437054, 0x4370E8, 0x437120. The original works out what a team has done to the other one in a game for the flags,
+ * too, but forgets to add it up (0x437167). */
+void ow_peers_team_points(const ow_sim *sim, int side, ow_peer_points *out)
+{
+    int i;
+    memset(out, 0, sizeof *out);
+    for (i = 0; i < OW_PEERS; i++) {
+        ow_peer_points his;
+        if (sim->players[i].combat.team != side) continue;
+        ow_peers_points(sim, i, &his);
+        peers_add(&out->goals, his.goals);
+        peers_add(&out->kills, his.kills);
+        if (sim->peers->set.mode != OW_MP_MODE_CTF) peers_add(&out->damage, his.damage);
+    }
+    out->score = ow_peers_team_score(sim, side);
 }
 
 int ow_peers_leads(const ow_sim *sim, int slot)
@@ -708,7 +782,7 @@ void peers_rules_event(ow_sim *sim, int slot, uint8_t sort, const int32_t v[4])
         things_put(ps, OW_PEER_BALL, v + 1, sim->players[v[0]].combat.body.airborne != 0u);
         break;
     case PEER_TAUNT:
-        ow_sound_voice(sim, OW_TAUNT_LINES + (v[1] == 1 ? 100 : 0) + (v[0] > 0 && v[0] < 0x30 ? v[0] : 1));
+        rules_taunt(sim, v[0], v[1] == 1);
         break;
     default:
         break;

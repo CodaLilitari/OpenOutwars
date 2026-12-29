@@ -237,21 +237,6 @@ int ow_combat_pickup_check(ow_sim *sim, int player_slot)
     return 0;
 }
 
-void ow_combat_mp_rules_step(ow_sim *sim, uint32_t dt_ms)
-{
-    (void)sim; (void)dt_ms;
-}
-
-void ow_combat_respawn_player(ow_sim *sim, int player_slot)
-{
-    (void)sim; (void)player_slot;
-}
-
-void ow_combat_respawn_at(ow_sim *sim, int player_slot, const int32_t spawn_pos[3])
-{
-    (void)sim; (void)player_slot; (void)spawn_pos;
-}
-
 const ow_combat_state *ow_combat_get_state(const ow_sim *sim)
 {
     (void)sim;
@@ -943,9 +928,21 @@ int ow_shell_render(ow_shell *shell, struct ow_game *game,
 }
 
 void ow_shell_push_chat(ow_shell *shell, const char *sender,
-                        const char *text, int is_system)
+                        const char *text, int kind)
 {
-    (void)shell; (void)sender; (void)text; (void)is_system;
+    (void)shell; (void)sender; (void)text; (void)kind;
+}
+
+const char *ow_shell_draft(const ow_shell *shell, int *to_team)
+{
+    (void)shell; (void)to_team;
+    return NULL;
+}
+
+int ow_shell_shows_points(const ow_shell *shell)
+{
+    (void)shell;
+    return 0;
 }
 
 uint32_t ow_shell_get_chat(const ow_shell *shell, ow_shell_chat_line *out_lines,

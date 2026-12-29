@@ -567,10 +567,18 @@ static const char *const who_name[EVERYBODY] = {"the player",  "a second player"
 static void everybody(int multiplayer, int mode)
 {
     static const int32_t types[EVERYBODY] = {0, 0, 200, 1020, 1070, 1070};
+    static ow_peers peers;
     int i;
     clear_shots();
+    free(peers.out);
+    memset(&peers, 0, sizeof peers);
+    peers.set.mode  = mode;
+    peers.set.rules = 1u << OW_PEER_RULE_COME_BACK;
+    for (i = 0; i <= MATE; i++) peers.set.there[i] = 1u;
+    g_sim.peers = multiplayer ? &peers : NULL;
     g_sim.mission.multiplayer = multiplayer;
     g_sim.mp_mode = (uint8_t)mode;
+    g_sim.local_player_slot = PLAYER;
     g_sim.unit_count = EVERYBODY;
     memset(g_sim.units, 0, EVERYBODY * sizeof g_sim.units[0]);
     for (i = 0; i < EVERYBODY; i++) {
@@ -600,6 +608,8 @@ static int is_hurt(int who)
 static int shoot_at(int weapon, int shooter, int target)
 {
     ow_combat_shot shot = {0};
+    if (g_sim.peers != NULL && target <= MATE) /* only his own machine hurts a player */
+        g_sim.peers->set.own = g_sim.local_player_slot = target;
     shot.weapon = weapon;
     shot.owner_unit = shooter <= MATE ? -1 : shooter;
     shot.owner_player_slot = shooter <= MATE ? shooter : -1;
@@ -726,19 +736,18 @@ static void test_reach_and_blast(void)
     }
 }
 
-/* The ball passes through its thrower for two seconds. */
+/* The ball of the sixth game, which nobody can play, passes through its thrower for two seconds. */
 static void test_ball(void)
 {
     int ball, t;
-    everybody(1, OW_MP_MODE_RUGBY);
+    everybody(1, OW_MP_MODE_FFA);
     ball = shoot_at(OW_WEAP_OUTBALL, PLAYER, PLAYER);
     for (t = 0; t < 90 && g_sim.projectiles[ball].active; t++) {
         memcpy(g_sim.players[PLAYER].pos, g_sim.projectiles[ball].pos, sizeof g_sim.players[PLAYER].pos);
         tick(33333);
         CHECK(g_sim.projectiles[ball].active || g_sim.projectiles[ball].ttl < 1800, "nobody catches his own throw");
     }
-    CHECK(!g_sim.projectiles[ball].active && ow_combat_get_state(&g_sim)->outball_carrier_slot == PLAYER,
-          "but he can catch it later");
+    CHECK(!g_sim.projectiles[ball].active && !is_hurt(PLAYER), "later it ends with him, and does him no harm");
 }
 
 /* Where a player's shots leave him (0x46E974, 0x471992): the hands and the

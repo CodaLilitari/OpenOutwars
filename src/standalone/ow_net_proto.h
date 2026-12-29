@@ -48,7 +48,7 @@ typedef struct ow_room {
     uint8_t      own, host;       /* the seats of whoever sits at this machine, and at the host */
     uint8_t      on;              /* 1 a game begins, and they load it, 2 it is on */
     uint8_t      mode;            /* ow_mp_mode, */
-    uint8_t      max_players;     /* 2 to 8 */
+    uint8_t      max_players;     /* 2 to 8, or 1: nobody else can come */
     uint32_t     rules;           /* and the other rules, OW_PEER_RULE_* */
     uint32_t     allowed;         /* which suits and weapons one can have, OW_ROOM_* */
     uint32_t     game;            /* counts them */
@@ -58,6 +58,8 @@ typedef struct ow_room {
     uint8_t      mission_hash[32];            /* SHA-256 of its file */
     ow_room_seat seat[OW_PEERS];
 } ow_room;
+
+static inline int ow_room_is_for_one(const ow_room *r) { return r->max_players == 1u; }
 
 /* The bits of .allowed (0x71F24C) */
 #define OW_ROOM_SUIT      0  /* four of them */

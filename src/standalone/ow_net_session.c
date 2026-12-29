@@ -492,7 +492,8 @@ int ow_net_session_set_game(ow_net_session *s, const ow_room *game)
     r->mode        = game->mode;
     r->rules       = game->rules;
     r->allowed     = game->allowed;
-    r->max_players = (uint8_t)(game->max_players < 2u ? 2u : game->max_players > OW_PEERS ? OW_PEERS : game->max_players);
+    if (!ow_room_is_for_one(r))
+        r->max_players = (uint8_t)(game->max_players < 2u ? 2u : game->max_players > OW_PEERS ? OW_PEERS : game->max_players);
     if (r->max_players < n) r->max_players = (uint8_t)n;
     copy_text(r->mission, sizeof r->mission, game->mission);
     copy_text(r->mission_url, sizeof r->mission_url, game->mission_url);
@@ -888,7 +889,7 @@ int ow_net_session_host(ow_net_session *s, const ow_net_session_config *cfg)
     s->room.host        = 0u;
     s->room.on          = 0u;
     s->room.game        = 0u;
-    s->room.max_players = (uint8_t)(cfg->game.max_players >= 2u && cfg->game.max_players <= OW_PEERS ? cfg->game.max_players
+    s->room.max_players = (uint8_t)(cfg->game.max_players >= 1u && cfg->game.max_players <= OW_PEERS ? cfg->game.max_players
                                                                                                     : OW_PEERS);
     memset(s->room.seat, 0, sizeof s->room.seat);
     if (s->room.name[0] == '\0') (void)snprintf(s->room.name, sizeof s->room.name, "%s's game", s->callsign);

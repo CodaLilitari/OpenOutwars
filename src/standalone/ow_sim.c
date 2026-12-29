@@ -518,6 +518,25 @@ static void sim_squad_letters(ow_sim *sim)
     }
 }
 
+/* 0x46D183: along with Alt a digit is no weapon but something to shout at the others (0x4DD0DC). */
+static void sim_taunt_digits(ow_sim *sim)
+{
+    ow_sim_input *in = &sim->input;
+    const int alt = in->has_dik && ((in->dik_keys[OW_DIK_LMENU] | in->dik_keys[OW_DIK_RMENU]) & 0x80u) != 0u;
+    int k;
+    for (k = 0; k < OW_PEER_TAUNTS; k++) {
+        uint8_t *key = &in->dik_keys[OW_DIK_1 + k];
+        const uint32_t bit = 1u << k;
+        if (!alt || (*key & 0x80u) == 0u || sim->peers == NULL) {
+            if (!in->has_dik || (*key & 0x80u) == 0u) sim->taunt_keys &= ~bit;
+            continue;
+        }
+        if ((sim->taunt_keys & bit) == 0u) ow_peers_taunts(sim, (k + 1) % OW_PEER_TAUNTS);
+        sim->taunt_keys |= bit;
+        *key = 0u;
+    }
+}
+
 /* The third part of player_local_actions_tick (0x46F084): the menu opens and
  * closes, but not in a network game, and a command closes it. */
 static void sim_squad_commands(ow_sim *sim, uint64_t acts, uint64_t before)
@@ -589,8 +608,6 @@ void ow_sim_init(ow_sim *sim)
     memset(sim, 0, sizeof(*sim));
     sim->player.unit_index = -1;
     sim->local_player_slot = 0;
-    sim->mp_winner_slot    = -1;
-    sim->cyball_carrier_slot = -1;
     sim->physics_mode = OW_SIM_PHYSICS_PARITY;
     ow_body_frame_clock_reset(&sim->clock);
 }
@@ -635,6 +652,7 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
     sim->prev_actions           = 0u;
     sim->squad_menu             = 0;
     sim->squad_keys             = sim->squad_taken = 0u;
+    sim->taunt_keys             = 0u;
     sim->total_triggers_fired   = 0u;
     sim->trigger_depth          = 0;
     sim->text_log_count         = 0u;
@@ -647,23 +665,8 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
     ow_mission_timer_reset(&sim->mission_timer);
     sim->has_clock_target       = 0;
     sim->clock_target_us        = 0;
-    sim->mp_client              = 0u;
-    sim->mp_mode                = (uint8_t)((sim->mission.multiplayer &&
-                                             sim->mission.game_type >= 0 &&
-                                             sim->mission.game_type <= 5)
-                                            ? sim->mission.game_type : 0);
-    sim->mp_team_scores[0]      = 0;
-    sim->mp_team_scores[1]      = 0;
-    sim->mp_match_over          = 0;
-    sim->mp_winner_slot         = -1;
-    sim->cyball_active          = 0;
-    sim->cyball_carrier_slot    = -1;
+    sim->mp_mode                = (uint8_t)ow_peers_mode_of(&sim->mission);
     memset(sim->players, 0, sizeof(sim->players));
-    memset(sim->ctf_flags, 0, sizeof(sim->ctf_flags));
-    sim->ctf_flags[0].team         = 0;
-    sim->ctf_flags[0].carrier_slot = -1;
-    sim->ctf_flags[1].team         = 1;
-    sim->ctf_flags[1].carrier_slot = -1;
 
     memset(&sim->input, 0, sizeof(sim->input));
     memset(sim->flags, 0, sizeof(sim->flags));
@@ -714,7 +717,6 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
     sim->player.combat.suit_class = (sim->mission.suit >= 0 && sim->mission.suit <= 4)
                                   ? sim->mission.suit : 1;
     sim->player.combat.lock.actor           = -1;
-    sim->player.combat.carrying_flag_team   = -1;
 
     /* Populate units */
     sim->unit_count = sim->mission.unit_count;
@@ -836,7 +838,6 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
         pk->pos[1]          = mp->world_pos[1];
         pk->pos[2]          = mp->world_pos[2];
         pk->active          = 1;
-        pk->respawn_ms      = 0;
         pk->hidden          = (mp->visible_range < 0) ? 1 : 0;
     }
 
@@ -1192,6 +1193,7 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
     sim->sim_time_us += advance_us;
     ow_panel_begin(&sim->picture.panel);
     sim_squad_letters(sim);
+    sim_taunt_digits(sim);
     acts = ow_sim_resolve_actions(&sim->input);
 
     before = sim->prev_actions;
@@ -1418,21 +1420,11 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
     for (i = 0u; i < sim->pickup_count; i++) {
         ow_sim_pickup *pk = &sim->pickups[i];
         int32_t radius;
-        if (!pk->active) {
-            if ((sim->mission.game_options & 0x04u) != 0u && pk->respawn_ms > 0) {
-                pk->respawn_ms -= (int32_t)dt_ms;
-                if (pk->respawn_ms <= 0) {
-                    pk->active = 1;
-                    pk->respawn_ms = 0;
-                }
-            }
-            continue;
-        }
+        if (!pk->active) continue;
         radius = (pk->collision_range > 0) ? sim_scale_i32_x32_clamp(pk->collision_range) : 256;
         if (radius < 256) radius = 256;
         if (sim_dist_2d(sim->player.pos, pk->pos) <= radius) {
             pk->active = 0;
-            pk->respawn_ms = 15000;
             switch (pk->item_id) {
             case 2600:
                 sim->player.hp += 35;
@@ -1768,8 +1760,16 @@ void ow_sim_compute_state_hash(const ow_sim *sim, char out_hex[OW_SHA256_HEX_SIZ
             sha_i32(&ctx, sim->player.combat.active_weapon_slot);
             sha_i32(&ctx, sim->player.combat.glider_active);
             sha_i32(&ctx, sim->player.jet_fuel);
-            sha_i32(&ctx, sim->mp_team_scores[0]);
-            sha_i32(&ctx, sim->mp_team_scores[1]);
+            sha_i32(&ctx, sim->peers != NULL ? ow_peers_team_score(sim, 0) : 0);
+            sha_i32(&ctx, sim->peers != NULL ? ow_peers_team_score(sim, 1) : 0);
+        }
+        for (i = 0u; i < OW_SIM_MAX_PLAYERS && sim->peers != NULL; i++) {
+            const ow_sim_remote_player *rp = &sim->players[i];
+            sha_i32(&ctx, rp->hp);
+            sha_i32(&ctx, rp->combat.place[0]);
+            sha_i32(&ctx, rp->combat.place[1]);
+            sha_i32(&ctx, rp->combat.place[2]);
+            sha_i32(&ctx, ow_peers_score(sim, (int)i));
         }
     }
     ow_sha256_final(&ctx, digest);

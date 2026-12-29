@@ -3,15 +3,15 @@
  * Covers:
  *   1. All 40 weapons (0..19 player + 20..39 enemy/turret verbatim 0x529364)
  *   2. All 5 marine suits, exact model ID formula (0x473325), per-suit loadouts
- *   3. Exact armor absorption, heavy hits, Anti-Jump (-4), Outball (-3), respawns
+ *   3. Exact armor absorption, heavy hits, Anti-Jump (-4)
  *   4. Suit movement, jetpack drain/recharge, Effect 12, glider/stall/updraft, fall damage
  *   5. Weapons firing, cooldowns, Pulse regen, weapon switching, bouncing grenades,
  *      homing missiles, 5-salvo Swarm, Cluster split, Prox/Remote mines, Napalm burn
  *      pools, audio & FX ring buffers (how each weapon's shots fly and burst:
  *      test_projectiles.c)
  *   6. Authentic pickups (2500..2550 ammo, 2600 health, 2610 armor, 2630 cloak, 2640 shield)
- *   7. All 6 MP rulesets (FFA, Assassin, Smear-the-Cyborg, Team War, CTF, Battlesuit Rugby)
- *   8. Bit-exact determinism & OW_SIM_PHYSICS_LEGACY backward compatibility
+ *   7. Bit-exact determinism & OW_SIM_PHYSICS_LEGACY backward compatibility
+ * (network games: test_peers.c)
  */
 
 #include "standalone/ow_ai.h"
@@ -79,16 +79,6 @@ static void build_test_mission(ow_mis_mission *mis, int multiplayer, int game_ty
     mis->units[1].world_pos[2] = 96;
     mis->units[1].flags        = 0x01u;
 
-    /* Two spawn objects (0xAF1) for MP respawn tests */
-    mis->object_count = 2u;
-    mis->objects[0].type_id      = 0xAF1;
-    mis->objects[0].world_pos[0] = -2000;
-    mis->objects[0].world_pos[1] = 0;
-    mis->objects[0].world_pos[2] = 0;
-    mis->objects[1].type_id      = 0xAF1;
-    mis->objects[1].world_pos[0] = 2000;
-    mis->objects[1].world_pos[1] = 0;
-    mis->objects[1].world_pos[2] = 0;
 }
 
 /* Build a flat horizontal ramp plane at z = ground_z covering [-100000, +100000] */
@@ -431,10 +421,10 @@ static void test_weapons_and_suits_tables(void)
 }
 
 /* ---------------------------------------------------------------------------
- * Test 2: Exact Armor Absorption, Heavy Knockback, Disruptor (-4) & Respawns
+ * Test 2: Exact Armor Absorption, Heavy Knockback, Disruptor (-4) & Death
  * --------------------------------------------------------------------------- */
 
-static void test_armor_absorption_and_respawns(void)
+static void test_armor_absorption(void)
 {
     ow_mis_mission mis;
     ow_sim sim;
@@ -486,7 +476,7 @@ static void test_armor_absorption_and_respawns(void)
     eff = ow_combat_apply_player_hit(&sim, 0, 50, 40, -1, 0.0f, 0.0f, 0.0f);
     OW_ASSERT_EQ_INT(eff, 40);
     OW_ASSERT_EQ_INT(sim.player.hp, 8 - 40); /* it goes below 0 and stays there (0x471EE2) */
-    OW_ASSERT_EQ_INT(sim.player.combat.respawn_ticks, OW_COMBAT_SP_RESPAWN_TICKS);
+    OW_ASSERT_EQ_INT(sim.player.combat.down_ticks, OW_COMBAT_DOWN_TICKS);
     {
         int f;
         for (f = 0; f < 260; f++) ow_sim_step(&sim, 33u); /* 520 ticks > 500 */
@@ -494,22 +484,6 @@ static void test_armor_absorption_and_respawns(void)
     OW_ASSERT_EQ_INT(sim.mission_result, OW_MISSION_PLAYER_DEAD);
     ow_sim_destroy(&sim);
 
-    /* Case F: MP lethal hit sets 10t + 2000ms timer, auto-respawns cleanly after wait */
-    build_test_mission(&mis, 1, OW_MP_MODE_FFA, OW_SUIT_SCOUT);
-    ow_sim_init(&sim);
-    OW_ASSERT_EQ_INT(ow_sim_load(&sim, "mp_respawn", &mis, NULL, NULL, 8u), 0);
-    (void)ow_combat_apply_player_hit(&sim, 0, 100, 100, -1, 0.0f, 0.0f, 0.0f);
-    OW_ASSERT_EQ_INT(sim.player.hp, 50 - 100);
-    OW_ASSERT_EQ_INT(sim.player.combat.respawn_ticks, OW_COMBAT_MP_RESPAWN_TICKS);
-    OW_ASSERT_EQ_INT(sim.player.combat.respawn_wait_ms, OW_COMBAT_MP_RESPAWN_WAIT_MS);
-    {
-        int f;
-        for (f = 0; f < 80; f++) ow_sim_step(&sim, 33u); /* ~2640ms > 10t + 2000ms */
-    }
-    OW_ASSERT_EQ_INT(sim.player.hp, 50);
-    OW_ASSERT_EQ_INT(sim.player.armor, 28);
-    OW_ASSERT_EQ_INT(sim.players[0].alive, 1);
-    ow_sim_destroy(&sim);
 }
 
 /* ---------------------------------------------------------------------------
@@ -1091,6 +1065,8 @@ static void test_weapons_ballistics_mines_and_napalm(void)
         setup_remote_player(&sim, 1, OW_SUIT_SCOUT, 1, 6000, 0, 96, 180.0f);
         p_idx = shoot(&sim, OW_WEAP_PROX_MINE, 6050, 0, 50, 0, 0, -1);
         OW_ASSERT(p_idx >= 0);
+        sim.projectiles[p_idx].owner_player_slot = -1; /* an enemy has laid it */
+        sim.projectiles[p_idx].owner_unit = 1;
         for (f = 0; f < 58; f++) ow_sim_step(&sim, 33u);
         OW_ASSERT(sim.projectiles[p_idx].active && sim.projectiles[p_idx].ttl >= OW_PROJ_MINE_ARMED);
         OW_ASSERT_EQ_INT(sim.players[1].hp, 50);
@@ -1205,165 +1181,7 @@ static void test_pickups(void)
 }
 
 /* ---------------------------------------------------------------------------
- * Test 6: All 6 Multiplayer Rulesets (FFA, Assassin, Smear, Team War, CTF, Rugby)
- * --------------------------------------------------------------------------- */
-
-static void test_all_6_mp_rulesets(void)
-{
-    ow_mis_mission mis;
-    ow_sim sim;
-
-    /* Mode 0: FFA */
-    build_test_mission(&mis, 1, OW_MP_MODE_FFA, OW_SUIT_SCOUT);
-    ow_sim_init(&sim);
-    OW_ASSERT_EQ_INT(ow_sim_load(&sim, "mp_ffa", &mis, NULL, NULL, 1u), 0);
-    sim.mp_score_limit = 2;
-    setup_remote_player(&sim, 0, OW_SUIT_SCOUT, 0, 0, 0, 96, 0.0f);
-    setup_remote_player(&sim, 1, OW_SUIT_SCOUT, 1, 500, 0, 96, 180.0f);
-    (void)ow_combat_apply_player_hit(&sim, 1, 100, 100, 0, 0.0f, 0.0f, 0.0f);
-    OW_ASSERT_EQ_INT(sim.players[0].combat.score, 1);
-    ow_combat_respawn_player(&sim, 1);
-    (void)ow_combat_apply_player_hit(&sim, 1, 100, 100, 0, 0.0f, 0.0f, 0.0f);
-    ow_combat_mp_rules_step(&sim, 33u);
-    OW_ASSERT_EQ_INT(sim.mp_match_over, 1);
-    OW_ASSERT_EQ_INT(sim.mp_winner_slot, 0);
-    ow_sim_destroy(&sim);
-
-    /* Mode 1: Assassin (+5 target kill, target rotates) */
-    build_test_mission(&mis, 1, OW_MP_MODE_ASSASSIN, OW_SUIT_SCOUT);
-    ow_sim_init(&sim);
-    OW_ASSERT_EQ_INT(ow_sim_load(&sim, "mp_assassin", &mis, NULL, NULL, 2u), 0);
-    setup_remote_player(&sim, 0, OW_SUIT_SCOUT, 0, 0, 0, 96, 0.0f);
-    setup_remote_player(&sim, 1, OW_SUIT_SCOUT, 1, 500, 0, 96, 180.0f);
-    ow_combat_mp_rules_step(&sim, 33u);
-    {
-        int tgt = ow_combat_get_state(&sim)->assassin_target_slot;
-        int killer = (tgt == 0) ? 1 : 0;
-        OW_ASSERT(tgt == 0 || tgt == 1);
-        (void)ow_combat_apply_player_hit(&sim, tgt, 100, 100, killer, 0.0f, 0.0f, 0.0f);
-        OW_ASSERT_EQ_INT(sim.players[killer].combat.score, 5);
-    }
-    ow_sim_destroy(&sim);
-
-    /* Mode 2: Smear-the-Cyborg (Cyball 2802, non-carriers locked to slot 0) */
-    build_test_mission(&mis, 1, OW_MP_MODE_SMEAR_CYBORG, OW_SUIT_ASSAULT);
-    mis.pickup_count = 1u;
-    mis.pickups[0].item_id = OW_ITEM_CYBALL;
-    mis.pickups[0].world_pos[0] = 2000;
-    ow_sim_init(&sim);
-    OW_ASSERT_EQ_INT(ow_sim_load(&sim, "mp_smear", &mis, NULL, NULL, 3u), 0);
-    setup_remote_player(&sim, 0, OW_SUIT_ASSAULT, 0, 0, 0, 96, 0.0f);
-    setup_remote_player(&sim, 1, OW_SUIT_ASSAULT, 1, 2000, 0, 96, 180.0f);
-    ow_combat_mp_rules_step(&sim, 33u);
-    OW_ASSERT_EQ_INT(sim.cyball_carrier_slot, 1);
-    /* Non-carrier (slot 0) cannot fire slot 2 (Rocket Pod), CAN fire slot 0 (Pulse Rifle) */
-    OW_ASSERT_EQ_INT(ow_combat_fire_slot(&sim, 0, 2), 0);
-    OW_ASSERT_EQ_INT(ow_combat_fire_slot(&sim, 0, 0), 1);
-    /* Carrier (slot 1) CAN fire slot 2 (Rocket Pod) */
-    OW_ASSERT_EQ_INT(ow_combat_fire_slot(&sim, 1, 2), 1);
-    /* Carrier dies -> drops Cyball */
-    (void)ow_combat_apply_player_hit(&sim, 1, 100, 100, 0, 0.0f, 0.0f, 0.0f);
-    OW_ASSERT_EQ_INT(sim.cyball_carrier_slot, -1);
-    OW_ASSERT_EQ_INT(sim.players[0].combat.score, 2);
-    ow_sim_destroy(&sim);
-
-    /* Mode 3: Team War (+1 kill + +25 team elimination bonus) */
-    build_test_mission(&mis, 1, OW_MP_MODE_TEAM_WAR, OW_SUIT_COMBAT);
-    ow_sim_init(&sim);
-    OW_ASSERT_EQ_INT(ow_sim_load(&sim, "mp_teamwar", &mis, NULL, NULL, 4u), 0);
-    setup_remote_player(&sim, 0, OW_SUIT_COMBAT, 0, 0, 0, 96, 0.0f);
-    setup_remote_player(&sim, 1, OW_SUIT_COMBAT, 1, 500, 0, 96, 180.0f);
-    (void)ow_combat_apply_player_hit(&sim, 1, 100, 100, 0, 0.0f, 0.0f, 0.0f);
-    ow_combat_mp_rules_step(&sim, 33u);
-    OW_ASSERT_EQ_INT(sim.mp_team_scores[0], 26); /* 1 kill + 25 wipe bonus */
-    ow_sim_destroy(&sim);
-
-    /* Mode 4: CTF (full pickup -> drop -> teammate return -> re-take -> capture +10) */
-    build_test_mission(&mis, 1, OW_MP_MODE_CTF, OW_SUIT_SCOUT);
-    mis.pickup_count = 2u;
-    mis.pickups[0].item_id = OW_ITEM_FLAG_BLUE; mis.pickups[0].world_pos[0] = -3000;
-    mis.pickups[1].item_id = OW_ITEM_FLAG_RED;  mis.pickups[1].world_pos[0] =  3000;
-    ow_sim_init(&sim);
-    OW_ASSERT_EQ_INT(ow_sim_load(&sim, "mp_ctf", &mis, NULL, NULL, 5u), 0);
-    sim.mp_score_limit = 10;
-    setup_remote_player(&sim, 0, OW_SUIT_SCOUT, 0,  3000, 0, 96, 180.0f); /* Blue at Red flag */
-    setup_remote_player(&sim, 1, OW_SUIT_SCOUT, 1,     0, 0, 96, 0.0f);   /* Red defender */
-    /* 1. Blue takes Red flag */
-    sim.audio_event_count = 0u;
-    ow_combat_mp_rules_step(&sim, 33u);
-    OW_ASSERT_EQ_INT(sim.ctf_flags[1].state, OW_FLAG_CARRIED);
-    OW_ASSERT_EQ_INT(sim.ctf_flags[1].carrier_slot, 0);
-    OW_ASSERT_EQ_U32(sim.audio_event_count, 1u); /* which is heard where he is (0x455CB0) */
-    OW_ASSERT_EQ_INT(sim.audio_events[0].sfx_id, 0x68);
-    OW_ASSERT_EQ_INT(sim.audio_events[0].pos[0], 3000);
-    /* 2. Blue carries midway, dies -> Red flag dropped at (500,0) */
-    sim.players[0].pos[0] = 500;
-    ow_combat_mp_rules_step(&sim, 33u);
-    (void)ow_combat_apply_player_hit(&sim, 0, 100, 100, 1, 0.0f, 0.0f, 0.0f);
-    OW_ASSERT_EQ_INT(sim.ctf_flags[1].state, OW_FLAG_DROPPED);
-    OW_ASSERT_EQ_INT(sim.ctf_flags[1].pos[0], 500);
-    /* 3. Red touches dropped Red flag -> returns to Red base (3000,0) */
-    sim.players[1].pos[0] = 500;
-    ow_combat_mp_rules_step(&sim, 33u);
-    OW_ASSERT_EQ_INT(sim.ctf_flags[1].state, OW_FLAG_AT_BASE);
-    OW_ASSERT_EQ_INT(sim.ctf_flags[1].pos[0], 3000);
-    /* 4. Blue respawns, takes Red flag again, runs to Blue base (-3000,0) -> +10 capture & win! */
-    sim.camera.view = OW_VIEW_DROP;
-    sim.camera.pos[0] += 9000;
-    ow_combat_respawn_player(&sim, 0);
-    OW_ASSERT(sim.camera.view == OW_VIEW_NEAR && memcmp(sim.camera.pos, sim.players[0].pos, sizeof sim.camera.pos) == 0);
-    sim.players[0].pos[0] = 3000;
-    ow_combat_mp_rules_step(&sim, 33u);
-    OW_ASSERT_EQ_INT(sim.ctf_flags[1].state, OW_FLAG_CARRIED);
-    sim.players[0].pos[0] = -3000;
-    ow_combat_mp_rules_step(&sim, 33u);
-    OW_ASSERT_EQ_INT(sim.mp_team_scores[0], 10);
-    OW_ASSERT_EQ_INT(sim.ctf_flags[1].state, OW_FLAG_AT_BASE);
-    OW_ASSERT_EQ_INT(sim.mp_match_over, 1);
-    OW_ASSERT_EQ_INT(sim.mp_winner_slot, 0);
-    ow_sim_destroy(&sim);
-
-    /* Mode 5: Battlesuit Rugby (Outball 19 pickup, pass -3, goal 0xC20 -> +10) */
-    {
-        ow_dpc_scene dpc;
-        build_test_mission(&mis, 1, OW_MP_MODE_RUGBY, OW_SUIT_SCOUT);
-        build_flat_dpc(&dpc, 0, 0);
-        /* Add goal volumes 0xC1E (Blue goal at -2000) and 0xC20 (Red goal at +2000) */
-        dpc.volume_count = 2u;
-        dpc.volumes[0].special_id = OW_VOL_RUGBY_GOAL_0;
-        dpc.volumes[0].origin[0]  = -2000;
-        dpc.volumes[1].special_id = OW_VOL_RUGBY_GOAL_1;
-        dpc.volumes[1].origin[0]  =  2000;
-
-        ow_sim_init(&sim);
-        OW_ASSERT_EQ_INT(ow_sim_load(&sim, "mp_rugby", &mis, &dpc, NULL, 6u), 0);
-        setup_remote_player(&sim, 0, OW_SUIT_SCOUT, 0, 0, 0, 96, 90.0f); /* faces +X toward Red goal */
-        setup_remote_player(&sim, 1, OW_SUIT_SCOUT, 0, 800, 0, 96, 90.0f);
-        /* Pick up Outball at center (0,0) */
-        ow_combat_mp_rules_step(&sim, 33u);
-        OW_ASSERT_EQ_INT(ow_combat_get_state(&sim)->outball_carrier_slot, 0);
-        OW_ASSERT_EQ_INT(sim.players[0].combat.weapon_ids[0], OW_WEAP_OUTBALL);
-        /* Throw Outball toward teammate at +800 -> teammate catches it (-3 pass) */
-        OW_ASSERT_EQ_INT(ow_combat_fire_slot(&sim, 0, 0), 1);
-        {
-            int f;
-            for (f = 0; f < 30; f++) {
-                ow_sim_step(&sim, 33u);
-                if (ow_combat_get_state(&sim)->outball_carrier_slot == 1) break;
-            }
-        }
-        OW_ASSERT_EQ_INT(ow_combat_get_state(&sim)->outball_carrier_slot, 1);
-        /* Teammate scores at Red goal (+2000, 0) -> Blue team +10! */
-        sim.players[1].pos[0] = 2000;
-        ow_combat_mp_rules_step(&sim, 33u);
-        OW_ASSERT_EQ_INT(sim.mp_team_scores[0], 10);
-        OW_ASSERT_EQ_INT(ow_combat_get_state(&sim)->outball_carrier_slot, -1);
-        ow_sim_destroy(&sim);
-    }
-}
-
-/* ---------------------------------------------------------------------------
- * Test 7: Determinism & OW_SIM_PHYSICS_LEGACY Backward Compatibility
+ * Test 6: Determinism & OW_SIM_PHYSICS_LEGACY Backward Compatibility
  * --------------------------------------------------------------------------- */
 
 static void run_determinism_scenario(char out_hash[OW_SHA256_HEX_SIZE])
@@ -1383,7 +1201,8 @@ static void run_determinism_scenario(char out_hash[OW_SHA256_HEX_SIZE])
 
     ow_sim_init(&sim);
     OW_ASSERT_EQ_INT(ow_sim_load(&sim, "det_arena", &mis, &dpc, NULL, 0xC0DE42u), 0);
-    setup_remote_player(&sim, 1, OW_SUIT_COMBAT, 1, 0, 1400, 96, 180.0f);
+    OW_ASSERT_EQ_INT(ow_peers_alone(&sim, -1, "Pilot"), 0);
+    OW_ASSERT(sim.peers != NULL && sim.mp_mode == OW_MP_MODE_CTF);
 
     /* Fire cluster, napalm, swarm & step 60 frames with jetpack + movement */
     {
@@ -1444,7 +1263,7 @@ static void test_adversarial_and_audit_regressions(void)
         float qnan_f = 0.0f, inf_f = 0.0f;
         memcpy(&qnan_f, &qnan_bits, sizeof(qnan_f));
         memcpy(&inf_f,  &inf_bits,  sizeof(inf_f));
-        build_test_mission(&mis, 1, OW_MP_MODE_FFA, OW_SUIT_SCOUT);
+        build_test_mission(&mis, 0, 0, OW_SUIT_SCOUT);
         build_flat_dpc(&dpc, 0, 0);
         ow_sim_init(&sim);
         OW_ASSERT_EQ_INT(ow_sim_load(&sim, "adv_nan", &mis, &dpc, NULL, 77u), 0);
@@ -1497,19 +1316,10 @@ static void test_adversarial_and_audit_regressions(void)
 
     /* 2. Unclamped dt_ms (0xFFFFFFFFu) must clamp cleanly without negative timers / UBSan */
     {
-        build_test_mission(&mis, 1, OW_MP_MODE_CTF, OW_SUIT_SCOUT);
-        mis.pickup_count = 2u;
-        mis.pickups[0].item_id = OW_ITEM_FLAG_BLUE; mis.pickups[0].world_pos[0] = -2000;
-        mis.pickups[1].item_id = OW_ITEM_FLAG_RED;  mis.pickups[1].world_pos[0] =  2000;
+        build_test_mission(&mis, 0, 0, OW_SUIT_SCOUT);
         build_flat_dpc(&dpc, 0, 0);
         ow_sim_init(&sim);
         OW_ASSERT_EQ_INT(ow_sim_load(&sim, "adv_dt", &mis, &dpc, NULL, 78u), 0);
-        sim.ctf_flags[1].state         = OW_FLAG_DROPPED;
-        sim.ctf_flags[1].carrier_slot  = -1;
-        sim.ctf_flags[1].drop_timer_ms = 0;
-        ow_combat_mp_rules_step(&sim, 0xFFFFFFFFu);
-        OW_ASSERT(sim.ctf_flags[1].drop_timer_ms >= 0);
-        OW_ASSERT_EQ_INT(sim.ctf_flags[1].state, OW_FLAG_AT_BASE);
 
         memset(&in, 0, sizeof(in));
         in.actions = OW_SIM_ACT_FORWARD;
@@ -1579,7 +1389,7 @@ static void test_adversarial_and_audit_regressions(void)
     /* 5. A heavy hit throws the player up, and no explosion pushes him sideways */
     {
         int mine;
-        build_test_mission(&mis, 1, OW_MP_MODE_FFA, OW_SUIT_DREADNAUT);
+        build_test_mission(&mis, 0, 0, OW_SUIT_DREADNAUT);
         build_flat_dpc(&dpc, 0, 0);
         ow_sim_init(&sim);
         OW_ASSERT_EQ_INT(ow_sim_load(&sim, "adv_kb", &mis, &dpc, NULL, 81u), 0);
@@ -1602,60 +1412,12 @@ static void test_adversarial_and_audit_regressions(void)
         ow_sim_destroy(&sim);
     }
 
-    /* 6. Battlesuit Rugby own-goal awards +10 to OPPOSING team, not thrower's team */
-    {
-        build_test_mission(&mis, 1, OW_MP_MODE_RUGBY, OW_SUIT_SCOUT);
-        build_flat_dpc(&dpc, 0, 0);
-        dpc.volume_count = 2u;
-        dpc.volumes[0].special_id = OW_VOL_RUGBY_GOAL_0; /* Blue's goal at -2000 */
-        dpc.volumes[0].origin[0]  = -2000;
-        dpc.volumes[1].special_id = OW_VOL_RUGBY_GOAL_1; /* Red's goal at +2000 */
-        dpc.volumes[1].origin[0]  =  2000;
-
-        ow_sim_init(&sim);
-        OW_ASSERT_EQ_INT(ow_sim_load(&sim, "adv_owngoal", &mis, &dpc, NULL, 82u), 0);
-        /* Blue (team 0) faces -X (-90 deg) toward Blue's OWN goal at -2000 */
-        setup_remote_player(&sim, 0, OW_SUIT_SCOUT, 0, -1400, 0, 96, -90.0f);
-        (void)ow_combat_apply_player_hit(&sim, 0, OW_DMG_MODE_OUTBALL, 0, -1, 0.0f, 0.0f, 0.0f);
-        OW_ASSERT_EQ_INT(ow_combat_fire_slot(&sim, 0, 0), 1);
-        for (f = 0; f < 40; f++) {
-            ow_sim_step(&sim, 33u);
-            if (sim.mp_team_scores[1] > 0 || sim.mp_team_scores[0] > 0) break;
-        }
-        OW_ASSERT_EQ_INT(sim.mp_team_scores[0], 0);
-        OW_ASSERT_EQ_INT(sim.mp_team_scores[1], 10);
-        OW_ASSERT_EQ_INT(sim.players[0].combat.score, 0);
-        ow_sim_destroy(&sim);
-    }
-
-    /* 7. ow_combat_apply_suit_loadout drops carried CTF flag cleanly & SUIT_NEXT blocked in MP */
+    /* 6. In a network mission he cannot change his suit, which would heal him. */
     {
         build_test_mission(&mis, 1, OW_MP_MODE_CTF, OW_SUIT_SCOUT);
-        mis.pickup_count = 2u;
-        mis.pickups[0].item_id = OW_ITEM_FLAG_BLUE; mis.pickups[0].world_pos[0] = -2000;
-        mis.pickups[1].item_id = OW_ITEM_FLAG_RED;  mis.pickups[1].world_pos[0] =  2000;
         build_flat_dpc(&dpc, 0, 0);
         ow_sim_init(&sim);
         OW_ASSERT_EQ_INT(ow_sim_load(&sim, "adv_ctf_suit", &mis, &dpc, NULL, 83u), 0);
-        setup_remote_player(&sim, 0, OW_SUIT_SCOUT, 0, 2000, 0, 96, 0.0f);
-        ow_combat_mp_rules_step(&sim, 33u);
-        OW_ASSERT_EQ_INT(sim.ctf_flags[1].state, OW_FLAG_CARRIED);
-        OW_ASSERT_EQ_INT(sim.players[0].combat.carrying_flag_team, 1);
-
-        /* Switching loadout must drop Red's flag cleanly rather than orphaning it */
-        ow_combat_apply_suit_loadout(&sim, 0, OW_SUIT_COMBAT, 0, mis.weapons);
-        OW_ASSERT_EQ_INT(sim.ctf_flags[1].state, OW_FLAG_DROPPED);
-        OW_ASSERT_EQ_INT(sim.ctf_flags[1].carrier_slot, -1);
-        OW_ASSERT_EQ_INT(sim.players[0].combat.carrying_flag_team, -1);
-
-        /* Player can immediately re-pickup the dropped flag and score at Blue base */
-        ow_combat_mp_rules_step(&sim, 33u);
-        OW_ASSERT_EQ_INT(sim.ctf_flags[1].state, OW_FLAG_CARRIED);
-        sim.players[0].pos[0] = -2000;
-        ow_combat_mp_rules_step(&sim, 33u);
-        OW_ASSERT_EQ_INT(sim.mp_team_scores[0], 10);
-
-        /* Mid-life SUIT_NEXT in MP must not give free full-heal exploit */
         sim.players[0].hp = 40;
         ow_sim_sync_slot_to_local_player(&sim);
         memset(&in, 0, sizeof(in));
@@ -1663,7 +1425,7 @@ static void test_adversarial_and_audit_regressions(void)
         ow_sim_set_input(&sim, &in);
         ow_sim_step(&sim, 33u);
         OW_ASSERT_EQ_INT(sim.players[0].hp, 40);
-        OW_ASSERT_EQ_INT(sim.players[0].combat.suit_class, OW_SUIT_COMBAT);
+        OW_ASSERT_EQ_INT(sim.players[0].combat.suit_class, OW_SUIT_SCOUT);
         ow_sim_destroy(&sim);
     }
 }
@@ -1671,7 +1433,7 @@ static void test_adversarial_and_audit_regressions(void)
 int main(void)
 {
     OW_RUN_TEST(test_weapons_and_suits_tables);
-    OW_RUN_TEST(test_armor_absorption_and_respawns);
+    OW_RUN_TEST(test_armor_absorption);
     OW_RUN_TEST(test_jetpack_glider_and_fall_damage);
     OW_RUN_TEST(test_player_posture_clock);
     OW_RUN_TEST(test_whose_jets_fall_silent);
@@ -1681,7 +1443,6 @@ int main(void)
     OW_RUN_TEST(test_rifle_impact_sound);
     OW_RUN_TEST(test_weapons_ballistics_mines_and_napalm);
     OW_RUN_TEST(test_pickups);
-    OW_RUN_TEST(test_all_6_mp_rulesets);
     OW_RUN_TEST(test_determinism_and_legacy_compat);
     OW_RUN_TEST(test_adversarial_and_audit_regressions);
     OW_TEST_FINISH("phase4_combat_parity");

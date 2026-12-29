@@ -405,7 +405,11 @@ static void test_where_he_aims(void)
     stage_look(s, OW_SIM_ACT_AIM_UP, 0, -40);
     stage_step(s, OW_SIM_ACT_AIM_CENTER);
     OW_ASSERT(b->dead == 1u && aim[0] == -256 && aim[2] == 512);
-    ow_combat_respawn_player(s->sim, 0);
+    {
+        const int32_t again[3] = {rp->pos[0], rp->pos[1], rp->pos[2]};
+        const int16_t level[3] = {0, 0, 0};
+        ow_combat_revive_player(s->sim, 0, s->sim->mission.weapons, again, level, 28);
+    }
     stage_step(s, 0u);
     OW_ASSERT(b->dead == 0u && aim[0] == -256 && aim[2] == 512);
     stage_look(s, 0u, 10, 0);

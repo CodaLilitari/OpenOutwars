@@ -65,13 +65,13 @@ static void wait_ms(uint32_t ms)
 
 static int parse_mp_mode_str(const char *s, int32_t *out_mode)
 {
-    if (s == NULL || out_mode == NULL) return -1;
-    if (cli_ci_eq(s, "0") || cli_ci_eq(s, "ffa"))      { *out_mode = OW_MP_MODE_FFA; return 0; }
-    if (cli_ci_eq(s, "1") || cli_ci_eq(s, "assassin")) { *out_mode = OW_MP_MODE_ASSASSIN; return 0; }
-    if (cli_ci_eq(s, "2") || cli_ci_eq(s, "smear"))    { *out_mode = OW_MP_MODE_SMEAR_CYBORG; return 0; }
-    if (cli_ci_eq(s, "3") || cli_ci_eq(s, "team"))     { *out_mode = OW_MP_MODE_TEAM_WAR; return 0; }
-    if (cli_ci_eq(s, "4") || cli_ci_eq(s, "ctf"))      { *out_mode = OW_MP_MODE_CTF; return 0; }
-    if (cli_ci_eq(s, "5") || cli_ci_eq(s, "rugby"))    { *out_mode = OW_MP_MODE_RUGBY; return 0; }
+    static const char *const names[] = {"ffa", "assassin", "smear", "team", "ctf"}; /* as ow_mp_mode counts them */
+    int k;
+    for (k = 0; k < 5; k++) {
+        if (!cli_ci_eq(s, names[k]) && !(s[0] == '0' + k && s[1] == '\0')) continue;
+        *out_mode = k;
+        return 0;
+    }
     return -1;
 }
 
@@ -99,7 +99,7 @@ static void print_usage(FILE *fp)
         "  --mission-file <path>    Optional external/fan-made .mis file\n"
         "  --shell                  Launch into front-end Shell UI / First-Run Asset Setup\n"
         "  --suit <0..4|name>       Override marine suit (infantry|scout|combat|assault|dreadnaut)\n"
-        "  --mp-mode <0..5|name>    Override MP mode (ffa|assassin|smear|team|ctf|rugby)\n"
+        "  --mp-mode <0..4|name>    What a network mission is about (ffa|assassin|smear|team|ctf)\n"
         "  --host                   Open a waiting room for a network game (--mission, --mp-mode)\n"
         "  --join <url>             Go into somebody else's (his address, or the lobby's for his game)\n"
         "  --lobby <url>            The lobby that shows the game, and through which they meet\n"

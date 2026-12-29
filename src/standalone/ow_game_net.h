@@ -37,7 +37,7 @@ void ow_game_net_close(ow_game_net *net);
 
 /* What an update of the game has to do after this */
 enum {
-    OW_GAME_NET_NOTHING = 0, /* there is no network game on, */
+    OW_GAME_NET_NOTHING = 0, /* there is no network game on, or nobody else can be in it, */
     OW_GAME_NET_WAITS   = 1, /* there is one, but not everybody has loaded it, */
     OW_GAME_NET_GOES_ON = 2  /* or it is on, and nothing can stop it (0x47A5B8, 0x4F8C53) */
 };
@@ -57,6 +57,8 @@ uint32_t ow_game_net_missions(struct ow_game *game, char (*names)[OW_NET_NAME_CA
  * so does the next one. */
 int  ow_game_net_host(struct ow_game *game, const char *mission, int mode, const char *lobby_url,
                       const char *name, const char *password);
+/* The same for whoever wants to play a network mission alone: nobody else can come, and the game waits when he does. */
+int  ow_game_net_alone(struct ow_game *game, const char *mission);
 /* Goes to somebody else's. The address can be a lobby's or only that of his machine, like 192.168.1.5. */
 int  ow_game_net_connect(struct ow_game *game, const char *signal_url, const char *callsign,
                          const char *password);

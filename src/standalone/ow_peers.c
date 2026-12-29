@@ -119,10 +119,17 @@ int ow_peers_take(ow_sim *sim, ow_peer_message *out)
     return 1;
 }
 
+/* A place for the next one that goes out */
+static ow_peer_message *peers_goes_out(ow_peers *ps)
+{
+    if (ps->alone) ps->out_count = 0u;
+    return peers_push(&ps->out, &ps->out_count, &ps->out_cap);
+}
+
 /* 0x4DC328: to everybody */
 ow_peer_message *peers_send(ow_peers *ps, uint8_t sort, int32_t d1, int32_t d2, int32_t d3, int32_t d4)
 {
-    ow_peer_message *m = peers_push(&ps->out, &ps->out_count, &ps->out_cap);
+    ow_peer_message *m = peers_goes_out(ps);
     if (m == NULL) return NULL;
     m->slot     = -1;
     m->size     = 18u;
@@ -251,6 +258,41 @@ int ow_peers_begin(ow_sim *sim, const ow_peers_setup *set)
     return 0;
 }
 
+int32_t ow_peers_mode_of(const ow_mis_mission *mis)
+{
+    return mis->multiplayer && mis->game_type >= 0 && mis->game_type <= OW_MP_MODE_CTF ? mis->game_type : OW_MP_MODE_FFA;
+}
+
+uint32_t ow_peers_rules_of(const ow_mis_mission *mis)
+{
+    const uint32_t is = mis->game_options;
+    return (is >> 1 & 1u) << OW_PEER_RULE_COME_BACK | (is >> 2 & 1u) << OW_PEER_RULE_PICKUPS | (is & 1u) << 29 |
+           (is >> 3 & 1u) << OW_PEER_RULE_RADAR | (is >> 4 & 1u) << OW_PEER_RULE_NAMES;
+}
+
+int ow_peers_alone(ow_sim *sim, int32_t mode, const char *name)
+{
+    ow_peers_setup set;
+    int32_t suit;
+    int k;
+    if (sim == NULL || !sim->loaded) return -1;
+    memset(&set, 0, sizeof set);
+    suit           = sim->player.combat.suit_class;
+    set.mode       = mode >= 0 ? mode : ow_peers_mode_of(&sim->mission);
+    set.rules      = ow_peers_rules_of(&sim->mission);
+    set.wings      = 1;
+    set.there[0]   = 1u;
+    set.spawn_seed = (sim->seed * 0x10003u) | 1u;
+    set.looks[0]   = (uint32_t)(suit > 1 ? suit - 1 : 0) | (uint32_t)(sim->player.combat.gender != 0) << 4;
+    for (k = 0; k < 5; k++) set.looks[0] |= ((uint32_t)sim->mission.weapons[k] & 0x1Fu) << (5 + 5 * k);
+    if (set.mode == OW_MP_MODE_TEAM_WAR || set.mode == OW_MP_MODE_CTF) set.looks[0] |= 1u << 30;
+    (void)snprintf(set.name[0], sizeof set.name[0], "%s", name != NULL ? name : "");
+    if (ow_peers_begin(sim, &set) != 0) return -1;
+    sim->peers->alone = 1;
+    ow_peers_opening(sim);
+    return 0;
+}
+
 void ow_peers_end(ow_sim *sim)
 {
     if (sim == NULL || sim->peers == NULL) return;
@@ -328,7 +370,7 @@ static void peers_tell(ow_sim *sim)
     if (ps->has_told && peers_now_ms(sim) - ps->told_ms <= PEERS_TELL_MS) return;
     ps->has_told = 1;
     ps->told_ms  = peers_now_ms(sim);
-    m = peers_push(&ps->out, &ps->out_count, &ps->out_cap);
+    m = peers_goes_out(ps);
     if (m == NULL) return;
     m->slot     = -1;
     m->size     = 2u + OW_PEER_STATE_SIZE + ps->news_size + 1u;
@@ -734,7 +776,7 @@ static void peers_event_comes(ow_sim *sim, int slot, uint8_t sort, const uint8_t
 static void peers_gone(ow_sim *sim, int slot)
 {
     sim->players[slot].active = 0;
-    sim->pilot_picture[slot].figure = 0u; /* and his shadow goes with him (+0x140) */
+    sim->pilot_shown[slot] = 0u; /* and his shadow goes with him (+0x140) */
     peers_say_of(sim, 0x758u, slot, NULL);
     peers_rules_gone(sim, slot);
     sim->peers->gone[slot] = 1u;

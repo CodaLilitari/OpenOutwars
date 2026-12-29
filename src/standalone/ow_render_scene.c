@@ -1211,39 +1211,24 @@ static void rs_ingest_fx(ow_render_scene *s, const ow_sim *sim, uint32_t dt_ms)
     }
 }
 
-static void rs_draw_ctf_flag(ow_renderer *ren, const ow_flag_state *fl,
-                             float time_s, const float eye[3])
+/* What a network game is about, where there are no models of the flags or the ball */
+static void rs_draw_peer_thing(ow_renderer *ren, const ow_peer_thing *t, int kind, float time_s, const float eye[3])
 {
-    uint8_t pole_col[4] = { 200u, 210u, 224u, 255u };
-    uint8_t flag_col[4];
-    float c[3];
-    float flutter = sinf(time_s * 6.5f) * 0.22f;
-
-    if (!fl->active) return;
-
-    /* 0x0AFA blue (team 0) / 0x0AFB red (team 1) */
-    if (fl->team == 0) {
-        flag_col[0] = 48u; flag_col[1] = 144u; flag_col[2] = 255u; flag_col[3] = 255u;
-    } else {
-        flag_col[0] = 255u; flag_col[1] = 56u; flag_col[2] = 48u; flag_col[3] = 255u;
+    static const uint8_t colour[OW_PEER_THINGS][4] = {{48u, 144u, 255u, 255u}, {255u, 56u, 48u, 255u}, {255u, 224u, 72u, 230u}};
+    static const uint8_t pole[4] = {200u, 210u, 224u, 255u};
+    const float turn = sinf(time_s * 6.5f) * 0.22f;
+    float c[3] = {(float)t->at[0], (float)t->at[1], (float)t->at[2] + 32.0f};
+    if (!t->exists || !t->shown) return;
+    if (kind == OW_PEER_BALL) {
+        rs_draw_octahedron(ren, c, 36.0f, 36.0f, time_s * 4.0f, colour[kind], OW_BLEND_ADDITIVE, eye);
+        return;
     }
-
-    /* Base pedestal at home_pos */
-    c[0] = (float)fl->home_pos[0];
-    c[1] = (float)fl->home_pos[1];
-    c[2] = (float)fl->home_pos[2] - 80.0f;
-    rs_draw_box(ren, c, 72.0f, 72.0f, 12.0f, 0.0f, flag_col, OW_BLEND_SEMI_TRANS, 1u, eye);
-
-    /* Flag pole & fluttering pennant at live flag pos */
-    c[0] = (float)fl->pos[0];
-    c[1] = (float)fl->pos[1];
-    c[2] = (float)fl->pos[2] + 70.0f;
-    rs_draw_box(ren, c, 5.0f, 5.0f, 150.0f, 0.0f, pole_col, OW_BLEND_OPAQUE, 1u, eye);
-
-    c[0] = (float)fl->pos[0] + 46.0f * cosf(flutter);
-    c[1] = (float)fl->pos[1] + 46.0f * sinf(flutter);
-    c[2] = (float)fl->pos[2] + 185.0f;
-    rs_draw_box(ren, c, 46.0f, 4.0f, 34.0f, flutter, flag_col, OW_BLEND_OPAQUE, 1u, eye);
+    c[2] = (float)t->at[2] + 70.0f;
+    rs_draw_box(ren, c, 5.0f, 5.0f, 150.0f, 0.0f, pole, OW_BLEND_OPAQUE, 1u, eye);
+    c[0] += 46.0f * cosf(turn);
+    c[1] += 46.0f * sinf(turn);
+    c[2] = (float)t->at[2] + 185.0f;
+    rs_draw_box(ren, c, 46.0f, 4.0f, 34.0f, turn, colour[kind], OW_BLEND_OPAQUE, 1u, eye);
 }
 
 /* ---------------------------------------------------------------------------
@@ -1886,18 +1871,9 @@ int ow_render_scene_draw_frame(ow_render_scene *scene, const ow_sim *sim,
         rs_draw_octahedron(ren, c, 40.0f, 40.0f, -spin, glow, OW_BLEND_ADDITIVE, cam->eye);
     }
 
-    /* 7. CTF Flags & Cyball / Outball */
-    rs_draw_ctf_flag(ren, &sim->ctf_flags[0], scene->time_s, cam->eye);
-    rs_draw_ctf_flag(ren, &sim->ctf_flags[1], scene->time_s, cam->eye);
-    if (sim->cyball_active) {
-        float bc[3] = {
-            (float)sim->cyball_pos[0],
-            (float)sim->cyball_pos[1],
-            (float)sim->cyball_pos[2] + 32.0f
-        };
-        uint8_t orb[4] = { 255u, 224u, 72u, 230u };
-        rs_draw_octahedron(ren, bc, 36.0f, 36.0f, scene->time_s * 4.0f, orb, OW_BLEND_ADDITIVE, cam->eye);
-    }
+    /* 7. The flags and the ball of a network game */
+    for (i = 0u; i < OW_PEER_THINGS && sim->peers != NULL; i++)
+        rs_draw_peer_thing(ren, &sim->peers->thing[i], (int)i, scene->time_s, cam->eye);
 
     /* 8. Visible Nav Beacons */
     for (i = 0u; i < sim->mission.nav_count; i++) {

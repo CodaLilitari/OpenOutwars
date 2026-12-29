@@ -71,6 +71,7 @@ typedef enum ow_room_menu_wish {
     OW_ROOM_MENU_OUT,     /* the main menu, */
     OW_ROOM_MENU_ARMS,    /* the armoury, */
     OW_ROOM_MENU_ENTERS,  /* the room, or whatever this shows, */
+    OW_ROOM_MENU_SOLO,    /* the missions for one, */
     OW_ROOM_MENU_PLAYS    /* and the game itself */
 } ow_room_menu_wish;
 
@@ -79,6 +80,7 @@ enum { OW_ROOM_MENU_ROOMS = 8, OW_ROOM_MENU_MISSIONS = 64 };
 typedef struct ow_room_menu {
     ow_room_menu_place place;
     ow_room_state      was;     /* the session's state the last time */
+    int                alone;   /* nobody else can come to the room */
     int                focus;   /* where the keys are */
     int                typing;  /* what he writes into, or 0 */
     int                sure;    /* he has pressed it once. The second time it does what it says. */

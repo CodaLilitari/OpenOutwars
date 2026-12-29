@@ -34,6 +34,7 @@ extern "C" {
 #endif
 
 struct ow_sim;
+struct ow_mis_mission;
 
 #define OW_PEERS          8
 #define OW_PEER_WEAPONS   6
@@ -140,6 +141,7 @@ typedef struct ow_peers {
     int32_t  latency_ms[OW_PEERS];            /* 0x71BE18: how long the answer to that has taken */
     int64_t  limit_us;                        /* 0xA03904: how long the mission may take, or 0 */
     int32_t  squeeze[3];                      /* 0x6488DC: there is one for everybody (ow_body_state.squeeze) */
+    int      alone;                           /* nobody else can come, so what goes out is not kept */
     ow_peer_message *in, *out;                /* waiting, the oldest first */
     uint32_t in_count, in_cap, out_count, out_cap;
 } ow_peers;
@@ -148,6 +150,15 @@ typedef struct ow_peers {
  * network game: when somebody is not there, or there is no memory. */
 int  ow_peers_begin(struct ow_sim *sim, const ow_peers_setup *set);
 void ow_peers_end(struct ow_sim *sim);
+
+/* What a mission's file says of a game in it (0x45C3F7 to 0x45C735): what it is about, one of ow_mp_mode, and
+ * the rules, without a limit */
+int32_t  ow_peers_mode_of(const struct ow_mis_mission *mis);
+uint32_t ow_peers_rules_of(const struct ow_mis_mission *mis);
+
+/* The same, for a network mission that somebody has loaded all by himself. He is the host, and has on what he
+ * has on now. mode is another one than the mission's own, or -1. */
+int  ow_peers_alone(struct ow_sim *sim, int32_t mode, const char *name);
 
 /* What the game is about, for whoever sits here, when he has loaded the mission */
 void ow_peers_opening(struct ow_sim *sim);
@@ -231,6 +242,19 @@ void ow_peers_sides(struct ow_sim *sim);
 int32_t ow_peers_score(const struct ow_sim *sim, int slot);
 int32_t ow_peers_team_score(const struct ow_sim *sim, int side);
 int     ow_peers_leads(const struct ow_sim *sim, int slot);
+
+/* The columns of the table of points (0x43B944): his, or those of a whole side */
+typedef struct ow_peer_points {
+    int32_t goals, kills, damage, score;
+} ow_peer_points;
+void ow_peers_points(const struct ow_sim *sim, int slot, ow_peer_points *out);
+void ow_peers_team_points(const struct ow_sim *sim, int side, ow_peer_points *out);
+
+/* He shouts something, 1 to 9 or 0 (0x457488): the key that he has pressed along with Alt. Which clip that is, a man's
+ * and a woman's, stands in a file of the game's (0x457750). */
+#define OW_PEER_TAUNTS 10
+void ow_peers_taunts(struct ow_sim *sim, int which);
+void ow_peers_read_taunts(const char *text, int32_t clips[2][OW_PEER_TAUNTS]);
 
 /* The recorder's fields, tools/emulate_network.py: the others (q), the points (b) and
  * the flags (g). Returns the length, or 0 if it does not fit. */
