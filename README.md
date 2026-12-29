@@ -51,7 +51,7 @@ python tools/ow_inspect.py "C:/GOG Games/Outwars"
 | Graphics | software and Direct3D renderers, both reached through DirectDraw; runs at 640×480 out of the box; GOG adds a DirectX 1–7 → Direct3D 9 wrapper |
 | Input | DirectInput |
 | Audio | QSound QMixer 3.03b for 3D sound, MCI CD audio for music (GOG plays it from OGG files via a WinMM wrapper) |
-| Multiplayer | DirectPlay 5, every machine with every other, all of it still in the GOG release. [How it works](docs/network-games.md) is known down to each message, from up to eight copies that play with one another under emulation. A test with two real installs is still open. In OpenOutwars one can [host and join](docs/multiplayer.md#playing-it-in-openoutwars), so far only tried on one computer |
+| Multiplayer | DirectPlay 5, every machine with every other, all of it still in the GOG release. [How it works](docs/network-games.md) is known down to each message, from up to eight copies that play with one another under emulation. A test with two real installs is still open. In OpenOutwars one can [host and join](docs/multiplayer.md#playing-it-in-openoutwars). So far that has only been tried on one computer |
 
 Details: [binary notes](docs/binary-notes.md) · [GOG vs. trial](docs/trial-vs-retail.md) · [multiplayer](docs/multiplayer.md) · [network games](docs/network-games.md) · [renderer](docs/renderer.md) · [data files and formats](docs/data-files.md) · [reverse-engineering setup](docs/reverse-engineering.md) · [original traces](docs/traces.md) · [Phase 3](docs/phase3.md) · [Phase 4 standalone preview](docs/phase4.md) · [assets & platforms](docs/assets-and-platforms.md) · [modding tools](docs/modding-tools.md) · [lobby](docs/lobby.md) · [releasing](docs/releasing.md) · [roadmap](docs/roadmap.md)
 

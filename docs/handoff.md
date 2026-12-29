@@ -8,9 +8,9 @@ and the no-game-files policy.
 **29 December 2026, evening** · Network games from the menus (by Red). Paused in the
 middle, on the branch `red/network-rooms`.
 
-- **What is new.** One can host and join from the menus, the command line and the browser,
-  or play a network mission alone ([how](multiplayer.md#playing-it-in-openoutwars)). There
-  is a waiting room with the original's choices. The engines tell one another the
+- **What is new.** One can host and join from the menus and the command line, join from a
+  browser, or play a network mission alone ([how](multiplayer.md#playing-it-in-openoutwars)).
+  There is a waiting room with the original's choices. The engines tell one another the
   original's messages, and the host passes them on. Whoever leaves is gone on all machines,
   and if it was the host another one decides. There is talk, there are taunts, the names
   over the others, and the table of points. The rules of our own that the port had are gone,
@@ -21,27 +21,23 @@ middle, on the branch `red/network-rooms`.
   real game, and 37 network games of the original with 122 machines, in which our engine does
   the same in every field that `emulate_game.py compare` knows. Two programs without a window
   play with one another, by address and through a real `ow-lobby`, and the guest gets a
-  mission that he lacks. The pages and the HUD were looked at in Classic: Direct3D and in
-  Enhanced.
+  mission that he lacks. A program and a page in Chrome do so too (`dogfood_e2e.mjs`, with
+  the WebAssembly bundle that CI had built). The sanitizers find nothing in the tests of the
+  network, the fighting and the menus. The pages and the HUD were looked at in Classic:
+  Direct3D and in Enhanced.
 - **What was not checked.**
-  - *A game with a browser.* CI builds its program and runs `test_wasm_smoke.js` and
-    `test_page_net.mjs`, and `test_wasm_net` tests the queue of its data channel.
-    `tests/phase4/dogfood_e2e.mjs`, a whole game between a program and a page, has the new
-    way in and has not run with it.
   - *Two real machines*, and somebody with a mouse in the new pages. Nobody has tried
     either yet.
-  - *The sanitizers*, on the engine's part in its last form and on everything after it.
+  - *The sanitizers* on whole missions for one, since our own rules went.
   - *Planted mistakes* in `ow_peers.c`. For `ow_peers_rules.c` they show what the tests miss:
     the points that a message gives by its reason, what is let go of, things that fall, the
     ring of victims, and some lines of text.
 - **Next, in this order.**
-  1. The end-to-end test in a browser, with CI's WebAssembly bundle or one's own.
-  2. Tests for what the last commit has: the digits with Alt and the file of taunts
+  1. Tests for what so far was only looked at: the digits with Alt and the file of taunts
      (`ow_peers_taunts`, `ow_peers_read_taunts`), the table of points and the lines of talk
      (`hud_table_draw`, `hud_talk` in `ow_hud.c`), and a room for one (`ow_game_net_alone`).
-     So far they were only looked at.
-  3. The sanitizers, and the tests for the planted mistakes.
-  4. A game between two real machines, WebRTC on Android, and then a transport that stock
+  2. Tests for the planted mistakes, and the sanitizers on whole missions.
+  3. A game between two real machines, WebRTC on Android, and then a transport that stock
      copies understand.
 
 **29 December 2026** · Network games by the original's rules, in the engine (by Red).

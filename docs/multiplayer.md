@@ -4,7 +4,7 @@ How the original's network games work, down to what goes over the wire, is in [n
 
 ## Playing it in OpenOutwars
 
-This is new since 29 December 2026, and nobody has played it over a real network yet. Two programs on one computer do, with and without a lobby.
+This is new since 29 December 2026, and nobody has played it over a real network yet. Two programs on one computer do, with and without a lobby, and so do a program and a page in Chrome.
 
 **From the menus.** The network games are behind **Group Maneuvers**. The page has one's callsign, a password, a lobby's address, and the rooms that there are in this network and in the lobby.
 
