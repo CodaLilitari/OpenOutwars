@@ -34,6 +34,7 @@ extern "C" {
 #endif
 
 struct ow_sim;
+struct ow_mis_mission;
 
 #define OW_PEERS          8
 #define OW_PEER_WEAPONS   6
@@ -43,6 +44,9 @@ struct ow_sim;
  * event. The original's have a head besides, with a number and the time. */
 #define OW_PEER_EVENT     0x11u
 #define OW_PEER_STATE     0x22u
+/* These two nobody else can say: DirectPlay does in the original, and here whoever carries the messages. */
+#define OW_PEER_HOST      0x01u /* somebody is the host from now on (0x457C56), */
+#define OW_PEER_GONE      0x05u /* or has left the game (0x457B6C) */
 
 #define OW_PEER_STATE_SIZE  0x48u  /* up to what has happened */
 #define OW_PEER_NEWS_CAP    0x204u /* and the most that this can take (0x4667B9) */
@@ -62,9 +66,11 @@ typedef struct ow_peer_message {
 #define OW_PEER_LOOKS_TEAM(looks)      ((int32_t)((looks) >> 30))
 
 /* What the host has chosen, bits of the word of rules. The low ones are numbers: one that goes with the
- * mission's sky (0 to 7), the minutes that it lasts (8 to 15) and the points in tens that end it (16 to 26).
- * A mission has its own idea of the others (its options, docs/data-files.md). Bit 29 says that anybody may
- * come, and nothing in a mission asks for it. */
+ * mission's sky (0 to 7), the minutes that it lasts and the points in tens that end it. A mission has its own
+ * idea of the others (its options, docs/data-files.md). Bit 29 says that anybody may come, and nothing in a
+ * mission asks for it. */
+#define OW_PEER_RULE_MINUTES   8  /* eight bits, */
+#define OW_PEER_RULE_POINTS    16 /* and eleven */
 #define OW_PEER_RULE_COME_BACK 27 /* whoever dies comes back */
 #define OW_PEER_RULE_PICKUPS   28 /* and so does whatever somebody has taken */
 #define OW_PEER_RULE_RADAR     30 /* the radar shows the others, */
@@ -103,6 +109,9 @@ typedef struct ow_peer_thing {
 
 typedef struct ow_peers {
     ow_peers_setup set;
+    /* He has left. Nobody sees him any more, but shots still end where he was (0x477B17), and in the lists of
+     * players he stays (0x4F583C frees his place there and not what is in it): .set.there is still 1. */
+    uint8_t  gone[OW_PEERS];
     uint8_t  state[OW_PEERS][OW_PEER_STATE_SIZE]; /* 0x71F398: everybody's last one, as it goes over the wire */
     uint8_t  told[OW_PEERS][OW_PEER_WEAPONS]; /* 0x720670: how many shots of each weapon he has told of, */
     uint8_t  kind[OW_PEERS][OW_PEER_WEAPONS]; /* 0x7206A0: which weapon that was, */
@@ -132,6 +141,7 @@ typedef struct ow_peers {
     int32_t  latency_ms[OW_PEERS];            /* 0x71BE18: how long the answer to that has taken */
     int64_t  limit_us;                        /* 0xA03904: how long the mission may take, or 0 */
     int32_t  squeeze[3];                      /* 0x6488DC: there is one for everybody (ow_body_state.squeeze) */
+    int      alone;                           /* nobody else can come, so what goes out is not kept */
     ow_peer_message *in, *out;                /* waiting, the oldest first */
     uint32_t in_count, in_cap, out_count, out_cap;
 } ow_peers;
@@ -140,6 +150,15 @@ typedef struct ow_peers {
  * network game: when somebody is not there, or there is no memory. */
 int  ow_peers_begin(struct ow_sim *sim, const ow_peers_setup *set);
 void ow_peers_end(struct ow_sim *sim);
+
+/* What a mission's file says of a game in it (0x45C3F7 to 0x45C735): what it is about, one of ow_mp_mode, and
+ * the rules, without a limit */
+int32_t  ow_peers_mode_of(const struct ow_mis_mission *mis);
+uint32_t ow_peers_rules_of(const struct ow_mis_mission *mis);
+
+/* The same, for a network mission that somebody has loaded all by himself. He is the host, and has on what he
+ * has on now. mode is another one than the mission's own, or -1. */
+int  ow_peers_alone(struct ow_sim *sim, int32_t mode, const char *name);
 
 /* What the game is about, for whoever sits here, when he has loaded the mission */
 void ow_peers_opening(struct ow_sim *sim);
@@ -150,8 +169,11 @@ int  ow_peers_rule(const struct ow_sim *sim, int rule);
 /* Somebody else sits at the machine that decides about him */
 int  ow_peers_is_other(const struct ow_sim *sim, int slot);
 
-/* A message has come in. It is read in the next update. */
+/* A message of one of the others has come in, a state or an event. It is read in the next update. */
 int  ow_peers_receive(struct ow_sim *sim, int32_t slot, const uint8_t *bytes, size_t size);
+
+/* So is this: OW_PEER_HOST or OW_PEER_GONE. Whoever has left does not come back. */
+int  ow_peers_hear(struct ow_sim *sim, int32_t slot, uint8_t what);
 
 /* The oldest one that has to go out. Returns 0 when there is none. */
 int  ow_peers_take(struct ow_sim *sim, ow_peer_message *out);
@@ -220,6 +242,19 @@ void ow_peers_sides(struct ow_sim *sim);
 int32_t ow_peers_score(const struct ow_sim *sim, int slot);
 int32_t ow_peers_team_score(const struct ow_sim *sim, int side);
 int     ow_peers_leads(const struct ow_sim *sim, int slot);
+
+/* The columns of the table of points (0x43B944): his, or those of a whole side */
+typedef struct ow_peer_points {
+    int32_t goals, kills, damage, score;
+} ow_peer_points;
+void ow_peers_points(const struct ow_sim *sim, int slot, ow_peer_points *out);
+void ow_peers_team_points(const struct ow_sim *sim, int side, ow_peer_points *out);
+
+/* He shouts something, 1 to 9 or 0 (0x457488): the key that he has pressed along with Alt. Which clip that is, a man's
+ * and a woman's, stands in a file of the game's (0x457750). */
+#define OW_PEER_TAUNTS 10
+void ow_peers_taunts(struct ow_sim *sim, int which);
+void ow_peers_read_taunts(const char *text, int32_t clips[2][OW_PEER_TAUNTS]);
 
 /* The recorder's fields, tools/emulate_network.py: the others (q), the points (b) and
  * the flags (g). Returns the length, or 0 if it does not fit. */

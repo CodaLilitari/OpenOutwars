@@ -47,7 +47,8 @@ typedef enum ow_shell_screen {
     OW_SHELL_OPTIONS          = 10,
     OW_SHELL_CONTROLS         = 11,
     OW_SHELL_ENLIST           = 12,
-    OW_SHELL_CINEMATIC        = 13
+    OW_SHELL_CINEMATIC        = 13,
+    OW_SHELL_MP_ROOM          = 14 /* ow_room_menu.h */
 } ow_shell_screen;
 
 typedef enum ow_shell_event_type {
@@ -72,11 +73,19 @@ typedef struct ow_shell_event {
     int32_t  wheel_y;
 } ow_shell_event;
 
+/* Who hears a line */
+typedef enum ow_shell_chat_kind {
+    OW_CHAT_ALL = 0,
+    OW_CHAT_SYSTEM = 1, /* nobody has said it: something has happened in the room */
+    OW_CHAT_TEAM = 2
+} ow_shell_chat_kind;
+
 typedef struct ow_shell_chat_line {
     char     sender[64];
     char     text[192];
     uint64_t timestamp_ms;
-    int32_t  is_system;
+    uint32_t age_ms; /* how long ago that was */
+    int32_t  kind;   /* ow_shell_chat_kind */
 } ow_shell_chat_line;
 
 typedef struct ow_shell ow_shell;
@@ -119,6 +128,14 @@ int  ow_shell_get_presentation(const ow_shell *shell, ow_shell_presentation *out
 /* Short catalog label for the HUD. A mission file can have a paragraph for a title. */
 const char *ow_shell_mission_label(const char *stem);
 
+/* What the game calls a weapon (ow_weapon_id) and a suit, 1 to 5 */
+const char *ow_shell_weapon_name(const struct ow_game *game, int weapon);
+const char *ow_shell_suit_name(const struct ow_game *game, int suit);
+
+/* Whether somebody can write into the menus now: 2 when he has gone to where that is, and 1 when he only may.
+ * What he writes comes as OW_SHELL_EVT_TEXT_INPUT, and the keys for it do nothing else then. */
+int             ow_shell_writes(const ow_shell *shell);
+
 /* Start a new soundtrack once the mission voices have been silenced. */
 void ow_shell_sync_audio(ow_shell *shell, struct ow_audio_ctx *audio);
 
@@ -145,11 +162,18 @@ int             ow_shell_render(ow_shell *shell, struct ow_game *game,
 
 /* Push a chat or system notice line into the shell/HUD chat feed. */
 void            ow_shell_push_chat(ow_shell *shell, const char *sender,
-                                   const char *text, int is_system);
+                                   const char *text, int kind);
 
 /* Read recent chat lines (returns count copied, up to max_lines). */
 uint32_t        ow_shell_get_chat(const ow_shell *shell, ow_shell_chat_line *out_lines,
                                   uint32_t max_lines);
+
+/* What he is writing in the game just now, or NULL, and whether only his team is to hear it */
+const char     *ow_shell_draft(const ow_shell *shell, int *to_team);
+/* He wants to see the points of everybody (N). */
+int             ow_shell_shows_points(const ow_shell *shell);
+/* The next row of a text that is broken between its words. Returns where the rest begins. */
+const char     *ow_text_row(const char *text, int columns, int *size);
 
 /* Serialize shell screen, campaign selection, and options as JSON (for WASM UI bridge). */
 int             ow_shell_serialize_state_json(const ow_shell *shell,

@@ -11,6 +11,7 @@
 #include "standalone/ow_dpc_walk.h"
 #include "standalone/ow_game.h"
 #include "standalone/ow_marine.h"
+#include "standalone/ow_peers.h"
 #include "standalone/ow_render_scene.h"
 #include "standalone/ow_shell.h"
 #include "standalone/ow_sim.h"
@@ -891,19 +892,16 @@ static void test_who_can_be_a_target(void)
     steps(&l, 1);
     OW_ASSERT(pc->target.kind == OW_AIM_NOTHING);
 
-    /* Whoever begins anew, or in another suit, has no target. */
+    /* Whoever puts on another suit has no target. */
     l.sim->units[thing].alive = 1;
-    for (i = 0; i < 2; i++) {
-        l.sim->player.pos[0] = l.sim->player.pos[1] = 0;
-        turn_to(&l, -90.0f);
-        press(&l, OW_DIK_RETURN);
-        pc = &l.sim->players[0].combat;
-        OW_ASSERT(pc->lock.locked && pc->target.kind == OW_AIM_SQUAD && pc->target_in_range);
-        if (i == 0) ow_combat_respawn_player(l.sim, 0);
-        else ow_combat_apply_suit_loadout(l.sim, 0, 3, 0, l.mis->weapons);
-        OW_ASSERT(pc->lock.actor == -1 && !pc->lock.locked && !pc->target_in_range);
-        OW_ASSERT(pc->target.kind == OW_AIM_NOTHING && pc->target.pos[0] == 0);
-    }
+    l.sim->player.pos[0] = l.sim->player.pos[1] = 0;
+    turn_to(&l, -90.0f);
+    press(&l, OW_DIK_RETURN);
+    pc = &l.sim->players[0].combat;
+    OW_ASSERT(pc->lock.locked && pc->target.kind == OW_AIM_SQUAD && pc->target_in_range);
+    ow_combat_apply_suit_loadout(l.sim, 0, 3, 0, l.mis->weapons);
+    OW_ASSERT(pc->lock.actor == -1 && !pc->lock.locked && !pc->target_in_range);
+    OW_ASSERT(pc->target.kind == OW_AIM_NOTHING && pc->target.pos[0] == 0);
     ow_sim_reset(l.sim, 7u);
     OW_ASSERT_EQ_INT(l.sim->player.combat.lock.actor, -1);
     level_free(&l);
@@ -911,17 +909,17 @@ static void test_who_can_be_a_target(void)
 
 /* In a network game the targets are other players: anybody where each is for
  * himself, the other team where there are teams, and where all count as one
- * side only whom he chooses with the key. */
+ * side only whom he chooses with the key. In the game for the ball whoever has it is against all others. */
 static void test_a_player_as_the_target(void)
 {
-    static const struct { uint8_t mode; int32_t team; int by_itself, by_key; } cases[7] = {
-        {OW_MP_MODE_FFA, 0, 1, 1},         {OW_MP_MODE_ASSASSIN, 1, 0, 1}, {OW_MP_MODE_SMEAR_CYBORG, 1, 0, 1},
-        {OW_MP_MODE_TEAM_WAR, 0, 0, 0},    {OW_MP_MODE_TEAM_WAR, 1, 1, 1}, {OW_MP_MODE_CTF, 1, 1, 1},
-        {OW_MP_MODE_RUGBY, 0, 0, 0}
+    static const struct { uint8_t mode; int32_t team; int ball, by_itself, by_key; } cases[8] = {
+        {OW_MP_MODE_FFA, 1, -1, 1, 1},          {OW_MP_MODE_ASSASSIN, 0, -1, 0, 1}, {OW_MP_MODE_SMEAR_CYBORG, 0, -1, 0, 1},
+        {OW_MP_MODE_SMEAR_CYBORG, 0, 1, 1, 1},  {OW_MP_MODE_SMEAR_CYBORG, 0, 0, 1, 1},
+        {OW_MP_MODE_TEAM_WAR, 0, -1, 0, 0},     {OW_MP_MODE_TEAM_WAR, 1, -1, 1, 1}, {OW_MP_MODE_CTF, 1, -1, 1, 1}
     };
     level l;
     int i;
-    for (i = 0; i < 7; i++) {
+    for (i = 0; i < 8; i++) {
         const ow_player_combat_ext *pc;
         ow_sim_remote_player *other;
         level_new(&l, -1, -1);
@@ -934,22 +932,20 @@ static void test_a_player_as_the_target(void)
         other->pos[1] += 5000;
         l.sim->mission.multiplayer = 1;
         l.sim->mp_mode = cases[i].mode;
-        steps(&l, 1);
+        l.sim->peers = calloc(1u, sizeof *l.sim->peers);
+        OW_ASSERT(l.sim->peers != NULL);
+        l.sim->peers->alone = 1;
+        l.sim->peers->set.mode = cases[i].mode;
+        l.sim->peers->set.there[0] = l.sim->peers->set.there[1] = 1u;
+        if (cases[i].ball >= 0) l.sim->peers->thing[OW_PEER_BALL].has[cases[i].ball] = 1u;
+        steps(&l, 2);
         OW_ASSERT_EQ_INT(pc->target.kind, cases[i].by_itself ? OW_AIM_PLAYER : OW_AIM_NOTHING);
         tell(&l, OW_SIM_ACT_LOCK);
         steps(&l, 1);
         OW_ASSERT_EQ_INT(pc->target.kind, cases[i].by_key ? OW_AIM_PLAYER : OW_AIM_NOTHING);
         OW_ASSERT_EQ_INT(pc->lock.locked, cases[i].by_key);
         if (cases[i].by_key) {
-            OW_ASSERT(pc->target.index == 1 && pc->target.pos[1] == other->pos[1]);
-            /* The other can have him as well, which is not heard here. */
-            other->yaw_deg = 180.0f;
-            other->last_input.actions = OW_SIM_ACT_LOCK;
-            forget(&l);
-            steps(&l, 2);
-            other->last_input.actions = 0u;
-            OW_ASSERT(other->combat.target.kind == OW_AIM_PLAYER && other->combat.target.index == 0);
-            OW_ASSERT_EQ_INT(heard(l.sim, OW_LOCK_SOUND), 0);
+            OW_ASSERT(pc->target.index == 1 && pc->target.pos[1] == other->combat.place[1]);
             other->combat.cloak_ticks = 100; /* he cannot be seen now */
             steps(&l, 2);
             OW_ASSERT_EQ_INT(pc->target.kind, OW_AIM_NOTHING);

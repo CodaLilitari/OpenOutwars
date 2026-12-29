@@ -1959,7 +1959,7 @@ static void verify_one_real_mission(ow_game *game, const char *name,
     ow_sim_compute_state_hash(sim, hash1);
 
     /* Reset with exact same seed, step 60 frames again, assert bit-identical SHA-256! */
-    ow_sim_reset(ow_game_sim(game), seed);
+    ow_game_restart(game, seed);
     for (f = 0; f < 60; f++) {
         OW_ASSERT_EQ_INT(ow_game_step(game, 33u), 0);
     }
@@ -1972,7 +1972,7 @@ static void verify_one_real_mission(ow_game *game, const char *name,
         int32_t z_bot = sim->mission.bounds[5].value * 32;
         int32_t z_top = sim->mission.bounds[4].value * 32;
 
-        ow_sim_reset(ow_game_sim(game), 42u);
+        ow_game_restart(game, 42u);
         for (f = 0; f < 900; f++) {
             OW_ASSERT_EQ_INT(ow_game_step(game, 33u), 0);
         }
@@ -1993,8 +1993,9 @@ static void verify_one_real_mission(ow_game *game, const char *name,
 
         if (sim->mission.mission_start == 2) {
             /* Glider start (0x482FA4, 0x42EB52, 0x42EDAC). At seed 42 only
-             * three of the six glider starts are still in flight at 900. */
-            if (str_eq_ci(name, "ANUB03") || str_eq_ci(name, "DEAD03") || str_eq_ci(name, "rag05")) {
+             * four of the six glider starts are still in flight at 900. */
+            if (str_eq_ci(name, "ANUB03") || str_eq_ci(name, "DEAD03") || str_eq_ci(name, "rag05") ||
+                str_eq_ci(name, "anub3m")) {
                 OW_ASSERT_EQ_INT(sim->player.combat.glider_active, 1);
                 OW_ASSERT_EQ_INT(sim->player.grounded, 0);
             } else {

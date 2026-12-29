@@ -555,7 +555,7 @@ static void test_the_keys_that_a_menu_takes(void)
     g_keys[OW_DIK_W] = 0x80u;
     read_keys(game);
     OW_ASSERT_EQ_INT(g_left[OW_DIK_W], 0x80);
-    /* T opens the chat, and what is typed goes there while he walks on. */
+    /* T opens the chat, and the keys are not the game's while he walks on. What he writes comes by itself. */
     g_keys[OW_DIK_T] = 0x80u;
     read_keys(game);
     OW_ASSERT(g_left[OW_DIK_T] == 0 && g_left[OW_DIK_W] == 0x80);
@@ -564,13 +564,15 @@ static void test_the_keys_that_a_menu_takes(void)
     read_keys(game);
     read_keys(game);
     OW_ASSERT(g_left[OW_DIK_A] == 0 && g_left[OW_DIK_W] == 0x80);
+    ow_game_read_text(game, "Ab\b!\xE9");
     /* Return sends it, and is no key of the game's before it goes down again. */
     g_keys[OW_DIK_RETURN] = 0x80u;
     read_keys(game);
     read_keys(game);
     OW_ASSERT(g_left[OW_DIK_RETURN] == 0 && g_left[OW_DIK_A] == 0);
     n = ow_shell_get_chat(sh, chat, 4u);
-    OW_ASSERT(n > 0u && strcmp(chat[n - 1u].text, "a") == 0);
+    OW_ASSERT(n > 0u && strcmp(chat[n - 1u].text, "A!") == 0);
+    ow_game_read_text(game, "nobody listens");
     g_keys[OW_DIK_RETURN] = g_keys[OW_DIK_A] = 0u;
     read_keys(game);
     g_keys[OW_DIK_RETURN] = g_keys[OW_DIK_A] = 0x80u;
@@ -1026,17 +1028,36 @@ static void test_offscreen_gl3_mik01_all_modes(void)
         mouse.y = 355;
         OW_ASSERT_EQ_INT(ow_shell_handle_event(sh, game, &mouse), 1);
         OW_ASSERT_EQ_INT(ow_shell_get_screen(sh), OW_SHELL_ENLIST);
-        send_shell_key(sh, game, OW_DIK_W);
-        send_shell_key(sh, game, OW_DIK_S);
-        send_shell_key(sh, game, OW_DIK_BACK);
+        send_shell_key(sh, game, OW_DIK_W); /* neither goes up nor writes anything by itself */
         send_shell_key(sh, game, OW_DIK_2);
+        ow_game_read_text(game, "Ws\b2");
         OW_ASSERT(ow_shell_serialize_state_json(sh, state, sizeof state) > 0);
-        OW_ASSERT(strstr(state, "\"pilot\":\"w2\"") != NULL);
+        OW_ASSERT(strstr(state, "\"pilot\":\"W2\"") != NULL);
         OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_menu, -1, 640, 480, &r_menu), 0);
         OW_ASSERT(r_menu.non_black_pct > 25.0f);
         send_shell_key(sh, game, OW_DIK_ESCAPE);
         OW_ASSERT_EQ_INT(ow_shell_get_screen(sh), OW_SHELL_CAMPAIGN);
-        send_shell_key(sh, game, OW_DIK_ESCAPE);
+        /* The page for network games, in the middle of any picture: his name is at its upper left, and the way back below
+         * the list at the right. */
+        for (int mode = OW_VMODE_CLASSIC_D3D; mode <= OW_VMODE_ENHANCED; mode++) {
+            static const int AT[2][6] = {{640, 480, 60, 63, 500, 270}, {1280, 720, 240, 94, 930, 400}};
+            const int *p = AT[mode == OW_VMODE_ENHANCED];
+            OW_ASSERT_EQ_INT(ow_game_set_visual_mode(game, mode, p[0], p[1]), 0);
+            ow_shell_set_screen(sh, OW_SHELL_MP_ROOM);
+            OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_menu, -1, p[0], p[1], &r_menu), 0);
+            mouse.x = p[2];
+            mouse.y = p[3];
+            OW_ASSERT_EQ_INT(ow_shell_writes(sh), 0);
+            OW_ASSERT_EQ_INT(ow_shell_handle_event(sh, game, &mouse), 1);
+            OW_ASSERT_EQ_INT(ow_shell_writes(sh), 2);
+            OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_menu, -1, p[0], p[1], &r_menu), 0);
+            mouse.x = p[4];
+            mouse.y = p[5];
+            OW_ASSERT_EQ_INT(ow_shell_handle_event(sh, game, &mouse), 1);
+            OW_ASSERT_EQ_INT(ow_shell_get_screen(sh), OW_SHELL_MAIN_MENU);
+        }
+        OW_ASSERT_EQ_INT(ow_game_set_visual_mode(game, OW_VMODE_CLASSIC_D3D, 640, 480), 0);
+        ow_shell_set_screen(sh, OW_SHELL_MAIN_MENU);
         send_shell_key(sh, game, OW_DIK_DOWN);
         send_shell_key(sh, game, OW_DIK_RETURN);
         OW_ASSERT_EQ_INT(ow_shell_get_screen(sh), OW_SHELL_SKIRMISH);

@@ -130,7 +130,10 @@ class FormTests(unittest.TestCase):
                 modes.add(mode)
         self.assertEqual(missions, MISSIONS)
         self.assertEqual(modes, set(en.MODES) - {"ball"})
-        self.assertEqual((len(sizes), sum(sizes), min(sizes), max(sizes)), (22, 73, 2, 8))
+        self.assertEqual((len(sizes), sum(sizes), min(sizes), max(sizes)), (32, 108, 2, 8))
+        left = [one.name for one in eg.Small.read(text) if " leaves=1" in one.net]
+        self.assertEqual(len(left), 15)
+        self.assertEqual([name for name in left if name.endswith("_0")], ["host_flags_0", "host_ball_0", "host_victims_0"])
 
 
 @unittest.skipUnless(w32.uc and (GAME / "outwars.exe").is_file(), "needs unicorn and OW_TEST_GAME_DIR")
@@ -145,6 +148,20 @@ class GameTests(unittest.TestCase):
             self.assertEqual(len(trace.lines), 12)
             last = eg.Update.parse(trace.lines[-1])
             self.assertEqual(last.more["q"].split(",")[0], str(1 - who), "he has the other one")
+
+    def test_the_host_leaves(self):
+        """The others hear of it from DirectPlay, and the next one that he is the host now."""
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(en.main([str(GAME), folder, "rag2m", "--players", "3", "--updates", "12", "--seed", "5",
+                                      "--leave", "0@6", "--name", "left"]), 0)
+            traces = [eg.Trace.read(Path(folder, f"left_{who}.owtr")) for who in range(3)]
+        self.assertEqual([len(trace.lines) for trace in traces], [6, 12, 12])
+        self.assertEqual(["leaves" in trace.header for trace in traces], [True, False, False])
+        for who, news in ((1, ["0.0500", "1.0101"]), (2, ["0.0500"])):
+            heard = [m for line in traces[who].lines for m in eg.Update.parse(line).more.get("n", "").split(";")]
+            self.assertEqual([m for m in heard if m[1:] in (".0500", ".0101")], news)
+            self.assertEqual(len(eg.Update.parse(traces[who].lines[5]).more["q"].split(";")), 2)
+            self.assertEqual(len(eg.Update.parse(traces[who].lines[-1]).more["q"].split(";")), 1, "he is not there any more")
 
 
 if __name__ == "__main__":

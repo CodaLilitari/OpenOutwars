@@ -715,6 +715,21 @@ int ow_asset_default_config_dir(char *out_dir, size_t out_cap)
 #endif
 }
 
+int ow_asset_default_missions_dir(char *out_dir, size_t out_cap)
+{
+    static const char name[] = "/missions";
+    const int rc = ow_asset_default_config_dir(out_dir, out_cap);
+    size_t n;
+    if (rc != OW_ASSET_OK) return rc;
+    n = strlen(out_dir);
+    if (n + sizeof name > out_cap) {
+        out_dir[0] = '\0';
+        return OW_ASSET_ERR_IO;
+    }
+    memcpy(out_dir + n, name, sizeof name);
+    return OW_ASSET_OK;
+}
+
 int ow_asset_default_data_dir(char *out_dir, size_t out_cap)
 {
     const char *env;
@@ -847,6 +862,10 @@ int ow_asset_config_load(ow_asset_config *out_cfg)
             as_copy_str(out_cfg->music_dir, sizeof(out_cfg->music_dir), v);
         } else if (ow_vfs_stricmp(k, "callsign") == 0 && v[0] != '\0') {
             as_copy_str(out_cfg->callsign, sizeof(out_cfg->callsign), v);
+        } else if (ow_vfs_stricmp(k, "lobby_url") == 0) {
+            as_copy_str(out_cfg->lobby_url, sizeof(out_cfg->lobby_url), v);
+        } else if (ow_vfs_stricmp(k, "address") == 0) {
+            as_copy_str(out_cfg->net_address, sizeof(out_cfg->net_address), v);
         } else if (ow_vfs_stricmp(k, "visual_mode") == 0) {
             out_cfg->visual_mode = (int32_t)strtol(v, NULL, 10);
         } else if (ow_vfs_stricmp(k, "width") == 0) {
@@ -967,6 +986,10 @@ int ow_asset_config_save(const ow_asset_config *cfg)
             "height=%d\n"
             "audio_muted=%d\n"
             "\n"
+            "[network]\n"
+            "lobby_url=%s\n"
+            "address=%s\n"
+            "\n"
             "[controls]\n"
             "mouse_x=%d\n"
             "mouse_y=%d\n"
@@ -986,6 +1009,8 @@ int ow_asset_config_save(const ow_asset_config *cfg)
             (int)cfg->width,
             (int)cfg->height,
             cfg->audio_muted ? 1 : 0,
+            cfg->lobby_url,
+            cfg->net_address,
             (int)cfg->mouse_x,
             (int)cfg->mouse_y,
             cfg->letters_aim ? 1 : 0,

@@ -185,7 +185,13 @@ async function main() {
   const netRc = mod.ccall('ow_wasm_net_connect', 'number', ['string', 'string', 'string'],
                           ['http://127.0.0.1:27916', 'Vespera', '']);
   assert(netRc === -3 || netRc === -1, `unexpected headless netRc=${netRc}`);
-  assert(mod._ow_wasm_net_is_connected() === 0, 'expected net_is_connected === 0 when unconnected');
+  const net = JSON.parse(mod.UTF8ToString(mod._ow_wasm_net_json()));
+  assert(net.session && net.session.role === 'offline' && net.session.state === 'none',
+    `expected no session, got ${JSON.stringify(net)}`);
+  assert(mod._ow_wasm_net_ready(1) === -2, 'nobody can be ready without a room');
+  assert(mod.ccall('ow_wasm_net_say', 'number', ['string', 'number'], ['Hello', 0]) === -2, 'nor talk');
+  assert(mod.ccall('ow_wasm_write', 'number', ['string'], ['x']) === 0, 'nor write where there are no menus');
+  mod._ow_wasm_net_disconnect();
 
   /* 2. Real GOG Mik01 test in WASM MEMFS (strictly read-only!) */
   const gameDir = process.env.OW_TEST_GAME_DIR;

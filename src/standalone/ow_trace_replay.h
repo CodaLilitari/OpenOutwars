@@ -134,6 +134,7 @@ typedef struct ow_trace_file {
     /* A network game (net=, wings=, players=) */
     int32_t         has_net;
     int32_t         net_delay;    /* after so many updates a message arrives */
+    int32_t         net_leaves;   /* and after his last one he leaves, which the others hear of */
     uint32_t        net_clock;    /* microseconds of the machine's own clock in the first update, */
     uint32_t        net_pictures; /* and the frames until then, for the players have waited for one another */
     struct {

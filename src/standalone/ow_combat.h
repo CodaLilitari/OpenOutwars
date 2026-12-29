@@ -64,10 +64,8 @@ extern "C" {
 #define OW_COMBAT_ANTI_JUMP_TICKS    0x3C   /* 60 ticks */
 #define OW_COMBAT_NAPALM_RADIUS      0x1E0  /* 480 world units */
 #define OW_COMBAT_NAPALM_TIME        1200.0f /* 60ths of a second */
-#define OW_COMBAT_CTF_PICKUP_RADIUS  0xAFA  /* 2810 world units */
-#define OW_COMBAT_MP_RESPAWN_TICKS   10
-#define OW_COMBAT_MP_RESPAWN_WAIT_MS 2000   /* 0x7D0 */
-#define OW_COMBAT_SP_RESPAWN_TICKS   500
+#define OW_COMBAT_DOWN_TICKS         500    /* so long he lies there before the mission is over, */
+#define OW_COMBAT_MP_DOWN_TICKS      10     /* and so long before he has lost, in a network game */
 
 /* ---------------------------------------------------------------------------
  * Suit & Weapon Enums
@@ -111,7 +109,7 @@ typedef enum ow_weapon_id {
 enum {
     OW_DMG_MODE_FLARE     = -1,
     OW_DMG_MODE_ECM       = -2,
-    OW_DMG_MODE_OUTBALL   = -3,
+    OW_DMG_MODE_OUTBALL   = -3, /* the sixth game's, which nobody can play (docs/network-games.md) */
     OW_DMG_MODE_ANTI_JUMP = -4
 };
 
@@ -185,14 +183,6 @@ typedef struct ow_napalm_pool {
 typedef struct ow_combat_state {
     ow_napalm_pool napalm[OW_COMBAT_MAX_NAPALM];
     uint32_t       active_napalm_count;
-    int32_t        assassin_target_slot;
-    int32_t        ctf_base_pos[2][3];
-    int32_t        has_ctf_bases;
-    int32_t        rugby_goal_pos[2][3];
-    int32_t        has_rugby_goals;
-    int32_t        outball_carrier_slot;
-    int32_t        outball_pos[3];
-    int32_t        outball_active;
 } ow_combat_state;
 
 /* ---------------------------------------------------------------------------
@@ -221,14 +211,14 @@ int  ow_combat_init(ow_sim *sim);
 void ow_combat_shutdown(ow_sim *sim);
 void ow_combat_reset(ow_sim *sim);
 
-/* Step Stage 2 combat, suit movement, jetpack/glider, projectiles, fires,
- * pickups, and MP rules.
+/* Step Stage 2 combat, suit movement, jetpack/glider, projectiles, fires
+ * and pickups.
  * Returns 1 if Stage 2 combat stepped the simulation, 0 if running in stub/legacy mode. */
 int  ow_combat_step(ow_sim *sim, uint32_t dt_ms);
 int  ow_combat_step_exact(ow_sim *sim, uint32_t dt_ms);
 /* Exact 0x433F70 split phases:
  *   Phase A (pre-player): pickups (0x46E01C), shots and fires (0x4A9888)
- *   Phase B+C (player):   glider toggle (0x30), player body (0x428980), weapons, MP rules */
+ *   Phase B+C (player):   glider toggle (0x30), player body (0x428980), weapons */
 int  ow_combat_step_world_pre(ow_sim *sim, uint32_t dt_ms);
 int  ow_combat_step_players(ow_sim *sim, uint32_t dt_ms);
 
@@ -279,15 +269,6 @@ int  ow_combat_pickup_check(ow_sim *sim, int player_slot);
 
 /* Give a player an item (player_give_item, 0x473B9C). Returns 1 when he can use it. */
 int  ow_combat_give_item(ow_sim *sim, int player_slot, int32_t item);
-
-/* Advance multiplayer mode rules (FFA, Assassin, Smear, Team War, CTF, Rugby) & respawns. */
-void ow_combat_mp_rules_step(ow_sim *sim, uint32_t dt_ms);
-
-/* Force respawn of a dead player slot at a valid spawn point. */
-void ow_combat_respawn_player(ow_sim *sim, int player_slot);
-
-/* Same reset with an authoritative spawn point, including on a client. */
-void ow_combat_respawn_at(ow_sim *sim, int player_slot, const int32_t spawn_pos[3]);
 
 /* ---- for a network game by the original's rules (ow_peers.h) ---- */
 

@@ -28,7 +28,7 @@ void ow_picture_reset(ow_sim *sim)
     ow_anim_model_close(&p->level);
     for (i = 0u; i < p->model_count; i++) ow_anim_model_close(&p->models[i]);
     memset(p, 0, sizeof *p);
-    memset(sim->pilot_picture, 0, sizeof sim->pilot_picture);
+    memset(sim->pilot_shown, 0, sizeof sim->pilot_shown);
     ow_panel_reset(&p->panel);
     p->scene = scene;
     p->missions = missions + 1u;
@@ -155,87 +155,6 @@ static void picture_player(ow_sim *sim, ow_sim_player *player, const ow_dpc_scen
     if (shadow) picture_shadow(sim, view, model, body);
 }
 
-/* A snapshot has the interpolated position and pilot angles. Its position
- * is already in world space. Do not run the player's controls a second time. */
-static int16_t picture_angle(float degrees)
-{
-    return isfinite(degrees) ? (int16_t)lround(fmod((double)degrees, 360.0) * (4096.0 / 360.0)) : 0;
-}
-
-static void picture_snapshot(ow_body_state *body, const ow_sim_remote_player *rp)
-{
-    memset(body, 0, sizeof *body);
-    memcpy(body->figure, rp->pos, sizeof body->figure);
-    body->angles[0] = picture_angle(-rp->pitch_deg);
-    body->angles[2] = picture_angle(rp->yaw_deg);
-    ow_col_angles_to_matrix(body->angles, body->obj_rot);
-    body->glider_active = (uint8_t)(rp->combat.glider_active != 0);
-    body->glider_anim_cnt = body->glider_active ? 8 : 0;
-    body->ground_z = rp->grounded && rp->pos[2] >= INT32_MIN + OW_COL_FEET_CLEARANCE
-                   ? rp->pos[2] - OW_COL_FEET_CLEARANCE : OW_COL_NO_GROUND_Z;
-    if (rp->combat.body.posture_rate > 0 && rp->combat.body.posture < 14u) {
-        body->posture = rp->combat.body.posture;
-        body->jet_active = rp->combat.body.jet_active;
-    } else if (body->glider_active) body->posture = 13u;
-    else if (!rp->grounded) body->posture = 11u;
-    else if (fabsf(rp->vel[0]) > fabsf(rp->vel[1])) body->posture = rp->vel[0] < 0 ? 6u : 7u;
-    else if (rp->vel[1] != 0.0f) body->posture = rp->vel[1] < 0 ? 5u : 4u;
-}
-
-/* The original changes a network pilot's clip at 0x46773D and advances it
- * at 0x4713E9. On the host the body already carries its exact motion clock.
- * On a client keep a separate clock per remote slot. */
-static void picture_pilots(ow_sim *sim, const ow_anim_view *view)
-{
-    const int32_t dt = sim->clock.dt_ticks > 0 ? sim->clock.dt_ticks : 2;
-    uint32_t i;
-    for (i = 0; i < OW_SIM_MAX_PLAYERS; i++) {
-        ow_sim_remote_player *rp = &sim->players[i];
-        ow_pilot_picture *pilot = &sim->pilot_picture[i];
-        const int local = (int32_t)i == sim->local_player_slot;
-        ow_player_combat_ext *combat = local ? &sim->player.combat : &rp->combat;
-        const int female = combat->gender != 0;
-        const ow_mc_motion *motions = sim->suit_motion[female];
-        const ow_dpc_scene *suit;
-        ow_body_state received, *body = &combat->body;
-        const int snapshot = !local && (sim->mp_client || !body->initialized);
-        int clip;
-        if ((!local && (!rp->active || !rp->alive || rp->hp <= 0)) ||
-            (uint32_t)combat->suit_class >= OW_SIM_SUIT_CLASSES) {
-            pilot->suit = NULL;
-            continue;
-        }
-        suit = sim->mp_suits[combat->suit_class][female];
-        if (!suit) continue;
-        if (snapshot) {
-            picture_snapshot(&received, rp);
-            body = &received;
-        }
-        clip = body->posture;
-        if (pilot->suit != suit) {
-            memset(pilot, 0, sizeof *pilot);
-            pilot->suit = suit;
-        } else if (pilot->clip != clip) {
-            pilot->time = -ow_body_motion_delay(clip);
-        }
-        pilot->clip = clip;
-        if (motions && clip < 30 && motions[clip].frame_count) {
-            int rate = snapshot ? (clip == 6 || clip == 7 ? 11 : 8) : body->posture_rate;
-            int32_t time = snapshot ? pilot->time : body->posture_time - dt;
-            if (rate > 0 && rate <= 16)
-                pilot->time = ow_body_motion_pose(&pilot->pose, &motions[clip], clip, time, rate) + dt;
-        }
-        if (local) {
-            picture_player(sim, &sim->player, suit, view, &pilot->pose);
-        } else if (!body->hidden) {
-            ow_anim_model *model = ow_picture_model(sim, suit);
-            if (model == NULL) continue;
-            picture_figure(sim, view, model, body, &pilot->pose, rp->hp < rp->max_hp / 2, combat->flash, 0);
-            if (body->ground_z != OW_COL_NO_GROUND_Z) picture_shadow(sim, view, model, body);
-        }
-    }
-}
-
 /* The players of a network game, and then the flags or the ball, the last of the mission's list first:
  * whatever has come last into the world is drawn first (0x4CC82C). */
 static void picture_peers(ow_sim *sim, const ow_anim_view *view)
@@ -245,11 +164,10 @@ static void picture_peers(ow_sim *sim, const ow_anim_view *view)
     for (k = 0; k < (int)OW_SIM_MAX_PLAYERS; k++) {
         const int slot = ow_ai_pilot_turn(sim, k);
         ow_sim_remote_player *rp = &sim->players[slot];
-        ow_pilot_picture *pilot = &sim->pilot_picture[slot];
         const int own = slot == sim->local_player_slot, shown = ow_ai_pilot_shown(sim, slot);
-        const int shadow = pilot->figure || (own && rp->combat.body.dead != 0u);
+        const int shadow = sim->pilot_shown[slot] || (own && rp->combat.body.dead != 0u);
         ow_anim_model *model;
-        pilot->figure = shown;
+        sim->pilot_shown[slot] = (uint8_t)shown;
         if ((uint32_t)rp->combat.suit_class >= OW_SIM_SUIT_CLASSES) continue;
         model = ow_picture_model(sim, sim->mp_suits[rp->combat.suit_class][rp->combat.gender != 0]);
         if (model == NULL) continue;
@@ -391,7 +309,6 @@ void ow_picture_step(ow_sim *sim)
     ow_ai_picture(sim, &view, picture_clock(sim));
     ow_looks_collect(sim, &view, picture_clock(sim));
     if (sim->peers != NULL) picture_peers(sim, &view);
-    else if (sim->mission.multiplayer) picture_pilots(sim, &view);
     else picture_player(sim, &sim->player, sim->suit_model[sim->player.combat.gender != 0], &view,
                         ow_ai_player_pose(sim));
     picture_marks(sim, &view);

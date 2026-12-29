@@ -22,7 +22,9 @@
 #include "standalone/ow_picture.h"
 #include "standalone/ow_sounds.h"
 
+#include <ctype.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* What points are for, which is told along with them */
@@ -58,6 +60,52 @@ static int rules_come_back(const ow_peers *ps)
 static void rules_voice(ow_sim *sim, int32_t line)
 {
     ow_sound_voice(sim, OW_NETWORK_LINES + line);
+}
+
+/* 0x457590: a clip that there is not is the first one instead */
+static void rules_taunt(ow_sim *sim, int32_t clip, int woman)
+{
+    ow_sound_voice(sim, OW_TAUNT_LINES + (woman ? 100 : 0) + (clip > 0 && clip < 0x30 ? clip : 1));
+}
+
+void ow_peers_taunts(ow_sim *sim, int which)
+{
+    ow_peers *ps = sim != NULL ? sim->peers : NULL;
+    int woman;
+    if (ps == NULL || which < 0 || which >= OW_PEER_TAUNTS) return;
+    woman = OW_PEER_LOOKS_WOMAN(ps->set.looks[ps->set.own]);
+    peers_send(ps, PEER_TAUNT, sim->taunts[woman][which], woman, 0, 0);
+    rules_taunt(sim, sim->taunts[woman][which], woman);
+}
+
+/* A word of the file, without the comments, or 0 at its end */
+static int taunts_word(const char **text, char *word, size_t cap)
+{
+    const char *p = *text;
+    size_t n = 0u;
+    while (*p != '\0' && (isspace((unsigned char)*p) || *p == ';')) {
+        if (*p == ';') p += strcspn(p, "\r\n");
+        else p++;
+    }
+    for (; *p != '\0' && *p != ';' && !isspace((unsigned char)*p); p++)
+        if (n + 1u < cap) word[n++] = (char)toupper((unsigned char)*p);
+    word[n] = '\0';
+    *text   = p;
+    return n > 0u;
+}
+
+void ow_peers_read_taunts(const char *text, int32_t clips[2][OW_PEER_TAUNTS])
+{
+    char word[32];
+    int k;
+    for (k = 0; k < OW_PEER_TAUNTS; k++) clips[0][k] = clips[1][k] = k;
+    while (text != NULL && taunts_word(&text, word, sizeof word) && strcmp(word, "END") != 0) {
+        const int woman = strncmp(word, "JETT_T", 6u) == 0;
+        const int digit = word[6] - '0';
+        if ((!woman && strncmp(word, "JUDD_T", 6u) != 0) || digit < 0 || digit > 9 || word[7] != '\0') continue;
+        if (!taunts_word(&text, word, sizeof word)) return;
+        clips[woman][digit] = (int32_t)strtol(word, NULL, 10);
+    }
 }
 
 /* A line of owres.dll about a team, or about two of them */
@@ -329,6 +377,32 @@ int32_t ow_peers_team_score(const ow_sim *sim, int side)
     return sum;
 }
 
+void ow_peers_points(const ow_sim *sim, int slot, ow_peer_points *out)
+{
+    const ow_peers *ps = sim->peers;
+    out->goals  = ps->points[slot];
+    out->kills  = score_sum(sim, ps->kills[slot], slot);
+    out->damage = score_sum(sim, ps->damage[slot], slot);
+    out->score  = ow_peers_score(sim, slot);
+}
+
+/* 0x437054, 0x4370E8, 0x437120. The original works out what a team has done to the other one in a game for the flags,
+ * too, but forgets to add it up (0x437167). */
+void ow_peers_team_points(const ow_sim *sim, int side, ow_peer_points *out)
+{
+    int i;
+    memset(out, 0, sizeof *out);
+    for (i = 0; i < OW_PEERS; i++) {
+        ow_peer_points his;
+        if (sim->players[i].combat.team != side) continue;
+        ow_peers_points(sim, i, &his);
+        peers_add(&out->goals, his.goals);
+        peers_add(&out->kills, his.kills);
+        if (sim->peers->set.mode != OW_MP_MODE_CTF) peers_add(&out->damage, his.damage);
+    }
+    out->score = ow_peers_team_score(sim, side);
+}
+
 int ow_peers_leads(const ow_sim *sim, int slot)
 {
     const int32_t his = peers_is_there(sim, slot) ? ow_peers_score(sim, slot) : 0;
@@ -509,26 +583,36 @@ void ow_peers_touches(ow_sim *sim, int slot, int k)
     }
 }
 
-void ow_peers_drops(ow_sim *sim)
+/* 0x45680C, 0x456DE8 */
+static void things_drop(ow_sim *sim, int slot)
 {
     ow_peers *ps = sim->peers;
-    const int own = ps->set.own;
-    const ow_sim_remote_player *rp = &sim->players[own];
+    const ow_sim_remote_player *rp = &sim->players[slot];
     const ow_body_state *b = &rp->combat.body;
     const int air = b->airborne != 0u;
     int k;
     for (k = 0; k < OW_PEER_THINGS; k++) {
         ow_peer_thing *t = &ps->thing[k];
         int32_t at[3];
-        if (!t->has[own] || ps->set.mode != (k == OW_PEER_BALL ? OW_MP_MODE_SMEAR_CYBORG : OW_MP_MODE_CTF)) continue;
+        if (!t->has[slot] || ps->set.mode != (k == OW_PEER_BALL ? OW_MP_MODE_SMEAR_CYBORG : OW_MP_MODE_CTF)) continue;
         /* a flag where he has carried it, and the ball where he is himself, but both on the ground or as high as he is */
         memcpy(at, k == OW_PEER_BALL ? rp->pos : t->at, sizeof at);
         at[2] = air ? rp->pos[2] : b->ground_z + (k == OW_PEER_BALL ? 5 : 0);
-        things_free(ps, k, own);
+        things_free(ps, k, slot);
         things_put(ps, k, at, air);
-        if (k == OW_PEER_BALL) peers_send(ps, PEER_BALL_FALLS, own, at[0], at[1], at[2]);
+        if (k == OW_PEER_BALL) peers_send(ps, PEER_BALL_FALLS, slot, at[0], at[1], at[2]);
         else peers_send(ps, PEER_FLAG_FALLS, (air ? 2 : 0) + k, at[0], at[1], at[2]);
     }
+}
+
+void ow_peers_drops(ow_sim *sim)
+{
+    things_drop(sim, sim->peers->set.own);
+}
+
+void peers_rules_gone(ow_sim *sim, int slot)
+{
+    things_drop(sim, slot);
 }
 
 void ow_peers_leaves(ow_sim *sim)
@@ -698,7 +782,7 @@ void peers_rules_event(ow_sim *sim, int slot, uint8_t sort, const int32_t v[4])
         things_put(ps, OW_PEER_BALL, v + 1, sim->players[v[0]].combat.body.airborne != 0u);
         break;
     case PEER_TAUNT:
-        ow_sound_voice(sim, OW_TAUNT_LINES + (v[1] == 1 ? 100 : 0) + (v[0] > 0 && v[0] < 0x30 ? v[0] : 1));
+        rules_taunt(sim, v[0], v[1] == 1);
         break;
     default:
         break;
@@ -710,7 +794,7 @@ void peers_rules_event(ow_sim *sim, int slot, uint8_t sort, const int32_t v[4])
 void peers_rules_begin(ow_sim *sim)
 {
     ow_peers *ps = sim->peers;
-    const int32_t minutes = (int32_t)(ps->set.rules >> 8 & 0xFFu);
+    const int32_t minutes = (int32_t)(ps->set.rules >> OW_PEER_RULE_MINUTES & 0xFFu);
     int i;
     for (i = 0; i < OW_PEERS; i++) {
         ps->victim[i] = ps->set.has_victims ? ps->set.victim[i] : -1;
@@ -870,7 +954,7 @@ static void rules_limits(ow_sim *sim)
 {
     ow_peers *ps = sim->peers;
     const int own = ps->set.own, mode = ps->set.mode;
-    const int32_t most = (int32_t)(ps->set.rules >> 16 & 0x7FFu) * 10; /* 0x455790 */
+    const int32_t most = (int32_t)(ps->set.rules >> OW_PEER_RULE_POINTS & 0x7FFu) * 10; /* 0x455790 */
     char points[12];
     int i;
     if (ps->limit_us > 0 && ps->over[own] == 0 && sim->countdown_remaining_us < 1000000) { /* 0x4347AC */

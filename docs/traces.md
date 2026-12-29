@@ -203,6 +203,7 @@ The fourth section holds any of `r=`, `c=`, `e=`, `p=`, `v=`, `s=`, `f=` and `m=
 | `players=<hex>;<hex>...` | what each has put on, from slot 0 on, who is the host |
 | `waits=<ticks>[,<hex>];...` | the pictures of the waiting: how far each goes on, and the random numbers for it |
 | `victims=<slot>,...` | with Assassin, whom each is after at the beginning, or -1 |
+| `leaves=1` | after his last update he leaves the game, and the others hear of it |
 
 and these fields at the end of each line:
 
@@ -287,7 +288,7 @@ All eight come out the same in every field, on all 6,882 updates. An earlier run
 | `near.txt` | 13 | begins beside each boss and others that he hardly meets otherwise: a dropship that brings a squad, spawns, a hopper, assassins that get hold of him; takes every item there is; and falls to his death |
 | `special.txt` | 47 | goes through doors, those too that a [moving part](reverse-engineering.md#parts-that-move-by-themselves) of the level opens, tries the locks with and without the key, rides on the lift, throws napalm, has a script play each of its effects and switch what there is to switch in a level, is joined by La Diabla, shoots his own squad until it turns on him, dies on his wings, and comes to where something is to be heard that only one level has: thunder, comets, the calls of Oasis06, dishes, generators, water, shredders that run, crafts that come by, and structures that burst |
 
-`network.txt` has 22 whole [network games](network-games.md#the-check) in it, of two to eight players: all eleven network missions, and each kind of game that can be played. Of the numbers above only the hash of each line and of the sounds is there, with a line for the net's keys, for `tests/phase4/test_network_games.c` lets the random numbers run free. `python3 tools/emulate_network.py small OUT.txt NAME_0.owtr NAME_1.owtr ...` writes one.
+`network.txt` has 32 whole [network games](network-games.md#the-check) in it, of two to eight players: all eleven network missions, and each kind of game that can be played. Of the numbers above only the hash of each line and of the sounds is there, with a line for the net's keys, for `tests/phase4/test_network_games.c` lets the random numbers run free. `python3 tools/emulate_network.py small OUT.txt NAME_0.owtr NAME_1.owtr ...` writes one.
 
 `tests/phase4/test_recordings.c` plays the others in the engine and compares every line, what is heard and the music, 94,065 updates. It plays `fight.txt` and `wild.txt` with less detail as well, 23,780 updates more. At 182 moments of these two it compares the picture, and [the polygons for a card](renderer.md#the-same-scene-on-a-graphics-card). All of that takes about a minute. `OW_RECORDINGS=Jug01,door` plays only those with one of these in their names. Without `OW_TEST_GAME_DIR` it checks only that the files make sense.
 

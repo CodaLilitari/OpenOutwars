@@ -215,6 +215,7 @@ jobs:
       - name: Run Node.js WASM Smoke Test & Web JS Syntax Checks
         run: |
           for f in web/*.js; do node --check "$f"; done
+          node tests/phase4/test_page_net.mjs
           node tests/phase4/test_wasm_smoke.js build-wasm/openoutwars.js
 
   rust-workspace:

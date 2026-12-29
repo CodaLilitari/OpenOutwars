@@ -44,7 +44,6 @@ extern "C" {
 #define OW_SIM_SUIT_CLASSES       5u
 #define OW_SIM_PLAYER_AREAS       24u /* 0xA026A2 list cap in player_spawn_finalize (0x482940) */
 #define OW_SIM_MAX_WEAPON_SLOTS   6u
-#define OW_SIM_MAX_CTF_FLAGS      2u
 #define OW_SIM_MAX_AUDIO_EVENTS   256u
 #define OW_SIM_MAX_FX_EVENTS      64u
 
@@ -125,32 +124,15 @@ typedef enum ow_sim_physics_mode {
     OW_SIM_PHYSICS_PARITY = 1
 } ow_sim_physics_mode;
 
-/* Multiplayer game modes matching .MIS game_type (0..5). */
+/* What a network game is about: the .mis file's game_type */
 typedef enum ow_mp_mode {
     OW_MP_MODE_FFA          = 0,
     OW_MP_MODE_ASSASSIN     = 1,
     OW_MP_MODE_SMEAR_CYBORG = 2,
     OW_MP_MODE_TEAM_WAR     = 3,
     OW_MP_MODE_CTF          = 4,
-    OW_MP_MODE_RUGBY        = 5
+    OW_MP_MODE_RUGBY        = 5 /* nobody can play this one: it needs goals, and no level has any */
 } ow_mp_mode;
-
-/* CTF flag / carrier state */
-typedef enum ow_flag_carrier_state {
-    OW_FLAG_AT_BASE = 0,
-    OW_FLAG_CARRIED = 1,
-    OW_FLAG_DROPPED = 2
-} ow_flag_carrier_state;
-
-typedef struct ow_flag_state {
-    int32_t active;
-    int32_t team;          /* 0 = blue (2810 / base 0xC21), 1 = red (2811 / base 0xC22) */
-    int32_t state;         /* ow_flag_carrier_state */
-    int32_t carrier_slot;  /* -1 if not carried, else 0..7 */
-    int32_t home_pos[3];
-    int32_t pos[3];
-    int32_t drop_timer_ms;
-} ow_flag_state;
 
 /* What a missile or a seeker flies at. The original has a pointer to a
  * position there, which it keeps whatever becomes of the owner. */
@@ -192,13 +174,11 @@ typedef struct ow_player_combat_ext {
     int32_t sensor_shield_ticks; /* item 2640 (0x2A30 = 10800t) */
     int32_t cloak_ticks;         /* item 2630 (0x1C20 = 7200t) */
     int32_t anti_jump_burn_ticks;/* disruptor disable timer (0x3C = 60t) */
-    int32_t respawn_ticks;       /* 0 = alive; >0 = pending respawn */
-    int32_t respawn_wait_ms;     /* 2000ms MP respawn lock */
+    int32_t down_ticks;          /* he is dead, and so long it goes on before the mission is over */
     ow_lock lock;                /* whom he has as his target, by the place in combat_lock_list, */
     ow_aim  target;              /* and who and where that is, or OW_AIM_NOTHING */
     int32_t target_in_range;     /* the weapon in use reaches there: the reticle is red */
-    int32_t carrying_flag_team;  /* -1 = none, 0 = blue, 1 = red, 2 = cyball/outball */
-    int32_t team;                /* 0 = blue/alpha, 1 = red/beta */
+    int32_t team;                /* 0 = blue, 1 = red */
     int32_t score;
     int32_t kills;
     int32_t deaths;
@@ -314,8 +294,6 @@ typedef struct ow_sim_player {
 
 typedef struct ow_sim_remote_player {
     int32_t              active;
-    uint32_t             peer_id;
-    char                 callsign[64];
     int32_t              alive;
     int32_t              pos[3];
     float                pos_frac[3];
@@ -332,7 +310,6 @@ typedef struct ow_sim_remote_player {
     int32_t              jet_fuel;
     int32_t              fire_cooldown_ms;
     ow_sim_input         last_input;
-    uint32_t             last_input_seq;
     ow_player_combat_ext combat;
 } ow_sim_remote_player;
 
@@ -379,7 +356,6 @@ typedef struct ow_sim_pickup {
     int32_t collision_range;
     int32_t pos[3];
     int32_t active;
-    int32_t respawn_ms;
     int32_t hidden;   /* +0x91: set by a negative visible range (pickup_create
                        * 0x46DDA8), cleared when a structure nearby is destroyed */
 } ow_sim_pickup;
@@ -412,15 +388,6 @@ typedef struct ow_sim_projectile {
     int32_t ttl_ms;            /* these two only where ow_combat.c is not built in */
     float   pos_frac[3];
 } ow_sim_projectile;
-
-/* Two players may use the very same suit file at different moments
- * in a motion. Only the skeleton, never the on-disk model, is per slot. */
-typedef struct ow_pilot_picture {
-    const ow_dpc_scene *suit;
-    ow_motion_pose      pose;
-    int32_t             clip, time;
-    int                 figure; /* he was to be seen in the last picture, which is what his shadow goes by */
-} ow_pilot_picture;
 
 /* An end of the mission that is still so many ticks away */
 #define OW_SIM_MAX_ENDS 4
@@ -509,18 +476,9 @@ typedef struct ow_sim {
 
     /* Stage 2 additive simulation state (zero breaking changes to Phase 4 fields above) */
     int32_t              physics_mode; /* ow_sim_physics_mode */
-    uint8_t              mp_mode;      /* ow_mp_mode (0..5) */
-    uint8_t              mp_client;    /* host supplies remote motion and respawns */
+    uint8_t              mp_mode;      /* ow_mp_mode, in a network game */
     int32_t              local_player_slot; /* 0..7 (default 0) */
-    int32_t              mp_score_limit;
-    int32_t              mp_team_scores[2];
-    int32_t              mp_match_over;
-    int32_t              mp_winner_slot;
     ow_sim_remote_player players[OW_SIM_MAX_PLAYERS];
-    ow_flag_state        ctf_flags[OW_SIM_MAX_CTF_FLAGS]; /* Note: mission flags[] is above */
-    int32_t              cyball_active;
-    int32_t              cyball_carrier_slot;
-    int32_t              cyball_pos[3];
 
     uint32_t             audio_event_count;
     ow_sim_audio_event   audio_events[OW_SIM_MAX_AUDIO_EVENTS];
@@ -541,8 +499,9 @@ typedef struct ow_sim {
 
     void                *combat_ctx;   /* owned by ow_combat */
     void                *ai_ctx;       /* owned by ow_ai */
-    void                *net_ctx;      /* optional back-pointer to ow_net_session */
     ow_peers            *peers;        /* a network game by the original's rules, or NULL (ow_peers.h) */
+    int32_t              taunts[2][OW_PEER_TAUNTS]; /* what one can shout there: which clip of a man's, and of a woman's */
+    uint32_t             taunt_keys;   /* a bit for each of these keys that is still down */
     const ow_pe_string_table *res_strings; /* optional non-owning owres.dll string table */
 
     /* The network roster can change suit and gender during a mission.
@@ -550,7 +509,7 @@ typedef struct ow_sim {
     const ow_dpc_scene *mp_suits[OW_SIM_SUIT_CLASSES][2];
     int32_t             mp_suit_radius[OW_SIM_SUIT_CLASSES][2]; /* their bounds, for the shots */
     const ow_dpc_scene *thing_model[3]; /* the blue flag, the red one and the ball (2810, 2811, 2802) */
-    ow_pilot_picture    pilot_picture[OW_SIM_MAX_PLAYERS];
+    uint8_t             pilot_shown[OW_SIM_MAX_PLAYERS]; /* he was to be seen in the last picture. His shadow goes by that. */
 } ow_sim;
 
 /* Lifecycle */

@@ -57,7 +57,7 @@
 #include "standalone/ow_ai.h"
 #include "standalone/ow_campaign.h"
 #include "standalone/ow_combat.h"
-#include "standalone/ow_net_proto.h"
+#include "standalone/ow_net_session.h"
 #include "standalone/ow_render_scene.h"
 #include "standalone/ow_shell.h"
 
@@ -235,21 +235,6 @@ int ow_combat_pickup_check(ow_sim *sim, int player_slot)
 {
     (void)sim; (void)player_slot;
     return 0;
-}
-
-void ow_combat_mp_rules_step(ow_sim *sim, uint32_t dt_ms)
-{
-    (void)sim; (void)dt_ms;
-}
-
-void ow_combat_respawn_player(ow_sim *sim, int player_slot)
-{
-    (void)sim; (void)player_slot;
-}
-
-void ow_combat_respawn_at(ow_sim *sim, int player_slot, const int32_t spawn_pos[3])
-{
-    (void)sim; (void)player_slot; (void)spawn_pos;
 }
 
 const ow_combat_state *ow_combat_get_state(const ow_sim *sim)
@@ -886,6 +871,12 @@ ow_shell_screen ow_shell_get_screen(const ow_shell *shell)
     return OW_SHELL_IN_GAME;
 }
 
+int ow_shell_writes(const ow_shell *shell)
+{
+    (void)shell;
+    return 0;
+}
+
 int ow_shell_get_presentation(const ow_shell *shell, ow_shell_presentation *out)
 {
     (void)shell;
@@ -937,9 +928,21 @@ int ow_shell_render(ow_shell *shell, struct ow_game *game,
 }
 
 void ow_shell_push_chat(ow_shell *shell, const char *sender,
-                        const char *text, int is_system)
+                        const char *text, int kind)
 {
-    (void)shell; (void)sender; (void)text; (void)is_system;
+    (void)shell; (void)sender; (void)text; (void)kind;
+}
+
+const char *ow_shell_draft(const ow_shell *shell, int *to_team)
+{
+    (void)shell; (void)to_team;
+    return NULL;
+}
+
+int ow_shell_shows_points(const ow_shell *shell)
+{
+    (void)shell;
+    return 0;
 }
 
 uint32_t ow_shell_get_chat(const ow_shell *shell, ow_shell_chat_line *out_lines,
@@ -1019,256 +1022,16 @@ int ow_hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
 #endif /* !OW_STAGE2_HAVE_RENDER_SHELL */
 
 /* ===========================================================================
- * 4. OWP2 Multiplayer Protocol, Session & Lobby Stubs (!OW_STAGE2_HAVE_MP_PROTO)
+ * 4. Network games: the lobby and the waiting room (!OW_STAGE2_HAVE_MP_PROTO), and the
+ *    session also where there is no network at all (OW_STANDALONE_HAVE_NET = 0)
  * =========================================================================== */
 #if !defined(OW_STAGE2_HAVE_MP_PROTO) || !OW_STAGE2_HAVE_MP_PROTO
 
-int ow_net_proto_peek_header(const uint8_t *buf, size_t len, ow_net_hdr *out_hdr)
-{
-    (void)buf; (void)len;
-    if (out_hdr != NULL) memset(out_hdr, 0, sizeof(*out_hdr));
-    return -1;
-}
-
-int ow_net_proto_pack_hello(const ow_msg_hello *msg, uint32_t seq,
-                            uint8_t *out, size_t cap, size_t *out_len)
-{
-    (void)msg; (void)seq; (void)out; (void)cap;
-    if (out_len != NULL) *out_len = 0u;
-    return -1;
-}
-
-int ow_net_proto_unpack_hello(const uint8_t *buf, size_t len,
-                              ow_msg_hello *out, uint32_t *out_seq)
-{
-    (void)buf; (void)len;
-    if (out != NULL) memset(out, 0, sizeof(*out));
-    if (out_seq != NULL) *out_seq = 0u;
-    return -1;
-}
-
-int ow_net_proto_pack_welcome(const ow_msg_welcome *msg, uint32_t seq,
-                              uint8_t *out, size_t cap, size_t *out_len)
-{
-    (void)msg; (void)seq; (void)out; (void)cap;
-    if (out_len != NULL) *out_len = 0u;
-    return -1;
-}
-
-int ow_net_proto_unpack_welcome(const uint8_t *buf, size_t len,
-                                ow_msg_welcome *out, uint32_t *out_seq)
-{
-    (void)buf; (void)len;
-    if (out != NULL) memset(out, 0, sizeof(*out));
-    if (out_seq != NULL) *out_seq = 0u;
-    return -1;
-}
-
-int ow_net_proto_pack_loadout(const ow_msg_loadout *msg, uint32_t seq,
-                              uint8_t *out, size_t cap, size_t *out_len)
-{
-    (void)msg; (void)seq; (void)out; (void)cap;
-    if (out_len != NULL) *out_len = 0u;
-    return -1;
-}
-
-int ow_net_proto_unpack_loadout(const uint8_t *buf, size_t len,
-                                ow_msg_loadout *out, uint32_t *out_seq)
-{
-    (void)buf; (void)len;
-    if (out != NULL) memset(out, 0, sizeof(*out));
-    if (out_seq != NULL) *out_seq = 0u;
-    return -1;
-}
-
-int ow_net_proto_pack_input(const ow_msg_client_input *msg,
-                            uint8_t *out, size_t cap, size_t *out_len)
-{
-    (void)msg; (void)out; (void)cap;
-    if (out_len != NULL) *out_len = 0u;
-    return -1;
-}
-
-int ow_net_proto_unpack_input(const uint8_t *buf, size_t len,
-                              ow_msg_client_input *out)
-{
-    (void)buf; (void)len;
-    if (out != NULL) memset(out, 0, sizeof(*out));
-    return -1;
-}
-
-int ow_net_proto_pack_snapshot(const ow_msg_world_snapshot *msg, uint32_t seq,
-                               uint8_t *out, size_t cap, size_t *out_len)
-{
-    (void)msg; (void)seq; (void)out; (void)cap;
-    if (out_len != NULL) *out_len = 0u;
-    return -1;
-}
-
-int ow_net_proto_unpack_snapshot(const uint8_t *buf, size_t len,
-                                 ow_msg_world_snapshot *out, uint32_t *out_seq)
-{
-    (void)buf; (void)len;
-    if (out != NULL) memset(out, 0, sizeof(*out));
-    if (out_seq != NULL) *out_seq = 0u;
-    return -1;
-}
-
-int ow_net_proto_pack_damage(const ow_msg_damage_event *msg, uint32_t seq,
-                             uint8_t *out, size_t cap, size_t *out_len)
-{
-    (void)msg; (void)seq; (void)out; (void)cap;
-    if (out_len != NULL) *out_len = 0u;
-    return -1;
-}
-
-int ow_net_proto_unpack_damage(const uint8_t *buf, size_t len,
-                               ow_msg_damage_event *out, uint32_t *out_seq)
-{
-    (void)buf; (void)len;
-    if (out != NULL) memset(out, 0, sizeof(*out));
-    if (out_seq != NULL) *out_seq = 0u;
-    return -1;
-}
-
-int ow_net_proto_pack_kill(const ow_msg_kill_event *msg, uint32_t seq,
-                           uint8_t *out, size_t cap, size_t *out_len)
-{
-    (void)msg; (void)seq; (void)out; (void)cap;
-    if (out_len != NULL) *out_len = 0u;
-    return -1;
-}
-
-int ow_net_proto_unpack_kill(const uint8_t *buf, size_t len,
-                             ow_msg_kill_event *out, uint32_t *out_seq)
-{
-    (void)buf; (void)len;
-    if (out != NULL) memset(out, 0, sizeof(*out));
-    if (out_seq != NULL) *out_seq = 0u;
-    return -1;
-}
-
-int ow_net_proto_pack_flag(const ow_msg_flag_event *msg, uint32_t seq,
-                           uint8_t *out, size_t cap, size_t *out_len)
-{
-    (void)msg; (void)seq; (void)out; (void)cap;
-    if (out_len != NULL) *out_len = 0u;
-    return -1;
-}
-
-int ow_net_proto_unpack_flag(const uint8_t *buf, size_t len,
-                             ow_msg_flag_event *out, uint32_t *out_seq)
-{
-    (void)buf; (void)len;
-    if (out != NULL) memset(out, 0, sizeof(*out));
-    if (out_seq != NULL) *out_seq = 0u;
-    return -1;
-}
-
-int ow_net_proto_pack_chat(const ow_msg_chat *msg, uint32_t seq,
-                           uint8_t *out, size_t cap, size_t *out_len)
-{
-    (void)msg; (void)seq; (void)out; (void)cap;
-    if (out_len != NULL) *out_len = 0u;
-    return -1;
-}
-
-int ow_net_proto_unpack_chat(const uint8_t *buf, size_t len,
-                             ow_msg_chat *out, uint32_t *out_seq)
-{
-    (void)buf; (void)len;
-    if (out != NULL) memset(out, 0, sizeof(*out));
-    if (out_seq != NULL) *out_seq = 0u;
-    return -1;
-}
-
-void ow_net_session_config_defaults(ow_net_session_config *cfg)
-{
-    if (cfg == NULL) return;
-    memset(cfg, 0, sizeof(*cfg));
-    cfg->backend     = "webrtc";
-    cfg->callsign    = "Pilot";
-    cfg->max_players = OW_NET_MAX_PEERS;
-    cfg->seed        = 1u;
-}
-
-int ow_net_session_create(ow_net_session **out_sess)
-{
-    if (out_sess != NULL) *out_sess = NULL;
-    return 0;
-}
-
-void ow_net_session_destroy(ow_net_session *sess)
-{
-    (void)sess;
-}
-
-int ow_net_session_host(ow_net_session *sess, ow_sim *sim,
-                        const ow_net_session_config *cfg)
-{
-    (void)sess; (void)sim; (void)cfg;
-    return OW_NET_ERR_UNSUPPORTED;
-}
-
-int ow_net_session_join(ow_net_session *sess, ow_sim *sim,
-                        const ow_net_session_config *cfg)
-{
-    (void)sess; (void)sim; (void)cfg;
-    return OW_NET_ERR_UNSUPPORTED;
-}
-
-int ow_net_session_step(ow_net_session *sess, ow_sim *sim, uint32_t dt_ms)
-{
-    (void)sess; (void)sim; (void)dt_ms;
-    return 0;
-}
-
-int ow_net_session_send_chat(ow_net_session *sess, const char *text)
-{
-    (void)sess; (void)text;
-    return OW_NET_ERR_UNSUPPORTED;
-}
-
-void ow_net_session_disconnect(ow_net_session *sess)
-{
-    (void)sess;
-}
-
-ow_net_session_role ow_net_session_get_role(const ow_net_session *sess)
-{
-    (void)sess;
-    return OW_NET_ROLE_OFFLINE;
-}
-
-int ow_net_session_is_connected(const ow_net_session *sess)
-{
-    (void)sess;
-    return 0;
-}
-
-int ow_net_session_local_slot(const ow_net_session *sess)
-{
-    (void)sess;
-    return 0;
-}
-
-int ow_net_session_get_signal_url(const ow_net_session *sess,
-                                  char *out_buf, size_t out_cap)
-{
-    (void)sess;
-    if (out_buf != NULL && out_cap > 0u) out_buf[0] = '\0';
-    return -1;
-}
-
-int ow_net_session_serialize_status_json(const ow_net_session *sess,
-                                         char *out_buf, size_t out_cap)
-{
-    int n;
-    (void)sess;
-    if (out_buf == NULL || out_cap < 32u) return -1;
-    n = snprintf(out_buf, out_cap, "{\"role\":\"offline\",\"connected\":false,\"slot\":0}");
-    return (n < 0 || (size_t)n >= out_cap) ? -1 : n;
-}
+uint32_t ow_room_of_tech(int32_t level) { (void)level; return 0xFFFFFFu; }
+int32_t ow_room_tech(uint32_t allowed) { (void)allowed; return 4; }
+uint32_t ow_room_fit(uint32_t looks, uint32_t allowed) { (void)allowed; return looks; }
+const char *ow_room_mode_name(int32_t mode) { (void)mode; return ""; }
+void ow_net_session_config_defaults(ow_net_session_config *cfg) { if (cfg != NULL) memset(cfg, 0, sizeof(*cfg)); }
 
 int ow_lobby_list_games(const char *lobby_url, const char *room_opt,
                         ow_lobby_game_info *out_games, uint32_t max_games,
@@ -1284,6 +1047,13 @@ int ow_lobby_create_game(const char *lobby_url, const ow_lobby_create_req *req,
 {
     (void)lobby_url; (void)req;
     if (out_created != NULL) memset(out_created, 0, sizeof(*out_created));
+    return OW_NET_ERR_UNSUPPORTED;
+}
+
+int ow_lobby_update_game(const char *lobby_url, const char *game_id,
+                         const char *host_token, const ow_lobby_update *what)
+{
+    (void)lobby_url; (void)game_id; (void)host_token; (void)what;
     return OW_NET_ERR_UNSUPPORTED;
 }
 
@@ -1318,4 +1088,47 @@ int ow_lobby_download_mission(const char *lobby_url, const char *mission_name,
     return OW_NET_ERR_UNSUPPORTED;
 }
 
+int ow_lobby_make_dir(const char *dir)
+{
+    (void)dir;
+    return OW_NET_ERR_UNSUPPORTED;
+}
+
 #endif /* !OW_STAGE2_HAVE_MP_PROTO */
+
+#if !defined(OW_STAGE2_HAVE_MP_PROTO) || !OW_STAGE2_HAVE_MP_PROTO || \
+    (defined(OW_STANDALONE_HAVE_NET) && !OW_STANDALONE_HAVE_NET)
+
+int  ow_net_session_create(ow_net_session **out) { if (out != NULL) *out = NULL; return OW_NET_ERR_UNSUPPORTED; }
+void ow_net_session_destroy(ow_net_session *s) { (void)s; }
+int  ow_net_session_host(ow_net_session *s, const ow_net_session_config *cfg) { (void)s; (void)cfg; return OW_NET_ERR_UNSUPPORTED; }
+int  ow_net_session_join(ow_net_session *s, const ow_net_session_config *cfg) { (void)s; (void)cfg; return OW_NET_ERR_UNSUPPORTED; }
+void ow_net_session_disconnect(ow_net_session *s) { (void)s; }
+int  ow_net_session_step(ow_net_session *s, ow_sim *sim, uint32_t dt_ms) { (void)s; (void)sim; (void)dt_ms; return 0; }
+void ow_net_session_sends(ow_net_session *s, ow_sim *sim) { (void)s; (void)sim; }
+ow_net_session_role ow_net_session_get_role(const ow_net_session *s) { (void)s; return OW_NET_ROLE_OFFLINE; }
+ow_room_state ow_net_session_state(const ow_net_session *s) { (void)s; return OW_ROOM_NONE; }
+const ow_room *ow_net_session_room(const ow_net_session *s) { (void)s; return NULL; }
+ow_net_refusal ow_net_session_why(const ow_net_session *s) { (void)s; return OW_REFUSED_NOT; }
+const char *ow_net_session_signal_url(const ow_net_session *s) { (void)s; return ""; }
+int  ow_net_session_set_looks(ow_net_session *s, uint32_t looks) { (void)s; (void)looks; return OW_NET_ERR_STATE; }
+int  ow_net_session_set_ready(ow_net_session *s, int ready) { (void)s; (void)ready; return OW_NET_ERR_STATE; }
+int  ow_net_session_set_lacks(ow_net_session *s, int lacks) { (void)s; (void)lacks; return OW_NET_ERR_STATE; }
+int  ow_net_session_say(ow_net_session *s, const char *text, int to_team) { (void)s; (void)text; (void)to_team; return OW_NET_ERR_STATE; }
+int  ow_net_session_set_game(ow_net_session *s, const ow_room *game) { (void)s; (void)game; return OW_NET_ERR_STATE; }
+int  ow_net_session_remove(ow_net_session *s, int seat) { (void)s; (void)seat; return OW_NET_ERR_STATE; }
+int  ow_net_session_launch(ow_net_session *s) { (void)s; return OW_NET_ERR_STATE; }
+int  ow_net_session_can_launch(const ow_net_session *s) { (void)s; return 0; }
+int  ow_net_session_wants(const ow_net_session *s) { (void)s; return 0; }
+void ow_net_session_loaded(ow_net_session *s, int ok) { (void)s; (void)ok; }
+void ow_net_session_back(ow_net_session *s) { (void)s; }
+uint32_t ow_net_session_chat_count(const ow_net_session *s) { (void)s; return 0u; }
+const ow_net_chat_line *ow_net_session_chat(const ow_net_session *s, uint32_t n) { (void)s; (void)n; return NULL; }
+const char *ow_net_session_fetch_mission(ow_net_session *s) { (void)s; return NULL; }
+int  ow_net_session_json(const ow_net_session *s, char *out, size_t cap)
+{
+    (void)s;
+    return out != NULL ? snprintf(out, cap, "{\"role\":\"offline\",\"state\":\"none\",\"why\":\"\",\"chat\":[]}") : OW_NET_ERR_INVALID;
+}
+
+#endif /* no network games */

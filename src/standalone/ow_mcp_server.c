@@ -1467,9 +1467,9 @@ static int exec_tool(ow_mcp_server *srv, const char *tool_name,
             jb_puts(out_payload, "{\"error\":\"no mission loaded\"}");
             return 0;
         } else if (seed_i >= 0) {
-            ow_sim_reset(ow_game_sim(srv->game), (uint32_t)seed_i);
+            ow_game_restart(srv->game, (uint32_t)seed_i);
         } else {
-            ow_sim_reset(ow_game_sim(srv->game), ow_game_sim_const(srv->game)->seed);
+            ow_game_restart(srv->game, ow_game_sim_const(srv->game)->seed);
         }
 
         if ((is_path ? ow_replay_load_csv_file(csv_arg, &script)

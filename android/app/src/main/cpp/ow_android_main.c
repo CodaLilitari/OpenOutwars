@@ -368,6 +368,7 @@ int main(int argc, char *argv[])
     gcfg.enable_shell  = 1;
     gcfg.net_backend   = "none";
     gcfg.net_callsign  = acfg.callsign[0] ? acfg.callsign : "Pilot";
+    gcfg.mp_lobby_url  = acfg.lobby_url;
     gcfg.controls      = (ow_game_controls){acfg.mouse_x, acfg.mouse_y, acfg.letters_aim};
 
     auto_dir[0] = '\0';

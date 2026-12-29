@@ -42,6 +42,19 @@ So two machines never have quite the same picture. In a recording with three pla
 | 4 | Capture the Flag | `0x48`, `0x49` | the other team's flag has to come to one's own base, while one's own is there |
 | 5 | Combat Ball, or Battlesuit Rugby | `0x54`, `0x57` | cannot be played: see [What is not used](#what-is-not-used) |
 
+**The waiting room** (`0x465E48`, `shelldb/netchat.txt`) has a page each for who is there, the armory, the teams, the mission, its rules, and what one may have on. Everybody presses Ready, the host too, and then Launch works (`0x460B7C`), however few they are. The host can remove any other. He allows 2 to 8 players, up to 120 minutes and up to 9,999 points in tens, and has four switches: whether the dead come back, whether pickups do, the radar, and the names. Picking a mission sets all of that from its file (`0x45C3F7` to `0x45C735`).
+
+What one may have on is another word of bits (`0x71F24C`), and four levels of technology are ready-made choices of it (`0x45B6D4` to `0x45BB90`). Whoever has something else on gets the next thing that is allowed (`0x4601E0`, `0x460540`).
+
+| Bits | |
+| --- | --- |
+| 0–3 | the suits |
+| 4 | the key for the wings works (`0x456FF8`) |
+| 5–8 | which level has been chosen |
+| 9–16 | shoulders: rocket pod, frag grenade, guided missile, napalm grenade, ECM grenade, swarm missile, cluster grenade, anti-rocket missiles |
+| 17–20 | rifle: auto-rifle, flame thrower, flechette cannon, plasma cannon |
+| 21–23 | mines: timed, proximity, remote |
+
 **The start.** At Launch the host tells everybody (event `0x2D`), and each loads the mission by himself. Whoever is through waits (`0x4DB4B4`): the guests say that they are there (event 0), and when all are the host says so and begins (event 1). The others begin when they hear it, so the host is ahead by as long as that takes. While they wait the game draws pictures, with the camera at (0, 0, 0), and they take random numbers.
 
 ## What goes over the wire
@@ -123,7 +136,7 @@ The loop is in `mission_run` (`0x47916C`), the update in `mission_sim_tick` (`0x
 
 Whoever asks for "the player" gets the one in slot 0 in some places (`0x472714`): the squads look at him on every machine, whoever sits there.
 
-**The names** of the others are over their heads if the rules allow it (`0x441E7B`): of those who are noticed as [on the radar](reverse-engineering.md#the-players-update), up to 1,000 units of 32 away and 80 degrees to the side, with nothing of the level between (`0x47247C`, `0x441340`). They are green for one's own side and red for others, and in the games with teams blue and red. If somebody whom one could see like that has lost hit points when he is next heard of, his [health bar](renderer.md) shows for a moment (`0x4675E0`).
+**The names** of the others are over their heads if the rules allow it (`0x441E7B`): of those who are noticed as [on the radar](reverse-engineering.md#the-players-update), up to 1,000 units of 32 away and 80 degrees to the side, with nothing of the level between (`0x47247C`, `0x441340`). They are green for one's own side and red for others, and in the games with teams blue and red (`0x43F438`). The same rule lets one see at the feet of one's target who that is (`0x46FBBE`, `0x4373B0`). If somebody whom one could see like that has lost hit points when he is next heard of, his [health bar](renderer.md) shows for a moment (`0x4675E0`).
 
 ## The rules
 
@@ -162,7 +175,15 @@ The same without bases (`0x456C84`, `0x456DE8`, `0x4571A4`). While one plays for
 
 If the rules have it, a dead player waits: at least two seconds, and then until he presses a key (`0x471200`). He comes back at one of ten marks of his kind, by a draw, and further on by one for as long as somebody else is within 960 units (`0x46E5C8`). The new body begins the random numbers anew, with the time (`0x42EB0B`). In the update in which he comes back two things are still those of the dead one: what he touches meets him turned as he lay (his figure's +0xB4), and wings that were out still count on the scanners (`0x47120F`). If the rules do not have it, the mission is over for him ten ticks after his death, not 500 as in a mission for one.
 
-**Pickups** come back if the rules have it (`0x46E01C`, by the byte at `0x7210D2`): every 20 seconds the host draws one of all that the mission has. If that one is there, he draws again after ten. In a mission for one they never do (`0x4357EC`).
+### Who leaves
+
+DirectPlay tells everybody who is still there (its message 5, `0x457B6C`). Each machine takes him off the screen, and his shadow with him (`0x482564`), says so in a line of text (0x758), and lets fall what he has carried, where that machine has him: a flag with event `0x10`, the ball with `0x18`. Only his place is free then (`0x4F583C`). His number and what he had on stay in the list, so an assassin can still get him as his victim (`0x455994`), and shots still end where he was (`0x477B17`).
+
+If it was the host, DirectPlay makes somebody else the host (`0x457C56`, `0x4DB2F4`). From then on that machine decides about the flags, the ball and the pickups.
+
+### Pickups
+
+They come back if the rules have it (`0x46E01C`, by the byte at `0x7210D2`): every 20 seconds the host draws one of all that the mission has. If that one is there, he draws again after ten. In a mission for one they never do (`0x4357EC`).
 
 ### When it is over
 
@@ -177,7 +198,11 @@ A mission has a list of up to four ends that are to come (`0x954A00`), each with
 
 ## What one hears of it
 
-An announcer has 38 lines (`voices/network/`, the slots `0x32` to `0x57`). He names the game when it begins (`0x4794AB`), and says what happens to the flags and the ball, that the time or the points are up, and who is left. Every two minutes one is told how one stands, or whom to go after, and with teams every minute which of them leads (`0x47A02C` to `0x47A5B2`). The lines of text that go with all this are in `owres.dll`, 0x712 to 0x75A. A taunt is a man's or a woman's line from `voices/taunts`, by a number from 1 to 47.
+An announcer has 38 lines (`voices/network/`, the slots `0x32` to `0x57`). He names the game when it begins (`0x4794AB`), and says what happens to the flags and the ball, that the time or the points are up, and who is left. Every two minutes one is told how one stands, or whom to go after, and with teams every minute which of them leads (`0x47A02C` to `0x47A5B2`). The lines of text that go with all this are in `owres.dll`, 0x712 to 0x75A.
+
+**Taunts.** Alt and a digit is a taunt (`0x46D183`, `0x457488`), which all others hear, wherever they are. `voices/taunts/taunts.txt` says which of 47 clips a digit stands for, a man's and a woman's (`0x457750`).
+
+**The table of points** (`0x43B944`, the key N) has a row for everybody: goals, kills, damage, score and latency, with the teams' sums above them. What it calls goals is all that somebody has got besides kills and harm. The latency is LOW up to 400 ms, MEDIUM up to 700 and then HIGH (`0x457478`). Whoever has left is grey, and an assassin sees the one whom he is after in red. In Capture the Flag a team's damage is always 0. The program works it out and then does not add it up (`0x437167`).
 
 ## What is not used
 
@@ -198,7 +223,9 @@ Our engine does both. Without them the check below would fail.
 
 Whatever comes in may be wrong, by accident or on purpose. A message of the wrong size, a slot that nobody has and a place that no level reaches are left out, sums run over as in the original instead of being undefined, and no more than 2,048 messages wait for an update.
 
-What is still missing: the menus and the lobby still start the [games by rules of our own](phase4.md) that the port had before; chat, sending taunts and the table of points at the end; and a transport that stock copies understand.
+`ow_net_session.c` has the waiting room and what goes between the machines. Everybody is connected with the host only, and the host passes on what the others say to one another. `ow_game_net.c` finds and loads the mission, and `ow_room_menu.c` has the pages for it ([how to play](multiplayer.md#playing-it-in-openoutwars)). Until 29 December 2026 the port had rules of its own for all this. They are gone.
+
+What is still missing is a transport that stock copies of the game understand.
 
 ## The check
 
@@ -210,7 +237,7 @@ python3 tools/emulate_network.py /path/to/outwars-gog /tmp/net rag2m --players 4
 python3 tools/emulate_game.py compare /path/to/outwars-gog /path/to/openoutwars /tmp/net/rag2m_*.owtr
 ```
 
-`compare` gives the engine the messages that each machine has got and compares what it does with them, and what it sends. `tests/phase4/test_network_games.c` goes further. From the small recordings in `traces/emulated/network.txt` it plays whole games again, with as many engines as there were machines, and these get only what the other engines send. The random numbers are not corrected on the way. So one difference anywhere would spread to all. There are 22 games of two to eight players, on all eleven missions and of each kind that can be played, with 31,513 updates in all. [What the file has in it](traces.md#network-games).
+`compare` gives the engine the messages that each machine has got and compares what it does with them, and what it sends. `tests/phase4/test_network_games.c` goes further. From the small recordings in `traces/emulated/network.txt` it plays whole games again, with as many engines as there were machines, and these get only what the other engines send. The random numbers are not corrected on the way. So one difference anywhere would spread to all. There are 32 games of two to eight players, on all eleven missions and of each kind that can be played, with 40,374 updates in all. In 10 of them somebody leaves, and in 3 of these it is the host. [What the file has in it](traces.md#network-games).
 
 `tests/phase4/test_peers.c` needs no game files: small games on a flat field, and then players who are told whatever comes along.
 

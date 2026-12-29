@@ -2132,9 +2132,6 @@ static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, int32_t dt_
         w.player_actor = ctx->actors.actors;
         if (sim->peers != NULL)
             w.player_side = ai_the_player(sim)->combat.team;
-        else if (sim->mission.multiplayer && sim->player.unit_index >= 0 &&
-                 (uint32_t)sim->player.unit_index < sim->unit_count)
-            w.player_side = (int32_t)sim->units[sim->player.unit_index].side;
         ai_first_mate(ctx, &w);
         w.dt_ticks = sim->clock.dt_ticks > 0 ? sim->clock.dt_ticks : dt_ticks; /* 0x4CC53C */
         w.actor_pos = ai_actor_pos;
@@ -2439,9 +2436,9 @@ static void ai_step_unit(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
     if (ctx->units[ui].scan_cd_ticks <= 0) {
         /* Level-free tactical simulations use the class radar values.
          * In a level the initial actor signals are zero until movement
-         * or a shot lights them up. Keep the player scan for a multiplayer game by our own rules. */
+         * or a shot lights them up. */
         int have_actors = (uint32_t)ctx->actors.by_mis[ui] < ctx->actors.squad_count;
-        int use_actors = have_actors && sim->has_dpc && (!sim->mission.multiplayer || sim->peers != NULL);
+        int use_actors = have_actors && sim->has_dpc;
         if (use_actors || (have_actors && ow_marine_type(ctx->actors.squads[ctx->actors.by_mis[ui]].type)))
             ai_actor_scan(sim, ctx, ui, &ov);
         if (!use_actors)

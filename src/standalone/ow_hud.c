@@ -6,12 +6,12 @@
  *
  * Elements:
  *   1. Top-right 0x43F878-style heading-up tactical radar/minimap
- *      (team/signature blips, nav objectives, CTF flags, compass N/E/S/W, FOV cone)
+ *      (team/signature blips, nav objectives, compass N/E/S/W, FOV cone)
  *   2. Bottom 6-slot weapon bar (weapon names, ammo, reload/regen progress)
  *   3. Bottom-left suit badge, HP & Armor bars, Jetpack fuel & Glider airspeed/stall gauge
  *   4. Center reticle & 3D-projected Target Lock Brackets with distance & HP bar
  *   5. Top-left mission header, nav bearing/distance, countdown & radio log
- *   6. MP Scoreboard (N) & Chat feed / live input overlay
+ *   6. In a network game the names of the others, what they say, and the table of points (N)
  */
 
 #include "standalone/ow_shell.h"
@@ -20,6 +20,7 @@
 #include "standalone/ow_camera.h"
 #include "standalone/ow_combat.h"
 #include "standalone/ow_classic.h"
+#include "standalone/ow_peers.h"
 #include "standalone/ow_proj_core.h"
 
 #include <ctype.h>
@@ -31,6 +32,8 @@
 #ifndef OW_PI_F
 #define OW_PI_F 3.14159265358979323846f
 #endif
+
+#define HUD_TALK_MS 12000u /* so long one can read what somebody has said */
 
 struct ow_hud {
     uint8_t   font_8x8[2048];
@@ -386,14 +389,41 @@ static void hud_scope_dot(ow_hud *hud, const ow_sim *sim, const hud_scope *sc, c
                   sc->cy - (int32_t)(ly * sc->scale) - 1, sc->dot, sc->dot, col);
 }
 
+/* The ball of a network game that is about it, or NULL */
+static const int32_t *hud_ball(const ow_sim *sim)
+{
+    const ow_peers *ps = sim->peers;
+    return ps != NULL && ps->set.mode == OW_MP_MODE_SMEAR_CYBORG && ps->thing[OW_PEER_BALL].exists ? ps->thing[OW_PEER_BALL].at : NULL;
+}
+
+/* A place to go to. What is farther away than the radar reaches stands at its edge. */
+static void hud_scope_place(ow_hud *hud, const ow_sim *sim, const hud_scope *sc, const int32_t pos[3], uint16_t col)
+{
+    const float dx = (float)((int64_t)pos[0] - (int64_t)sim->player.pos[0]);
+    const float dy = (float)((int64_t)pos[1] - (int64_t)sim->player.pos[1]);
+    float lx = (dx * sc->cyaw - dy * sc->syaw) * sc->scale, ly = (dx * sc->syaw + dy * sc->cyaw) * sc->scale;
+    const float len = sqrtf(lx * lx + ly * ly), most = sc->range * sc->scale;
+    int32_t x, y;
+    if (len > most) {
+        lx *= most / len;
+        ly *= most / len;
+    }
+    x = sc->cx + (int32_t)lx;
+    y = sc->cy - (int32_t)ly;
+    hud_put_px(hud->fb, hud->fb_w, hud->fb_h, x, y - 2, col);
+    hud_put_px(hud->fb, hud->fb_w, hud->fb_h, x - 2, y, col);
+    hud_put_px(hud->fb, hud->fb_w, hud->fb_h, x + 2, y, col);
+    hud_put_px(hud->fb, hud->fb_w, hud->fb_h, x, y + 2, col);
+    hud_put_px(hud->fb, hud->fb_w, hud->fb_h, x, y, col);
+}
+
 /* 0x4722FC: the radar picks a living actor up from as many meters away as his
  * signature, by the mission's percentage. The sensor pickup shows them all. */
-static int hud_radar_sees(const ow_sim *sim, const ow_ai_member_view *v)
+static int hud_radar_sees(const ow_sim *sim, const int32_t pos[3], int32_t signature)
 {
     const int32_t percent = ow_sim_sensor_percent(sim);
-    const int32_t range = sim->player.combat.sensor_shield_ticks > 0 || percent == 1000 ? 32000
-                                                                                        : v->signature * percent / 100;
-    return v->alive && v->shown && ow_proj_dist_approx(v->pos, sim->player.pos) / 32 <= range;
+    const int32_t range = sim->player.combat.sensor_shield_ticks > 0 || percent == 1000 ? 32000 : signature * percent / 100;
+    return ow_proj_dist_approx(pos, sim->player.pos) / 32 <= range;
 }
 
 /* col: those on the player's side, his enemies, and the others */
@@ -408,12 +438,26 @@ static void hud_scope_units(ow_hud *hud, const ow_sim *sim, const hud_scope *sc,
         if (!u->active || ow_ai_out_of_sight(sim, i)) continue;
         for (m = 0; m < n; m++) {
             ow_ai_member_view v;
-            if (ow_ai_member_get(sim, i, m, &v) && hud_radar_sees(sim, &v))
+            if (ow_ai_member_get(sim, i, m, &v) && v.alive && v.shown && hud_radar_sees(sim, v.pos, v.signature))
                 hud_scope_dot(hud, sim, sc, v.pos, c);
         }
         if (n == 0 && u->alive && !u->is_player && (int32_t)i != sim->player.unit_index)
             hud_scope_dot(hud, sim, sc, u->pos, c);
     }
+}
+
+/* The others of a network game. The ball's own is where everybody goes to (0x47A322). */
+static void hud_scope_players(ow_hud *hud, const ow_sim *sim, const hud_scope *sc, uint16_t friendly, uint16_t enemy, uint16_t place)
+{
+    const ow_peers *ps = sim->peers;
+    int i;
+    if (ps == NULL) return;
+    for (i = 0; i < (int)OW_SIM_MAX_PLAYERS; i++) {
+        const ow_sim_remote_player *rp = &sim->players[i];
+        if (i == sim->local_player_slot || !rp->active || !rp->alive || !hud_radar_sees(sim, rp->pos, rp->combat.radar_sig)) continue;
+        hud_scope_dot(hud, sim, sc, rp->pos, rp->combat.team == sim->player.combat.team ? friendly : enemy);
+    }
+    if (hud_ball(sim) != NULL) hud_scope_place(hud, sim, sc, hud_ball(sim), place);
 }
 
 static const char *hud_mate_name(const ow_hud *hud, int32_t id)
@@ -423,32 +467,187 @@ static const char *hud_mate_name(const ow_hud *hud, int32_t id)
     return name != NULL ? name : "";
 }
 
-/* hud_unit_names_draw (0x43F438) for the player's squad: a name over each
- * man's head who is in front of him, no more than 1000 meters away and in
- * sight (0x4413F3) */
+/* hud_unit_names_draw (0x43F438): over somebody's head, if it is not at the picture's edge */
+static void hud_name_over(ow_hud *hud, const int32_t pos[3], const char *name, uint16_t col)
+{
+    const float over[3] = {(float)pos[0], (float)pos[1], (float)pos[2] + 128.0f};
+    const int32_t h = (int32_t)lroundf((float)hud->fb_h * (1.0f - hud->camera.middle));
+    const int32_t dx = 30 * hud->fb_w / 640, dy = 20 * hud->fb_h / 480, len = (int32_t)strlen(name);
+    float dist;
+    int32_t x, y;
+    if (!hud_project_world(hud, over, &x, &y, &dist)) return;
+    if (x > dx && x < hud->fb_w - dx - 1 && y > dy && y < h - dy - 1) hud_draw_text(hud, x - 4 * len, y - 3, name, col, len);
+}
+
+/* For the player's squad: each man who is in front of him, no more than 1000 meters away and in sight (0x4413F3) */
 static void hud_mate_names(ow_hud *hud, const ow_sim *sim)
 {
     ow_ai_member_view v;
     int32_t ui = -1;
     int m = -1;
     while (ow_ai_next_mate(sim, &ui, &m, &v)) {
-        const char *name;
-        float over[3], dist, aside;
-        int32_t x, y, len;
+        float aside;
         if (!v.alive || !v.shown ||
             ow_proj_dist_approx(v.pos, sim->player.pos) / 32 > 1000 || !ow_ai_has_los(sim, sim->player.pos, v.pos))
             continue;
         aside = atan2f((float)(v.pos[0] - sim->player.pos[0]), (float)(v.pos[1] - sim->player.pos[1])) *
                 (180.0f / OW_PI_F) - sim->player.yaw_deg;
         if (fabsf(remainderf(aside, 360.0f)) > 910.0f * 360.0f / 4096.0f) continue;
-        over[0] = (float)v.pos[0];
-        over[1] = (float)v.pos[1];
-        over[2] = (float)v.pos[2] + 128.0f;
-        if (!hud_project_world(hud, over, &x, &y, &dist)) continue;
-        name = hud_mate_name(hud, v.id);
-        len = (int32_t)strlen(name);
-        hud_draw_text(hud, x - 4 * len, y - 3, name, hud_rgb565(0, 248, 0), len);
+        hud_name_over(hud, v.pos, hud_mate_name(hud, v.id), hud_rgb565(0, 248, 0));
     }
+}
+
+/* In a network game the colour says which team he is of, or whether he is an enemy (0x43F482 to 0x43F4BD). */
+static uint16_t hud_side_colour(const ow_sim *sim, int slot)
+{
+    const int32_t team = sim->players[slot].combat.team;
+    if (sim->peers->set.mode >= OW_MP_MODE_TEAM_WAR) return team != 0 ? hud_rgb565(248, 0, 0) : hud_rgb565(0, 0, 248);
+    return team == sim->player.combat.team ? hud_rgb565(0, 248, 0) : hud_rgb565(248, 0, 0);
+}
+
+/* The names of the others over their heads. The panel has found out already whom one can see (0x47247C). */
+static void hud_player_names(ow_hud *hud, const ow_sim *sim)
+{
+    int i;
+    if (sim->peers == NULL || !ow_peers_rule(sim, OW_PEER_RULE_NAMES)) return;
+    for (i = 0; i < (int)OW_SIM_MAX_PLAYERS; i++)
+        if (i != sim->local_player_slot && (sim->picture.panel.named >> i & 1u) != 0u)
+            hud_name_over(hud, sim->players[i].pos, sim->peers->set.name[i], hud_side_colour(sim, i));
+}
+
+/* What the player's target is called: another player by his name, if the host allows that (0x46FBBE), and nobody else has one. */
+static const char *hud_target_name(const ow_sim *sim, int *friendly)
+{
+    const ow_aim *t = &sim->player.combat.target;
+    if (t->kind != OW_AIM_PLAYER || sim->peers == NULL || t->index < 0 || t->index >= OW_PEERS ||
+        !ow_peers_rule(sim, OW_PEER_RULE_NAMES)) return NULL;
+    *friendly = sim->players[t->index].combat.team == sim->player.combat.team;
+    return sim->peers->set.name[t->index];
+}
+
+/* 0x46FBCB, 0x4374BC: at his feet */
+static void hud_target_box(ow_hud *hud, const ow_sim *sim)
+{
+    const ow_aim *t = &sim->player.combat.target;
+    const float feet[3] = {(float)t->pos[0], (float)t->pos[1], (float)t->pos[2] - 96.0f};
+    int friendly = 0;
+    const char *name = hud_target_name(sim, &friendly);
+    int32_t x, y;
+    float dist;
+    if (name == NULL || !hud_project_world(hud, feet, &x, &y, &dist)) return;
+    hud_draw_text(hud, x - 4 * (int32_t)strlen(name), y, name, friendly ? hud_rgb565(0, 255, 0) : hud_rgb565(255, 0, 0),
+                  OW_PEER_NAME_CAP);
+}
+
+/* What the players say, the newest last, for a while, and while he writes something himself. It is as wide as so many
+ * columns. Returns how many rows that has taken. */
+static int hud_talk(ow_hud *hud, const ow_shell *shell, int32_t x, int32_t y, int32_t step, int32_t columns)
+{
+    ow_shell_chat_line lines[5];
+    const uint32_t n = shell != NULL ? ow_shell_get_chat(shell, lines, 5u) : 0u;
+    const int writes = ow_shell_draft(shell, NULL) != NULL;
+    uint32_t i;
+    int rows = 0;
+    for (i = 0u; i < n; i++) {
+        const ow_shell_chat_line *l = &lines[i];
+        const uint16_t col = l->kind == OW_CHAT_SYSTEM ? hud_rgb565(222, 222, 0) : l->kind == OW_CHAT_TEAM ? hud_rgb565(96, 226, 255)
+                                                                                                           : hud_rgb565(240, 240, 240);
+        char text[sizeof l->sender + sizeof l->text + 16];
+        const char *from = text;
+        if (l->age_ms > HUD_TALK_MS && !writes) continue;
+        if (l->kind == OW_CHAT_SYSTEM) (void)snprintf(text, sizeof text, "%.*s", (int)sizeof l->text - 1, l->text);
+        else (void)snprintf(text, sizeof text, "%.*s%s: %.*s", (int)sizeof l->sender - 1, l->sender,
+                            l->kind == OW_CHAT_TEAM ? " (TEAM)" : "", (int)sizeof l->text - 1, l->text);
+        while (*from != '\0') {
+            const char *begins = from;
+            int size;
+            while (*begins == ' ') begins++;
+            from = ow_text_row(begins, columns, &size);
+            if (size > 0) hud_draw_text(hud, x, y + step * rows++, begins, col, size);
+        }
+    }
+    return rows;
+}
+
+/* And what he writes: the end of it, if it is long */
+static void hud_draft(ow_hud *hud, const ow_shell *shell, int32_t x, int32_t y, int32_t columns, uint16_t col)
+{
+    int team = 0;
+    const char *text = ow_shell_draft(shell, &team), *to = team ? "TO THE TEAM: " : "SAY: ";
+    char line[256];
+    int32_t room, n;
+    if (text == NULL) return;
+    n    = (int32_t)strlen(text);
+    room = columns - (int32_t)strlen(to) - 1;
+    (void)snprintf(line, sizeof line, "%s%s_", to, text + (n > room && room > 0 ? n - room : 0));
+    hud_draw_text(hud, x, y, line, col, columns);
+}
+
+/* ---- the table of points (0x43B944) ---- */
+
+typedef struct hud_table {
+    int32_t  x, y, column, row; /* where the names are, and how far it is to the next number and the next player */
+    uint16_t head, plain, gone;
+} hud_table;
+
+static const char *hud_string(const ow_hud *hud, uint32_t id, const char *otherwise)
+{
+    const char *text = hud->res_strings != NULL ? ow_pe_string_table_get(hud->res_strings, id) : NULL;
+    return text != NULL && text[0] != '\0' ? text : otherwise;
+}
+
+static void hud_table_row(ow_hud *hud, const hud_table *t, int row, const char *name, const ow_peer_points *his, uint16_t col)
+{
+    const int32_t number[4] = {his->goals, his->kills, his->damage, his->score};
+    const int32_t y = t->y + row * t->row;
+    char text[16];
+    int k;
+    hud_draw_text(hud, t->x, y, name, col, t->column / 8);
+    for (k = 0; k < 4; k++) {
+        (void)snprintf(text, sizeof text, "%d", (int)number[k]);
+        hud_draw_text(hud, t->x + (k + 1) * t->column + 5, y, text, col, t->column / 8);
+    }
+}
+
+/* The teams come first, and then the players as they sit, or the best one first. Returns how many rows there are. */
+static int hud_table_draw(ow_hud *hud, const ow_sim *sim, const hud_table *t, int best_first)
+{
+    static const struct { uint32_t id; const char *text; } HEAD[6] = {
+        {28500u, "NAME:"}, {28501u, "GOALS:"}, {28502u, "KILLS:"}, {28503u, "DAMAGE:"}, {28504u, "SCORE:"}, {28505u, "LATENCY:"}
+    };
+    const ow_peers *ps = sim->peers;
+    const int own = ps->set.own, teams = ps->set.mode >= OW_MP_MODE_TEAM_WAR;
+    int done[OW_PEERS] = {0}, row = 1, i, k;
+    ow_peer_points his;
+    for (k = 0; k < 6; k++)
+        hud_draw_text(hud, t->x + k * t->column + (k > 0 ? 5 : 0), t->y, hud_string(hud, HEAD[k].id, HEAD[k].text), t->head, t->column / 8);
+    for (i = 0; i < 2 && teams; i++, row++) {
+        ow_peers_team_points(sim, i, &his);
+        hud_table_row(hud, t, row, i ? hud_string(hud, 51u, "Red") : hud_string(hud, 50u, "Blue"), &his,
+                      i ? hud_rgb565(255, 0, 0) : hud_rgb565(0, 0, 255));
+        hud_draw_text(hud, t->x + 5 * t->column + 5, t->y + row * t->row, "N/A", t->head, 3);
+    }
+    for (k = 0; k < OW_PEERS; k++) {
+        uint16_t col = t->plain;
+        int slot = -1;
+        for (i = 0; i < OW_PEERS; i++)
+            if (ps->set.there[i] && !done[i] && (slot < 0 || (best_first && ow_peers_score(sim, i) > ow_peers_score(sim, slot)))) slot = i;
+        if (slot < 0) break;
+        done[slot] = 1;
+        if (ps->gone[slot]) col = t->gone;
+        else if (teams) col = sim->players[slot].combat.team != 0 ? hud_rgb565(255, 0, 0) : hud_rgb565(0, 0, 255);
+        else if (ps->set.mode == OW_MP_MODE_ASSASSIN && ps->victim[own] == slot) col = hud_rgb565(255, 0, 0);
+        ow_peers_points(sim, slot, &his);
+        hud_table_row(hud, t, row, ps->set.name[slot], &his, col);
+        { /* 0x457478 */
+            const int32_t ms = ps->latency_ms[slot];
+            hud_draw_text(hud, t->x + 5 * t->column + 5, t->y + row * t->row,
+                          ms > 700 ? hud_string(hud, 154u, "HIGH") : ms > 400 ? hud_string(hud, 153u, "MEDIUM") : hud_string(hud, 152u, "LOW"),
+                          col, t->column / 8);
+        }
+        row++;
+    }
+    return row;
 }
 
 /* Where the player's target is on the screen. 0 without one, and when he is
@@ -510,9 +709,9 @@ static const ow_mis_nav_point *hud_waypoint(const ow_sim *sim)
     return best;
 }
 
-static void hud_waypoint_mark(const ow_hud *hud, const ow_mis_nav_point *np)
+static void hud_waypoint_mark(const ow_hud *hud, const int32_t pos[3])
 {
-    const float at[3] = {(float)np->world_pos[0], (float)np->world_pos[1], (float)np->world_pos[2]};
+    const float at[3] = {(float)pos[0], (float)pos[1], (float)pos[2]};
     int32_t x, y, r;
     float d;
     if (!hud_project_world(hud, at, &x, &y, &d) || y < 54 || y > hud->fb_h - 92) return;
@@ -592,6 +791,8 @@ static void hud_render_radar(ow_hud *hud, const ow_sim *sim, ow_renderer *ren)
     uint16_t c_enemy  = hud_rgb565(255, 68, 56);
     uint16_t c_nav    = hud_rgb565(64, 240, 255);
     uint16_t c_gold   = hud_rgb565(255, 212, 72);
+    const uint16_t c_side[3] = {c_friend, c_enemy, c_gold};
+    const hud_scope sc = {cx, cy, 3, (float)(r - 5) / radar_range, radar_range, cyaw, syaw};
     uint32_t i;
 
     hud_draw_quad_alpha(hud, ren, (float)(cx - r - 4), (float)(cy - r - 4),
@@ -612,97 +813,33 @@ static void hud_render_radar(ow_hud *hud, const ow_sim *sim, ow_renderer *ren)
         hud_draw_text(hud, cx + (int32_t)nx - 4, cy + (int32_t)ny - 4, "N", hud_rgb565(255, 224, 96), 1);
     }
 
-    /* Waypoints remaining on the player's route, clamped to the edge */
+    if (!ow_peers_rule(sim, OW_PEER_RULE_RADAR)) { /* 0x442595: the host has switched it off */
+        hud_draw_text(hud, cx - 12, cy - 4, "OFF", c_outer, 3);
+        return;
+    }
+
+    /* Waypoints remaining on the player's route */
     for (i = 0u; i < sim->player_area_count; i++) {
         const ow_mis_nav_point *np = hud_route_point(sim, i);
-        float dx, dy, lx, ly, sc;
-        int32_t bx, by;
-        if (!np) continue;
-        dx = (float)((int64_t)np->world_pos[0] - (int64_t)sim->player.pos[0]);
-        dy = (float)((int64_t)np->world_pos[1] - (int64_t)sim->player.pos[1]);
-        lx = dx * cyaw - dy * syaw;
-        ly = dx * syaw + dy * cyaw;
-        sc = (float)(r - 5) / radar_range;
-        lx *= sc; ly *= sc;
-        {
-            float len = sqrtf(lx * lx + ly * ly);
-            float max_r = (float)(r - 4);
-            if (len > max_r) { lx *= max_r / len; ly *= max_r / len; }
-        }
-        bx = cx + (int32_t)lx;
-        by = cy - (int32_t)ly;
-        hud_put_px(hud->fb, hud->fb_w, hud->fb_h, bx, by - 2, c_nav);
-        hud_put_px(hud->fb, hud->fb_w, hud->fb_h, bx - 2, by, c_nav);
-        hud_put_px(hud->fb, hud->fb_w, hud->fb_h, bx + 2, by, c_nav);
-        hud_put_px(hud->fb, hud->fb_w, hud->fb_h, bx, by + 2, c_nav);
-        hud_put_px(hud->fb, hud->fb_w, hud->fb_h, bx, by, c_nav);
+        if (np) hud_scope_place(hud, sim, &sc, np->world_pos, c_nav);
     }
 
     /* Pickups */
     for (i = 0u; i < sim->pickup_count; i++) {
         const ow_sim_pickup *pk = &sim->pickups[i];
-        float dx, dy, lx, ly, sc;
+        float dx, dy, lx, ly;
         if (!pk->active) continue;
         dx = (float)((int64_t)pk->pos[0] - (int64_t)sim->player.pos[0]);
         dy = (float)((int64_t)pk->pos[1] - (int64_t)sim->player.pos[1]);
         if (dx * dx + dy * dy > radar_range * radar_range) continue;
         lx = dx * cyaw - dy * syaw;
         ly = dx * syaw + dy * cyaw;
-        sc = (float)(r - 5) / radar_range;
         hud_fill_rect(hud->fb, hud->fb_w, hud->fb_h,
-                      cx + (int32_t)(lx * sc), cy - (int32_t)(ly * sc), 2, 2, c_gold);
+                      cx + (int32_t)(lx * sc.scale), cy - (int32_t)(ly * sc.scale), 2, 2, c_gold);
     }
 
-    {
-        const uint16_t col[3] = { c_friend, c_enemy, c_gold };
-        hud_scope sc;
-        sc.cx = cx;
-        sc.cy = cy;
-        sc.dot = 3;
-        sc.scale = (float)(r - 5) / radar_range;
-        sc.range = radar_range;
-        sc.cyaw = cyaw;
-        sc.syaw = syaw;
-        hud_scope_units(hud, sim, &sc, col);
-    }
-
-    /* Remote MP players */
-    for (i = 0u; i < OW_SIM_MAX_PLAYERS; i++) {
-        const ow_sim_remote_player *rp = &sim->players[i];
-        float dx, dy, lx, ly, sc;
-        uint16_t col;
-        if (!rp->active || !rp->alive || (int32_t)i == sim->local_player_slot) continue;
-        if (rp->combat.cloak_ticks > 0 && rp->combat.team != sim->player.combat.team) continue;
-        dx = (float)((int64_t)rp->pos[0] - (int64_t)sim->player.pos[0]);
-        dy = (float)((int64_t)rp->pos[1] - (int64_t)sim->player.pos[1]);
-        if (dx * dx + dy * dy > radar_range * radar_range) continue;
-        lx = dx * cyaw - dy * syaw;
-        ly = dx * syaw + dy * cyaw;
-        sc = (float)(r - 5) / radar_range;
-        col = (rp->combat.team == sim->player.combat.team && sim->mp_mode >= OW_MP_MODE_TEAM_WAR)
-            ? c_friend : c_enemy;
-        hud_fill_rect(hud->fb, hud->fb_w, hud->fb_h,
-                      cx + (int32_t)(lx * sc) - 1, cy - (int32_t)(ly * sc) - 1, 3, 3, col);
-    }
-
-    /* CTF Flags (blue 0x0AFA / red 0x0AFB) */
-    for (i = 0u; i < OW_SIM_MAX_CTF_FLAGS; i++) {
-        const ow_flag_state *fl = &sim->ctf_flags[i];
-        float dx, dy, lx, ly, sc, len;
-        uint16_t fcol;
-        if (!fl->active) continue;
-        dx = (float)((int64_t)fl->pos[0] - (int64_t)sim->player.pos[0]);
-        dy = (float)((int64_t)fl->pos[1] - (int64_t)sim->player.pos[1]);
-        lx = dx * cyaw - dy * syaw;
-        ly = dx * syaw + dy * cyaw;
-        sc = (float)(r - 5) / radar_range;
-        lx *= sc; ly *= sc;
-        len = sqrtf(lx * lx + ly * ly);
-        if (len > (float)(r - 4)) { lx *= (float)(r - 4) / len; ly *= (float)(r - 4) / len; }
-        fcol = (fl->team == 0) ? hud_rgb565(64, 152, 255) : hud_rgb565(255, 64, 64);
-        hud_fill_rect(hud->fb, hud->fb_w, hud->fb_h,
-                      cx + (int32_t)lx - 2, cy - (int32_t)ly - 2, 5, 5, fcol);
-    }
+    hud_scope_units(hud, sim, &sc, c_side);
+    hud_scope_players(hud, sim, &sc, c_friend, c_enemy, c_nav);
 
     /* Center player chevron */
     hud_fill_rect(hud->fb, hud->fb_w, hud->fb_h, cx - 1, cy - 2, 3, 4, c_self);
@@ -984,9 +1121,11 @@ static void hud_render_classic_radar(ow_hud *hud, const ow_sim *sim, ow_renderer
     uint16_t c_friend = hud_rgb565(0, 248, 0);
     uint16_t c_enemy  = hud_rgb565(248, 0, 0);
     uint16_t c_nav    = hud_rgb565(0, 160, 248);
+    const uint16_t c_side[3] = {c_friend, c_enemy, c_enemy};
+    const hud_scope sc = {cx, cy, 2, (float)(rad - 3) / radar_range, radar_range, cyaw, syaw};
     uint32_t i;
 
-    if (rw < 8 || rh < 8 || rad < 4) return;
+    if (rw < 8 || rh < 8 || rad < 4 || !ow_peers_rule(sim, OW_PEER_RULE_RADAR)) return;
 
     /* Scope background fallback when DPC 6000 circular bezel art is absent;
      * when DPC 6000 panels are present, panel 0's circular bezel already provides
@@ -1020,77 +1159,17 @@ static void hud_render_classic_radar(ow_hud *hud, const ow_sim *sim, ow_renderer
         }
     }
 
-    /* Nav objective beacons (clamped radially inside circular scope) */
+    /* Nav objective beacons */
     for (i = 0u; i < sim->mission.nav_count; i++) {
         const ow_mis_nav_point *np = &sim->mission.nav_points[i];
-        float dx, dy, lx, ly, sc, px, py, dist, max_r;
-        int32_t bx, by;
-        if ((np->flags & 1u) != 0u) continue;
-        dx = (float)((int64_t)np->world_pos[0] - (int64_t)sim->player.pos[0]);
-        dy = (float)((int64_t)np->world_pos[1] - (int64_t)sim->player.pos[1]);
-        lx = dx * cyaw - dy * syaw;
-        ly = dx * syaw + dy * cyaw;
-        max_r = (float)(rad - 3);
-        if (max_r < 2.0f) max_r = 2.0f;
-        sc = max_r / radar_range;
-        px = lx * sc;
-        py = -ly * sc;
-        dist = sqrtf(px * px + py * py);
-        if (dist > max_r && dist > 1e-4f) {
-            px = px * (max_r / dist);
-            py = py * (max_r / dist);
-        }
-        bx = cx + (int32_t)px;
-        by = cy + (int32_t)py;
-        hud_put_px(hud->fb, hud->fb_w, hud->fb_h, bx, by - 2, c_nav);
-        hud_put_px(hud->fb, hud->fb_w, hud->fb_h, bx - 2, by, c_nav);
-        hud_put_px(hud->fb, hud->fb_w, hud->fb_h, bx + 2, by, c_nav);
-        hud_put_px(hud->fb, hud->fb_w, hud->fb_h, bx, by + 2, c_nav);
-        hud_put_px(hud->fb, hud->fb_w, hud->fb_h, bx, by, c_nav);
+        if ((np->flags & 1u) == 0u) hud_scope_place(hud, sim, &sc, np->world_pos, c_nav);
     }
-
-    {
-        const uint16_t col[3] = { c_friend, c_enemy, c_enemy };
-        hud_scope sc;
-        sc.cx = cx;
-        sc.cy = cy;
-        sc.dot = 2;
-        sc.scale = (float)(rad - 3) / radar_range;
-        sc.range = radar_range;
-        sc.cyaw = cyaw;
-        sc.syaw = syaw;
-        hud_scope_units(hud, sim, &sc, col);
-    }
-
-    /* Remote MP players */
-    for (i = 0u; i < OW_SIM_MAX_PLAYERS; i++) {
-        const ow_sim_remote_player *rp = &sim->players[i];
-        float dx, dy, lx, ly, sc, px, py, max_r;
-        int32_t bx, by;
-        if (!rp->active || !rp->alive || (int32_t)i == sim->local_player_slot) continue;
-        if (rp->combat.cloak_ticks > 0 && rp->combat.team != sim->player.combat.team) continue;
-        dx = (float)((int64_t)rp->pos[0] - (int64_t)sim->player.pos[0]);
-        dy = (float)((int64_t)rp->pos[1] - (int64_t)sim->player.pos[1]);
-        if (dx * dx + dy * dy > radar_range * radar_range) continue;
-        lx = dx * cyaw - dy * syaw;
-        ly = dx * syaw + dy * cyaw;
-        max_r = (float)(rad - 3);
-        sc = max_r / radar_range;
-        px = lx * sc;
-        py = -ly * sc;
-        if (px * px + py * py <= max_r * max_r) {
-            uint16_t col = (rp->combat.team == sim->player.combat.team && sim->mp_mode >= OW_MP_MODE_TEAM_WAR)
-                         ? c_friend : c_enemy;
-            bx = cx + (int32_t)px;
-            by = cy + (int32_t)py;
-            hud_fill_rect(hud->fb, hud->fb_w, hud->fb_h, bx - 1, by - 1, 2, 2, col);
-        }
-    }
+    hud_scope_units(hud, sim, &sc, c_side);
+    hud_scope_players(hud, sim, &sc, c_friend, c_enemy, c_nav);
 }
 
 static void hud_render_classic(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
-                               ow_renderer *ren, int fb_w, int fb_h,
-                               int scoreboard_open, int chat_open, const char *chat_draft)
+                               ow_renderer *ren, int fb_w, int fb_h)
 {
     /* Exact 640x480 panel coordinates from outwars.exe 0x440B25..0x440C09 */
     static const int32_t k_panel_rect[8][4] = {
@@ -1119,6 +1198,7 @@ static void hud_render_classic(ow_hud *hud, const ow_sim *sim, const ow_shell *s
     uint16_t c_lo    = hud_rgb565(24, 56, 40);
     uint8_t panel_bg[4] = { 8u, 18u, 14u, 192u };
     char line[160];
+    const int points = ow_shell_shows_points(shell) && sim->peers != NULL;
     int use_legacy_slots = 1;
     uint32_t s, i;
     int32_t active_wid = 0;
@@ -1271,6 +1351,8 @@ static void hud_render_classic(ow_hud *hud, const ow_sim *sim, const ow_shell *s
     if (hud->software == NULL) hud_render_classic_radar(hud, sim, ren);
 
     hud_mate_names(hud, sim);
+    hud_player_names(hud, sim);
+    hud_target_box(hud, sim);
 
     /* 7. Center crosshair and target / nav diamonds for the other renderers. */
     if (hud->software == NULL) {
@@ -1332,44 +1414,17 @@ static void hud_render_classic(ow_hud *hud, const ow_sim *sim, const ow_shell *s
         hud_draw_text(hud, fb_w / 2 - 56, 62, "MISSION FAILED", c_red, 16);
     }
 
-    /* 10. MP Chat & Scoreboard (T / N) */
-    if (shell != NULL) {
-        ow_shell_chat_line lines[4];
-        uint32_t n = ow_shell_get_chat(shell, lines, 4u);
-        for (i = 0u; i < n; i++) {
-            snprintf(line, sizeof(line), "%.24s: %.80s", lines[i].sender, lines[i].text);
-            hud_draw_text(hud, 8, 60 + (int32_t)i * 12, line,
-                          lines[i].is_system ? c_yel : c_white, (fb_w - 16) / 8);
-        }
+    /* 10. What the players say (T, Y), or in its place their points (N) */
+    if (!points) (void)hud_talk(hud, shell, 8, (60 * fb_h) / 480, 12, (fb_w - 16) / 8);
+    if (ow_shell_draft(shell, NULL) != NULL) {
+        const int32_t cy = (330 * fb_h) / 480;
+        hud_draw_quad_alpha(hud, ren, 8.0f, (float)cy, 400.0f, 16.0f, panel_bg);
+        hud_draft(hud, shell, 12, cy + 4, 48, c_yel);
     }
-    if (chat_open) {
-        int32_t cy = (330 * fb_h) / 480;
-        hud_draw_quad_alpha(hud, ren, 8.0f, (float)cy, 340.0f, 16.0f, panel_bg);
-        snprintf(line, sizeof(line), "SAY: %.120s_", chat_draft);
-        hud_draw_text(hud, 12, cy + 4, line, c_yel, 40);
-    }
-    if (scoreboard_open || sim->mp_match_over) {
-        int32_t sw = (fb_w >= 600) ? 440 : (fb_w - 32);
-        int32_t sh = 180;
-        int32_t sx = (fb_w - sw) / 2;
-        int32_t sy = (fb_h - sh) / 2 - 20;
-        int32_t row = 0;
-        hud_draw_quad_alpha(hud, ren, (float)sx, (float)sy, (float)sw, (float)sh, panel_bg);
-        hud_frame(hud->fb, fb_w, fb_h, sx, sy, sw, sh, c_yel, c_hi);
-        snprintf(line, sizeof(line), "SCOREBOARD  BLUE:%d  RED:%d",
-                 (int)sim->mp_team_scores[0], (int)sim->mp_team_scores[1]);
-        hud_draw_text(hud, sx + 10, sy + 8, line, c_yel, (sw - 20) / 8);
-        for (i = 0u; i < OW_SIM_MAX_PLAYERS; i++) {
-            const ow_sim_remote_player *rp = &sim->players[i];
-            if (!rp->active) continue;
-            snprintf(line, sizeof(line), "[%u] %-16s %s K:%d D:%d S:%d",
-                     (unsigned)i, rp->callsign[0] ? rp->callsign : "Marine",
-                     (rp->combat.team == 0) ? "BLU" : "RED",
-                     (int)rp->combat.kills, (int)rp->combat.deaths, (int)rp->combat.score);
-            hud_draw_text(hud, sx + 10, sy + 28 + row * 14, line,
-                          ((int32_t)i == sim->local_player_slot) ? c_yel : c_white, (sw - 20) / 8);
-            row++;
-        }
+    if (points) {
+        const hud_table t = {fb_w / 8, (52 * fb_h) / 480, fb_w / 8, (17 * fb_h) / 480, hud_rgb565(222, 222, 0),
+                             hud_rgb565(222, 222, 222), hud_rgb565(100, 100, 100)};
+        (void)hud_table_draw(hud, sim, &t, 0);
     }
 
     if (ren != NULL) ow_renderer_upload_2d_rgb565(ren, hud->fb, fb_w, fb_h, fb_w * 2, 1);
@@ -1388,10 +1443,9 @@ static int hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
     uint16_t c_jet  = hud_rgb565(255, 168, 48);
     uint16_t c_red  = hud_rgb565(255, 72, 64);
     char line[160];
-    int scoreboard_open = 0;
-    int chat_open = 0;
-    char chat_draft[160];
     const ow_mis_nav_point *nav;
+    const int32_t *ball;
+    int points;
 
     if (hud == NULL || sim == NULL || (ren == NULL && hud->software == NULL) ||
         fb_w <= 0 || fb_h <= 0 || fb_w > 8192 || fb_h > 8192) {
@@ -1430,35 +1484,15 @@ static int hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
     hud_take_camera(hud, sim);
     if (hidden) return 1;
 
-    chat_draft[0] = '\0';
-    if (shell != NULL) {
-        char sjson[1024];
-        if (ow_shell_serialize_state_json(shell, sjson, sizeof(sjson)) > 0) {
-            if (strstr(sjson, "\"scoreboard_open\":true") != NULL) scoreboard_open = 1;
-            if (strstr(sjson, "\"chat_open\":true") != NULL) {
-                const char *dp = strstr(sjson, "\"chat_draft\":\"");
-                chat_open = 1;
-                if (dp != NULL) {
-                    size_t o = 0u;
-                    dp += 14;
-                    while (*dp != '\0' && *dp != '"' && o + 1u < sizeof(chat_draft)) {
-                        if (*dp == '\\' && dp[1] != '\0') dp++;
-                        chat_draft[o++] = *dp++;
-                    }
-                    chat_draft[o] = '\0';
-                }
-            }
-        }
-    }
-
     /* Classic visual modes (and explicit --hud classic) draw the original Outwars HUD! */
     if (ow_hud_effective_style(hud) == OW_HUD_STYLE_CLASSIC) {
-        hud_render_classic(hud, sim, shell, ren, fb_w, fb_h,
-                           scoreboard_open, chat_open, chat_draft);
+        hud_render_classic(hud, sim, shell, ren, fb_w, fb_h);
         return 1;
     }
 
-    nav = hud_waypoint(sim);
+    nav    = hud_waypoint(sim);
+    ball   = hud_ball(sim);
+    points = ow_shell_shows_points(shell) && sim->peers != NULL;
     /* Mission, next waypoint and time. Keep the clock visible on timed routes. */
     {
         const int32_t bw = fb_w >= 800 ? 326 : 276;
@@ -1484,11 +1518,13 @@ static int hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
                       sim->countdown_active ? (sec < 30 ? c_red : c_gold) : c_hi, 9);
         snprintf(line, sizeof line, "HDG %03d", hdg);
         hud_draw_text(hud, bw - 56, 29, line, c_hi, 7);
-        if (nav) {
-            const int32_t dist = ow_proj_dist_approx(sim->player.pos, nav->world_pos) / 32;
-            snprintf(line, sizeof line, "%.*s  %dm", cols - 18, nav->label[0] ? nav->label : "NAV", (int)dist);
+        if (nav || ball) {
+            const int32_t *to = ball ? ball : nav->world_pos;
+            const char *label = ball ? "THE BALL" : nav->label[0] ? nav->label : "NAV";
+            const int32_t dist = ow_proj_dist_approx(sim->player.pos, to) / 32;
+            snprintf(line, sizeof line, "%.*s  %dm", cols - 18, label, (int)dist);
             hud_draw_text(hud, 16, 29, line, hud_rgb565(96, 226, 255), cols - 8);
-            hud_waypoint_mark(hud, nav);
+            hud_waypoint_mark(hud, to);
         } else {
             hud_draw_text(hud, 16, 29, sim->countdown_active ? "COUNTDOWN" : "MISSION TIME", c_hi, cols - 8);
         }
@@ -1498,6 +1534,7 @@ static int hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
     hud_render_radar(hud, sim, ren);
     hud_render_mates(hud, sim, ren);
     hud_mate_names(hud, sim);
+    hud_player_names(hud, sim);
 
     /* 3. Bottom-Left Vitality, Suit, Jetpack & Glider Panel */
     {
@@ -1678,7 +1715,11 @@ static int hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
             hud_fill_rect(hud->fb, fb_w, fb_h, tx + br - 6, ty + br - 1, 7, 2, c_lock);
             hud_fill_rect(hud->fb, fb_w, fb_h, tx + br - 1, ty + br - 6, 2, 7, c_lock);
 
-            snprintf(line, sizeof(line), "%s %dm", tu != NULL && tu->name[0] ? tu->name : "HOSTILE", (int)(tdist / 32.0f));
+            int friendly = 0;
+            const char *name = pc->target.kind == OW_AIM_PLAYER ? hud_target_name(sim, &friendly) : NULL;
+            if (name == NULL) name = tu != NULL && tu->name[0] ? tu->name : pc->target.kind == OW_AIM_PLAYER ? "PLAYER" : "HOSTILE";
+
+            snprintf(line, sizeof(line), "%s %dm", name, (int)(tdist / 32.0f));
             hud_draw_text(hud, tx - br, ty - br - 12, line, c_lock, 18);
             if (tu != NULL && tu->max_hp > 0) {
                 int32_t hw = (tu->hp * (br * 2)) / tu->max_hp;
@@ -1699,23 +1740,14 @@ static int hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
         int32_t y_msg = fb_h - 110;
         int32_t top = sim->mission_result == OW_MISSION_VICTORY || sim->mission_result == OW_MISSION_FAILED ||
                       sim->mission_result == OW_MISSION_PLAYER_DEAD ? 82 : 52;
-        if (shell != NULL) {
-            ow_shell_chat_line lines[4];
-            uint32_t n = ow_shell_get_chat(shell, lines, 4u);
-            uint32_t i;
-            top += (int32_t)n * 13;
-            for (i = 0u; i < n; i++) {
-                int32_t cy = 54 + (int32_t)i * 13;
-                snprintf(line, sizeof(line), "%.32s: %.110s", lines[i].sender, lines[i].text);
-                hud_draw_text(hud, 12, cy, line, lines[i].is_system ? c_gold : c_txt, 48);
-            }
+        if (!points) { /* they are in that place */
+            top += 13 * hud_talk(hud, shell, 12, 54, 13, (fb_w - (fb_w >= 1000 ? 192 : 156)) / 8);
+            hud_radio(hud, sim, ren, sim->squad_menu ? fb_h - 186 : top);
         }
-        hud_radio(hud, sim, ren, sim->squad_menu ? fb_h - 186 : top);
-        if (chat_open) {
-            hud_draw_quad_alpha(hud, ren, 8.0f, (float)y_msg, 360.0f, 18.0f, panel_bg);
-            hud_frame(hud->fb, fb_w, fb_h, 8, y_msg, 360, 18, c_gold, c_hi);
-            snprintf(line, sizeof(line), "SAY: %.140s_", chat_draft);
-            hud_draw_text(hud, 14, y_msg + 5, line, c_gold, 42);
+        if (ow_shell_draft(shell, NULL) != NULL) {
+            hud_draw_quad_alpha(hud, ren, 8.0f, (float)y_msg, 420.0f, 18.0f, panel_bg);
+            hud_frame(hud->fb, fb_w, fb_h, 8, y_msg, 420, 18, c_gold, c_hi);
+            hud_draft(hud, shell, 14, y_msg + 5, 50, c_gold);
         }
     }
 
@@ -1732,36 +1764,19 @@ static int hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
         hud_draw_text(hud, bx + 36, 59, "MISSION FAILED", c_red, 16);
     }
 
-    /* 8. Multiplayer Scoreboard (N or Match Over) */
-    if (scoreboard_open || sim->mp_match_over) {
-        int32_t sw = (fb_w >= 720) ? 460 : (fb_w - 40);
-        int32_t sh = 210;
-        int32_t sx = (fb_w - sw) / 2;
-        int32_t sy = (fb_h - sh) / 2;
+    if (sim->peers != NULL && sim->peers->waits)
+        hud_draw_text(hud, fb_w / 2 - 100, fb_h / 2 - 30, "PRESS A KEY TO COME BACK", c_gold, 25);
+
+    /* 8. The points of a network game (N), the best one first */
+    if (points) {
+        const int32_t w = 6 * 84 + 24, x = (fb_w - w) / 2, y = 60;
+        const hud_table t = {x + 12, y + 10, 84, 15, c_gold, c_txt, hud_rgb565(120, 120, 120)};
+        int32_t rows = 1 + 2 * (sim->peers->set.mode >= OW_MP_MODE_TEAM_WAR);
         uint32_t i;
-        int32_t row = 0;
-
-        hud_draw_quad_alpha(hud, ren, (float)sx, (float)sy, (float)sw, (float)sh, panel_bg);
-        hud_frame(hud->fb, fb_w, fb_h, sx, sy, sw, sh, c_gold, c_hi);
-        snprintf(line, sizeof(line), "SCOREBOARD // BLUE:%d  RED:%d",
-                 (int)sim->mp_team_scores[0], (int)sim->mp_team_scores[1]);
-        hud_draw_text(hud, sx + 12, sy + 10, line, c_gold, (sw - 24) / 8);
-        hud_draw_text(hud, sx + 12, sy + 28, "SLOT  CALLSIGN          TEAM  K   D   SCORE", c_hi, (sw - 24) / 8);
-
-        for (i = 0u; i < OW_SIM_MAX_PLAYERS; i++) {
-            const ow_sim_remote_player *rp = &sim->players[i];
-            if (!rp->active) continue;
-            snprintf(line, sizeof(line), "[%u]   %-16s  %-4s %3d %3d  %5d",
-                     (unsigned)i,
-                     rp->callsign[0] ? rp->callsign : "Marine",
-                     (rp->combat.team == 0) ? "BLUE" : "RED",
-                     (int)rp->combat.kills,
-                     (int)rp->combat.deaths,
-                     (int)rp->combat.score);
-            hud_draw_text(hud, sx + 12, sy + 44 + row * 16, line,
-                          ((int32_t)i == sim->local_player_slot) ? c_gold : c_txt, (sw - 24) / 8);
-            row++;
-        }
+        for (i = 0u; i < OW_SIM_MAX_PLAYERS; i++) rows += sim->peers->set.there[i] != 0u;
+        hud_draw_quad_alpha(hud, ren, (float)x, (float)y, (float)w, (float)(rows * 15 + 16), panel_bg);
+        hud_frame(hud->fb, fb_w, fb_h, x, y, w, rows * 15 + 16, c_gold, c_hi);
+        (void)hud_table_draw(hud, sim, &t, 1);
     }
 
     if (ren != NULL) ow_renderer_upload_2d_rgb565(ren, hud->fb, fb_w, fb_h, fb_w * 2, 1);

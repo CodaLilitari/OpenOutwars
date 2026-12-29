@@ -5,6 +5,41 @@ what does not work yet, what to pick up next, and how to get set up. Read
 [AGENTS.md](../AGENTS.md) first for contribution rules, address conventions,
 and the no-game-files policy.
 
+**29 December 2026, evening** · Network games from the menus (by Red). Paused in the
+middle, on the branch `red/network-rooms`.
+
+- **What is new.** One can host and join from the menus and the command line, join from a
+  browser, or play a network mission alone ([how](multiplayer.md#playing-it-in-openoutwars)).
+  There is a waiting room with the original's choices. The engines tell one another the
+  original's messages, and the host passes them on. Whoever leaves is gone on all machines,
+  and if it was the host another one decides. There is talk, there are taunts, the names
+  over the others, and the table of points. The rules of our own that the port had are gone,
+  and so is the sixth game, which nobody can play in the original either.
+- **The branches.** The engine's part (#57) is on `main` since the same evening. The rest is
+  on `red/network-rooms` (#58, a draft).
+- **How it was checked.** All CTests and Python tests on Linux, the eight recordings of the
+  real game, and 37 network games of the original with 122 machines, in which our engine does
+  the same in every field that `emulate_game.py compare` knows. Two programs without a window
+  play with one another, by address and through a real `ow-lobby`, and the guest gets a
+  mission that he lacks. A program and a page in Chrome do so too (`dogfood_e2e.mjs`, with
+  the WebAssembly bundle that CI had built). The sanitizers find nothing in the tests of the
+  network, the fighting and the menus. The pages and the HUD were looked at in Classic:
+  Direct3D and in Enhanced.
+- **What was not checked.**
+  - *Two real machines*, and somebody with a mouse in the new pages. Nobody has tried
+    either yet.
+  - *The sanitizers* on whole missions for one, since our own rules went.
+  - *Planted mistakes* in `ow_peers.c`. For `ow_peers_rules.c` they show what the tests miss:
+    the points that a message gives by its reason, what is let go of, things that fall, the
+    ring of victims, and some lines of text.
+- **Next, in this order.**
+  1. Tests for what so far was only looked at: the digits with Alt and the file of taunts
+     (`ow_peers_taunts`, `ow_peers_read_taunts`), the table of points and the lines of talk
+     (`hud_table_draw`, `hud_talk` in `ow_hud.c`), and a room for one (`ow_game_net_alone`).
+  2. Tests for the planted mistakes, and the sanitizers on whole missions.
+  3. A game between two real machines, WebRTC on Android, and then a transport that stock
+     copies understand.
+
 **29 December 2026** · Network games by the original's rules, in the engine (by Red).
 
 - **What is new.** [How the original's network games work](network-games.md), and an engine
@@ -21,11 +56,7 @@ and the no-game-files policy.
 - **It has shown two things about missions for one as well.** Only the last of a level's
   groups of [places](reverse-engineering.md#places) counts, and the rays of the player's look
   for a target end at the first thing in their way.
-- **Next** is what a player sees of it. The menus and the lobby still start the games by rules
-  of our own (`ow_net_session.c`, OWP2). They need a waiting room, and these messages over
-  our transports, which the host passes on. Then chat, taunts, the names over the others and
-  the table of points. After that comes a game between two real machines, which nobody has
-  tried yet.
+- **Next** was what a player sees of it, which is the entry above.
 
 **29 December 2026** · Classic: Direct3D draws what the original gives to its card
 (by Red).
@@ -743,9 +774,9 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
     numbers that the port does not take. A recording says where they stand at the
     beginning of each update; without that the two go apart after a while
     ([free runs](traces.md#current-measurements)).
-  - The menus and the lobby start network games by rules of our own. The engine has
-    the original's, with its announcer, but only the tests use them so far
-    ([network-games.md](network-games.md#in-openoutwars)).
+  - Copies of the original cannot take part in our [network
+    games](multiplayer.md#playing-it-in-openoutwars), and nobody has played them over a
+    real network yet.
   - The menus do not speak.
   - The picture is far from the original's in many ways ([the
     goal](roadmap.md#goal-the-picture-is-the-originals)).

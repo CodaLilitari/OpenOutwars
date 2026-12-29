@@ -73,6 +73,13 @@ int  ow_input_hold_pointer(ow_input_ctx *ctx, int hold);
  * when it is over none. */
 int  ow_input_pointer_place(const ow_input_ctx *ctx, float place[2], int32_t size[2]);
 
+/* Whether what somebody writes is wanted, as letters in his own layout: 0 no, 1 if it needs no keyboard on the screen
+ * and 2 in any case. */
+void ow_input_write(ow_input_ctx *ctx, int wanted);
+/* What he has written since the last time, in ASCII. A Backspace that is held down is there as '\b', but for its first
+ * one, which is only a key. Returns its length. */
+size_t ow_input_read_text(ow_input_ctx *ctx, char *out, size_t cap);
+
 /* Pump pending SDL3 keyboard/mouse/gamepad/quit events.
  * Returns 1 while running, 0 if SDL_EVENT_QUIT was received. */
 int  ow_input_pump_events(ow_input_ctx *ctx);

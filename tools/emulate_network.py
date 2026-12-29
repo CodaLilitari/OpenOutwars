@@ -9,7 +9,7 @@ The game's folder is only read, and nothing goes over a real network.
 Usage:
     emulate_network.py GAME_DIR OUT_DIR MISSION [--players N] [--mode MODE] [--updates N]
                        [--keys PLAN[,PLAN...]] [--mouse] [--seed N] [--looks SUIT[,SUIT...]] [--rules WORD]
-                       [--delay N] [--whole] [--name NAME] [--mission-file FILE.mis]
+                       [--delay N] [--leave PLAYER@UPDATE[,...]] [--whole] [--name NAME] [--mission-file FILE.mis]
     emulate_network.py small OUT.txt NAME_0.owtr NAME_1.owtr ...
 
 It writes a recording for each player, OUT_DIR/NAME_0.owtr and so on, like those
@@ -21,7 +21,9 @@ Five fields of a line are new:
 
     n=  what he has read from the others in this update, in its order:
         SLOT.HEX, where the first byte is the kind of a message (11 an event, 22
-        a player's state), the second one its sort, and the rest what it says
+        a player's state), the second one its sort, and the rest what it says.
+        SLOT.0500 is DirectPlay's own word that somebody has left, and SLOT.0101
+        that this machine is the host from now on
     o=  what he has sent, the same way; the slot is a - when it is for all
     q=  the others as he has them now: slot, place, angles, speed, hit points,
         armour, motion, and the word of flags of a player's state
@@ -250,6 +252,7 @@ class Peer(eg.Game):
         self.boards: list[str] = []
         self.things: list[str] = []
         self.leaves_room, self.goes_in, self.begun, self.before_it = False, 0, 0, (0, 0)
+        self.leaves = False     # the game, after his last update
         self.victims: list[int] = []
         self.waits: list[str] = []      # the pictures before the first update: so many ticks, and the random numbers then
         super().__init__(game_dir, run)
@@ -447,6 +450,8 @@ class Peer(eg.Game):
             return NO_MESSAGES
         number, message = self.waiting.popleft()
         if isinstance(message, tuple):
+            if message[0] in ("gone", "host"):
+                self.read[-1].append(f"{message[1] - FIRST}.{dict(gone='0500', host='0101')[message[0]]}")
             message = self._own_message(*message)
         else:
             self.read[-1].append(f"{number - FIRST}.{self._short(message)}")
@@ -456,7 +461,12 @@ class Peer(eg.Game):
         return 0
 
     def _own_message(self, what: str, *which) -> bytes:
-        """DPMSG_CREATEPLAYERORGROUP and DPMSG_SETSESSIONDESC"""
+        """DPMSG_CREATEPLAYERORGROUP, DPMSG_DESTROYPLAYERORGROUP, DPMSG_HOST and DPMSG_SETSESSIONDESC"""
+        if what == "host":
+            return struct.pack("<I", 0x101)
+        if what == "gone":
+            names, _ = self.wire.players[which[0]]
+            return struct.pack("<13I", 5, 1, which[0], 0, 0, 0, 0, 16, 0, *(self.string(n.encode()) for n in names), 0, 0)
         if what == "player":
             names, data = self.wire.players[which[0]]
             at = self.alloc(len(data))
@@ -543,6 +553,8 @@ class Peer(eg.Game):
         head += " waits=" + ";".join(self.waits)
         if MODES[self.mode] == "assassin":
             head += " victims=" + ",".join(map(str, self.victims))
+        if self.leaves:
+            head += " leaves=1"
         for i, line in enumerate(lines[:-1]):
             more = [("q", self.others[i]), ("b", self.boards[i]), ("g", self.things[i]),
                     ("n", ";".join(self.read[i])), ("o", ";".join(self.said[i]))]
@@ -552,18 +564,10 @@ class Peer(eg.Game):
 
 # ---- small recordings ---------------------------------------------------------
 
-def of_the_game(said: str) -> str:
-    """What has to do with a game, and not with the rooms before it or with whether something has arrived"""
-    def is_it(m: str) -> bool:
-        kind, sort = bytes.fromhex(m.partition(".")[2])[:2]
-        return kind == 0x22 or (kind == 0x11 and (5 <= sort <= 0x1D or sort in (0x22, 0x23)))
-    return ";".join(m for m in said.split(";") if m and is_it(m))
-
-
 def line_hash(line: str) -> int:
     first, more = line.rsplit(" | ", 1)
     parts = dict(f.split("=", 1) for f in more.split())
-    parts["o"] = of_the_game(parts.get("o", ""))
+    parts["o"] = eg.of_the_game(parts.get("o", ""))
     return eg.fnv(f"{first} |" + "".join(f" {name}={parts[name]}" for name in "evqbgo" if parts.get(name)))
 
 
@@ -583,7 +587,7 @@ def small(paths: list[Path]) -> str:
         if "waits" not in head:
             raise ValueError(f"{path.name} is an old one: it does not say what they have seen while they waited")
         head["waits"] = ";".join(wait.partition(",")[0] for wait in head["waits"].split(";"))    # those are free, too
-        words = [f"{key}={head[key]}" for key in ("wings", "spawn", "clock", "pictures", "delay", "players", "waits", "victims")
+        words = [f"{key}={head[key]}" for key in ("wings", "spawn", "clock", "pictures", "delay", "players", "waits", "victims", "leaves")
                  if key in head]
         lines.append(f"net {head['net']} " + " ".join(words))
         for part, words, between in (("change", eg.change_text(trace.change).split() if i == 0 else [], " "), *eg.small_times(ups),
@@ -594,17 +598,26 @@ def small(paths: list[Path]) -> str:
 
 
 def play(game_dir: Path, runs: list[eg.Run], mode: int, looks: list[int], rules: int, delay: int = 1,
-         plans: list[str] = ()) -> tuple[list[Peer], list]:
-    """Everybody plays. Returns them, and why each has stopped if not at his last update."""
+         plans: list[str] = (), leaves: list[int] = ()) -> tuple[list[Peer], list]:
+    """Everybody plays. Returns them, and why each has stopped if not at his last update. The others are told of
+    those who leave then, while they still play."""
     wire, whys = Wire(len(runs), delay), [None] * len(runs)
     peers = [Peer(game_dir, run, wire, i, mode, looks, rules, plans[i % len(plans)] if plans else "")
              for i, run in enumerate(runs)]
+    stay = set(range(len(runs)))
+    for i in leaves:
+        peers[i].leaves = True
 
     def one(i: int) -> None:
         try:
             whys[i] = peers[i].play(36000)
         except Exception:  # the others would wait for him
             whys[i] = traceback.format_exc()
+        if i in leaves:
+            peers[i]._tell_all("gone", peers[i].number)
+            stay.remove(i)
+            if stay and i < min(stay):  # he was the host, and the next one is it now
+                peers[i].sent.append((min(stay), (0, ("host", peers[min(stay)].number))))
         wire.leave(i, whys[i])
 
     threads = [threading.Thread(target=one, args=(i,)) for i in range(len(runs))]
@@ -644,6 +657,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--rules", type=lambda s: int(s, 0), default=1 << 27,
                         help="the session's word of rules (docs/multiplayer.md). The default is that the dead come back")
     parser.add_argument("--delay", type=int, default=1)
+    parser.add_argument("--leave", default="", help="who leaves after so many updates: 2@150. 0 is the host")
     parser.add_argument("--whole", action="store_true")
     parser.add_argument("--name")
     parser.add_argument("--mission-file", type=Path, help="a changed copy of the mission's file, as for tools/emulate_game.py")
@@ -653,14 +667,17 @@ def main(argv: list[str] | None = None) -> int:
     plans = a.keys.split(",")
     change = (eg.changes(eg.mission_file(a.game_dir, a.mission).read_bytes(), a.mission_file.read_bytes())
               if a.mission_file else None)
-    runs = [eg.Run.new(a.mission, a.updates, "idle" if (plan := plans[i % len(plans)]) in LOOKING else plan, a.seed + 10 * i,
-                       mouse=a.mouse, whole=a.whole, change=change) for i in range(a.players)]
+    leaves = {int(who): int(when) for who, when in (one.split("@") for one in a.leave.split(",") if one)}
+    if not all(0 <= who < a.players for who in leaves):
+        parser.error("--leave: there is nobody with that number")
+    runs = [eg.Run.new(a.mission, leaves.get(i, a.updates), "idle" if (plan := plans[i % len(plans)]) in LOOKING else plan,
+                       a.seed + 10 * i, mouse=a.mouse, whole=a.whole, change=change) for i in range(a.players)]
     peers, whys = play(a.game_dir, runs, MODES.index(a.mode), looks_of([int(s) for s in a.looks.split(",")], a.players),
-                       a.rules, a.delay, plans)
+                       a.rules, a.delay, plans, list(leaves))
     a.out.mkdir(parents=True, exist_ok=True)
     name = a.name or f"{a.mission}_{a.mode}{a.players}_{plans[0]}{a.seed}"
     asked = [a.mission] + [f"--{word} {value}" for word, value in vars(a).items() if value != parser.get_default(word) and
-                           word in ("players", "mode", "updates", "keys", "seed", "looks", "rules", "delay")]
+                           word in ("players", "mode", "updates", "keys", "seed", "looks", "rules", "delay", "leave")]
     asked += [f"--{word}" for word in ("mouse", "whole") if getattr(a, word)]
     comment = f"recorded under emulation (tools/emulate_network.py): {' '.join(asked)}"
     for peer, why in zip(peers, whys):

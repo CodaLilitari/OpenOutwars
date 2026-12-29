@@ -5,13 +5,13 @@
  * How a game goes in the original, to the byte, is in test_network_games.c. With the game's files
  * (OW_TEST_GAME_DIR) the last part goes on in three of its missions. */
 #include "../phase3/ow_test.h"
-#include "stage.h"
+#include "net_field.h"
 
 #include "standalone/ow_game.h"
 #include "standalone/ow_peers.h"
 #include "standalone/ow_peers_int.h"
 
-enum { MARKS = 10, NOBODY = 7 };
+enum { NOBODY = 7 };
 #define BLUE (1u << 30)
 #define RED  (2u << 30)
 #define COME_BACK (1u << OW_PEER_RULE_COME_BACK)
@@ -24,47 +24,6 @@ typedef struct field {
     stage *at[OW_PEERS];
     int    count;
 } field;
-
-/* The field from above: blue starts in the west, red in the east and whoever has no team in the north.
- * Each of the two has a base, and there is what they fight for: a flag in each, and a ball in the middle. */
-static stage *field_new(void)
-{
-    static const small_box ground = {-6000, 6000, -6000, 6000, -400, 0};
-    static const small_box base[2] = {{-5600, -4400, -600, 600, -10, 400}, {4400, 5600, -600, 600, -10, 400}};
-    static const int16_t types[OW_PEER_THINGS] = {OW_ITEM_FLAG_BLUE, OW_ITEM_FLAG_RED, OW_ITEM_CYBALL};
-    static const int32_t homes[OW_PEER_THINGS] = {-5000, 5000, 0};
-    stage *s = stage_bare();
-    ow_mis_mission *mis = s->mis;
-    int k;
-    small_hang(&s->level, SMALL_THINGS, small_solid(&s->level, 0u, ground));
-    (void)small_zone(&s->level, 0xC21u, 1u, base[0], 3u, 0u);
-    (void)small_zone(&s->level, 0xC22u, 2u, base[1], 3u, 0u);
-    small_mission(mis, -5000, -4500, 0);
-    mis->multiplayer = 1;
-    for (k = 1; k < 3 * MARKS; k++) {
-        const int side = k / MARKS;
-        const int32_t along = -4500 + k % MARKS * 1000;
-        const uint32_t u = add_unit(mis, "Mark", 0x64, side, 1u, 0u, side == 2 ? along : side ? 5000 : -5000,
-                                    side == 2 ? 3000 : along, 0);
-        mis->units[u].flags = 0x21u;
-    }
-    for (k = 0; k < OW_PEER_THINGS; k++) {
-        ow_mis_object *o = &mis->objects[mis->object_count++];
-        o->type_id      = types[k];
-        o->world_pos[0] = homes[k];
-        o->world_pos[2] = 10;
-    }
-    for (k = 0; k < 2; k++) {
-        ow_mis_pickup *p = &mis->pickups[mis->pickup_count++];
-        p->item_id         = k ? OW_ITEM_ARMOR : OW_ITEM_HEALTH;
-        p->collision_range = 3;
-        p->world_pos[1]    = k ? -3000 : -2000;
-    }
-    small_load(&s->level, &s->scene);
-    ow_sim_init(s->sim);
-    small_check(ow_sim_load(s->sim, "field", mis, &s->scene, NULL, 5u) == 0, "the field does not load");
-    return s;
-}
 
 static void field_open(field *f, int count, int mode, uint32_t rules)
 {
@@ -379,6 +338,111 @@ static void test_victims(void)
     field_close(&f);
 }
 
+/* ---- somebody leaves ----------------------------------------------------------- */
+
+/* The others hear it from whoever carries the messages. His own machine goes on, and nobody listens to it. */
+static void field_loses(field *f, int slot)
+{
+    int m;
+    for (m = 0; m < f->count; m++)
+        if (m != slot) (void)ow_peers_hear(f->at[m]->sim, slot, OW_PEER_GONE);
+}
+
+static void test_leaving(void)
+{
+    const uint8_t state[2] = {OW_PEER_STATE, 0u}, gone[2] = {OW_PEER_GONE, 0u}, host[2] = {OW_PEER_HOST, 0u};
+    const ow_sim_projectile *shot;
+    int32_t at[3];
+    ow_sim *sim;
+    field f;
+    int m, i;
+
+    /* Whoever goes with a flag lets go of it where he is. */
+    field_open(&f, 4, OW_MP_MODE_CTF, COME_BACK);
+    ow_peers_touches(f.at[2]->sim, 2, OW_PEER_RED);
+    field_run(&f, 4, -1, 0u);
+    put(&f, 2, 500, 200, 0);
+    field_run(&f, 12, -1, 0u);
+    sim = f.at[0]->sim;
+    OW_ASSERT_EQ_INT(ow_peers_hear(sim, 0, OW_PEER_GONE), -1); /* not of himself, */
+    OW_ASSERT_EQ_INT(ow_peers_hear(sim, 5, OW_PEER_GONE), -1); /* of nobody, */
+    OW_ASSERT_EQ_INT(ow_peers_hear(sim, -1, OW_PEER_GONE), -1);
+    OW_ASSERT_EQ_INT(ow_peers_hear(sim, OW_PEERS, OW_PEER_HOST), -1);
+    OW_ASSERT_EQ_INT(ow_peers_hear(sim, 2, OW_PEER_STATE), -1); /* and nothing else. */
+    OW_ASSERT_EQ_INT(ow_peers_receive(sim, 2, gone, 2u), -1); /* The others cannot say it. */
+    OW_ASSERT_EQ_INT(ow_peers_receive(sim, 2, host, 2u), -1);
+    OW_ASSERT_EQ_INT(ow_peers_receive(sim, 2, state, 2u), 0);
+    field_loses(&f, 2);
+    field_run(&f, 2, -1, 0u);
+    for (m = 0; m < 4; m++) {
+        const ow_peers *ps = f.at[m]->sim->peers;
+        if (m == 2) continue;
+        OW_ASSERT_EQ_INT(ps->thing[OW_PEER_RED].who, -1);
+        OW_ASSERT(!ps->thing[OW_PEER_RED].has[2] && ps->thing[OW_PEER_RED].solid);
+        OW_ASSERT(ps->thing[OW_PEER_RED].at[0] > 300 && ps->thing[OW_PEER_RED].at[0] < 700);
+        OW_ASSERT(!player(&f, m, 2)->active && ps->gone[2] && player(&f, m, 1)->active);
+        OW_ASSERT_EQ_INT(told(f.at[m], "2 Player 3"), 0);
+        /* what he has got still counts */
+        OW_ASSERT_EQ_INT(ow_peers_score(f.at[m]->sim, 2), 10);
+        OW_ASSERT_EQ_INT(ow_peers_team_score(f.at[m]->sim, 0), 10);
+        OW_ASSERT_EQ_INT(ow_peers_receive(f.at[m]->sim, 2, state, 2u), -1);
+        OW_ASSERT_EQ_INT(ow_peers_hear(f.at[m]->sim, 2, OW_PEER_GONE), -1);
+    }
+    /* His place stops a shot, as if he still stood there. */
+    memcpy(at, player(&f, 0, 2)->pos, sizeof at);
+    shot = shoot(f.at[0], 2, at[0], at[1] - 1500, at[2], 0, 0x400);
+    for (i = 0; i < 60 && shot->active; i++) {
+        OW_ASSERT(shot->pos[1] < at[1] + 100);
+        field_step(&f, -1, 0u);
+    }
+    OW_ASSERT(!shot->active && i > 2);
+
+    /* The host goes. The next one gives away the flag from now on. */
+    field_loses(&f, 0);
+    OW_ASSERT_EQ_INT(ow_peers_hear(f.at[1]->sim, 1, OW_PEER_HOST), 0);
+    field_run(&f, 2, -1, 0u);
+    OW_ASSERT_EQ_INT(f.at[1]->sim->peers->set.host, 1);
+    ow_peers_touches(f.at[3]->sim, 3, OW_PEER_BLUE);
+    field_run(&f, 4, -1, 0u);
+    OW_ASSERT_EQ_INT(f.at[1]->sim->peers->thing[OW_PEER_BLUE].who, 3);
+    OW_ASSERT_EQ_INT(f.at[3]->sim->peers->thing[OW_PEER_BLUE].who, 3);
+    field_close(&f);
+
+    /* The ball falls down, too. */
+    field_open(&f, 3, OW_MP_MODE_SMEAR_CYBORG, COME_BACK);
+    ow_peers_touches(f.at[1]->sim, 1, OW_PEER_BALL);
+    field_run(&f, 4, -1, 0u);
+    put(&f, 1, -700, 0, 0);
+    field_run(&f, 12, -1, 0u);
+    field_loses(&f, 1);
+    field_run(&f, 3, -1, 0u);
+    for (m = 0; m < 3; m += 2) {
+        OW_ASSERT_EQ_INT(f.at[m]->sim->peers->thing[OW_PEER_BALL].who, -1);
+        OW_ASSERT(f.at[m]->sim->peers->thing[OW_PEER_BALL].at[0] < -500);
+    }
+    field_close(&f);
+
+    /* Whoever has been after him is after somebody else. */
+    field_open(&f, 4, OW_MP_MODE_ASSASSIN, COME_BACK);
+    field_run(&f, 5, -1, 0u);
+    field_loses(&f, 3);
+    field_run(&f, 40, -1, 0u);
+    for (m = 0; m < 3; m++) OW_ASSERT(f.at[m]->sim->peers->hunts[m] >= 0 && f.at[m]->sim->peers->hunts[m] != 3);
+    field_close(&f);
+
+    /* And the last one who is there has won, if nobody comes back. */
+    field_open(&f, 3, OW_MP_MODE_FFA, 0u);
+    field_run(&f, 5, -1, 0u);
+    field_loses(&f, 1);
+    field_run(&f, 5, -1, 0u);
+    OW_ASSERT_EQ_INT(f.at[0]->sim->end_count, 0);
+    field_loses(&f, 2);
+    field_run(&f, 5, -1, 0u);
+    OW_ASSERT_EQ_INT(f.at[0]->sim->end_count, 1);
+    OW_ASSERT_EQ_INT(ow_peers_score(f.at[0]->sim, 0), 50);
+    field_close(&f);
+}
+
 /* ---- when it is over ---------------------------------------------------------- */
 
 static void test_ends(void)
@@ -620,6 +684,7 @@ int main(void)
     OW_RUN_TEST(test_flags);
     OW_RUN_TEST(test_ball);
     OW_RUN_TEST(test_victims);
+    OW_RUN_TEST(test_leaving);
     OW_RUN_TEST(test_ends);
     OW_RUN_TEST(test_script);
     OW_RUN_TEST(test_anything);
