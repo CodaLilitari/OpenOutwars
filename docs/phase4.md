@@ -284,7 +284,7 @@ OW_NO_UPDATE_CHECK=1 openoutwars --shell
 6. `capture_frame(out_png, visual_mode?, width?, height?)`
 7. `compare_trace(game_dir, trace_path, continuous=false, detail?)`
 
-Set `detail` to `low`, `medium` or `high` **before** advancing the game. Changing what the picture draws can change the next random number. `load_mission` and `compare_trace` default to `high`. An inline or file replay keeps the current setting unless given another one. The replies to these three calls and `capture_frame` include the selected level. A capture reads the picture collected by the last update.
+Set `detail` to `low`, `medium` or `high` **before** advancing the game. Changing what the picture draws can change the next random number. `load_mission` defaults to `high`, and so does `compare_trace` unless the recording's header names [another level](traces.md#3-owtr-v1-format-specification). An inline or file replay keeps the current setting unless given another one. The replies to these three calls and `capture_frame` include the selected level. A capture reads the picture collected by the last update.
 
 For a CPU capture, use the mission camera after at least one update, outside the menus. Request `classic_sw` at 640 × 480. A different size, an explicit camera override or another visual mode uses the general renderer. PNG captures include the standalone text layer. See [the raw frame checks](renderer.md#drawing-the-cockpit) for comparisons before text.
 
