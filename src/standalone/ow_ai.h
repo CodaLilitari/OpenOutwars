@@ -241,6 +241,11 @@ void ow_ai_noises(ow_sim *sim);
 void ow_ai_break(ow_sim *sim, uint32_t node, const int32_t pos[3], int32_t up, int32_t life);
 /* How the player's own figure stands, or NULL without units */
 ow_motion_pose *ow_ai_player_pose(ow_sim *sim);
+/* And in a network game anybody's, and whether he is to be seen on this machine */
+ow_motion_pose *ow_ai_pilot_pose(ow_sim *sim, int slot);
+int             ow_ai_pilot_shown(const ow_sim *sim, int slot);
+/* Whoever comes at place k when they are drawn, or are in the way: the others, and he who sits here last */
+int             ow_ai_pilot_turn(const ow_sim *sim, int k);
 /* The pose of a suit's model when it was drawn last, or NULL */
 const ow_col_joint *ow_ai_suit_joint(const ow_sim *sim, const ow_dpc_scene *model);
 /* A member of a squad as others see him: on the screen, on the radar and in
@@ -291,11 +296,22 @@ void ow_ai_lock_actors(const ow_sim *sim, int32_t side, ow_lock_actor *out, int3
 int32_t ow_ai_actor_unit(const ow_sim *sim, int32_t index);
 /* What he wants of it now, as an order, and whether it holds its fire */
 int32_t ow_ai_squad_wish(const ow_sim *sim, int *cease_fire);
-/* Where the member at that place of the actor table is, alive or not. 0 when
- * there is none. */
 /* 0x438B88 samples the individual actor, including its unraised position. */
 int32_t ow_ai_actor_health(const ow_sim *sim, int32_t index, int32_t pos[3], int32_t *maximum);
+/* Where the one at that place of the actor table is, alive or not. 0 when
+ * there is none. */
 int     ow_ai_actor_pos(const ow_sim *sim, int32_t index, int32_t out[3]);
+/* The member at that place, if he is of that type, dies as he has on another machine (ow_peers.h). */
+void    ow_ai_member_dies(ow_sim *sim, int32_t type, int32_t actor);
+/* A player's place in that table, after all the squads' members, and whose place one is (-1 for a
+ * member's) */
+int32_t ow_ai_player_actor(const ow_sim *sim, int slot);
+int     ow_ai_actor_player(const ow_sim *sim, int32_t index);
+/* Where players have no teams, no squad is on anybody's side but its own, whatever the mission says (0x48419F). */
+void    ow_ai_sides_of_nobody(ow_sim *sim);
+/* The players, the flags and the ball of a network game are in everybody's way (ow_sim.crowd) where they
+ * are at this moment */
+void    ow_ai_crowd_of_peers(ow_sim *sim);
 /* For a squad whose members the port runs (handled = 1): whether every live
  * member is within radius of nav, as squad_waypoint_tick (0x411808) asks
  * before it posts "reaches nav point". handled = 0 otherwise. */

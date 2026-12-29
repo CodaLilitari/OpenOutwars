@@ -145,8 +145,8 @@ static void fx_nuke(ow_sim *sim, ow_script_fx *fx)
         (void)ow_combat_apply_player_hit(sim, sim->local_player_slot, 4, 4, -1, 0.0f, 0.0f, 0.0f);
         if (t > 240)
             (void)ow_combat_apply_player_hit(sim, sim->local_player_slot, 20, 20, -1, 0.0f, 0.0f, 0.0f);
-        else if (sim->mission_result == OW_MISSION_RUNNING)
-            sim->mission_result = OW_MISSION_FAILED;
+        else
+            ow_sim_ends(sim, OW_MISSION_FAILED, 0x120); /* 0x484594 */
     }
     at[0] = rp->pos[0] + ((fx_rand(sim) & 0x3FF) << 3) - 0x1000;
     at[1] = rp->pos[1] + ((fx_rand(sim) & 0x3FF) << 3) - 0x1000;

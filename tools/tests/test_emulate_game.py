@@ -223,6 +223,8 @@ class FormTests(unittest.TestCase):
         """Each has as many of everything as it says, and what is changed in a mission is small."""
         names, updates, missions = set(), 0, set()
         for path in sorted(SMALL.glob("*.txt")):
+            if path.name == "network.txt":      # test_emulate_network.py
+                continue
             for one in eg.Small.read(path.read_text(encoding="utf-8")):
                 self.assertNotIn(one.name, names)
                 names.add(one.name)

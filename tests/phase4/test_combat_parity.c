@@ -1048,6 +1048,12 @@ static void test_weapons_ballistics_mines_and_napalm(void)
             OW_ASSERT_EQ_INT(shots_of(&sim, OW_WEAP_SWARM_MISSILE), f < 5 ? f : 5);
             ow_sim_step(&sim, 33u);
         }
+        /* and the panel counts how often that goes */
+        ow_sim_sync_slot_to_local_player(&sim);
+        OW_ASSERT_EQ_INT(ow_combat_rounds(&sim, 2), 4);
+        OW_ASSERT_EQ_INT(ow_combat_rounds(&sim, 0), sim.players[0].combat.weapon_ammo[0]);
+        OW_ASSERT_EQ_INT(ow_combat_rounds(&sim, 6), 0);
+        OW_ASSERT_EQ_INT(ow_combat_rounds(&sim, -1), 0);
         OW_ASSERT(sim.players[0].combat.weapon_cd_ticks[2] > 0);
         memset(sim.projectiles, 0, sizeof sim.projectiles);
     }

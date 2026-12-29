@@ -100,14 +100,15 @@ typedef struct ow_col_visual {
     ow_col_joint        joint;
     ow_model_pose       pose;  /* a queen's. All others are as solid whatever they show. */
     int32_t             squad, member; /* whose it is */
+    int32_t             player; /* or the player's whose slot is one less, and 0 for nobody's */
 } ow_col_visual;
 
 /* Everybody who is to be seen, the last of the 48 visuals first: in this order
  * the original goes through them (0xF90014) */
-#define OW_COL_MAX_VISUALS 48
+#define OW_COL_MAX_VISUALS 64 /* those, and in a network game the players, the flags and the ball */
 typedef struct ow_col_crowd {
     ow_col_visual visuals[OW_COL_MAX_VISUALS];
-    int           count;
+    int           count, members; /* so many of them are the squads' */
 } ow_col_crowd;
 
 /* Result of hierarchy_raycast (0x4C8FD0 / 0x4C8F38) */
@@ -121,6 +122,13 @@ typedef struct ow_col_ray_result {
     int32_t  rows, row;   /* how many the last grid of terrain has that it came into, 0 without one, and
                              in which of them it ends there. The original leaves them on the stack
                              (0x4CA7C7, 0x4CA7A8) */
+    int      leaves;      /* it leaves something else there, */
+    int32_t  left;        /* the bits of a float: how far along x the middle of the last group is from
+                             its start (0x4C8637), or how far its end lies over the second half of the
+                             last cell of terrain (0x4CB67A), whichever came later */
+    int32_t  nodes;       /* how many nodes it has looked at, */
+    int32_t  levels, level; /* how many of them have levels of detail, and the square of the distance by
+                             which the last of these has chosen one (0x4C9E4D). That stays there as well */
 } ow_col_ray_result;
 
 #define OW_COL_MAX_VOL_HITS      8u
@@ -226,8 +234,9 @@ int32_t ow_col_hierarchy_collide(const ow_dpc_scene *scene,
                                  ow_col_hit hits[OW_COL_MAX_PROBES]);
 
 /* What 0x4EAFF0 does after the level: the probes that nothing has stopped yet
- * against everybody. The first one that stops a probe keeps it. */
-void    ow_col_collide_crowd(const ow_col_crowd *crowd, const ow_col_part *part,
+ * against everybody but the player in that slot, whose they are. The first one that stops
+ * a probe keeps it. */
+void    ow_col_collide_crowd(const ow_col_crowd *crowd, int slot, const ow_col_part *part,
                              const int32_t prev_rot[9], const int32_t prev_pos[3],
                              ow_col_hit hits[OW_COL_MAX_PROBES]);
 

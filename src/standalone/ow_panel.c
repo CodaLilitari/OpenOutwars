@@ -2,8 +2,11 @@
 #include "standalone/ow_panel.h"
 
 #include "standalone/ow_ai.h"
+#include "standalone/ow_body_core.h"
 #include "standalone/ow_collide.h"
 #include "standalone/ow_combat.h"
+#include "standalone/ow_hy_rules.h"
+#include "standalone/ow_peers.h"
 #include "standalone/ow_proj_core.h"
 #include "standalone/ow_scene.h"
 #include "standalone/ow_sim.h"
@@ -34,6 +37,7 @@ void ow_panel_begin(ow_panel *p)
     if (p->redraw_base) p->redraw_left--;
     p->count = p->farthest = p->nearest = 0;
     p->shape_count = p->brackets = 0;
+    p->named = 0u;
 }
 
 /* 0x438B00. Refresh an existing target, otherwise take the last free
@@ -126,6 +130,12 @@ static void panel_add(ow_panel *p, int kind, const int32_t pos[3], int32_t dista
     }
 }
 
+/* 0x4723F4 with the kind 3: the ball of a network game (0x47A322) */
+void ow_panel_waypoint(ow_panel *p, const int32_t pos[3])
+{
+    panel_add(p, WAYPOINT, pos, ow_proj_dist_approx(p->at, pos), 0);
+}
+
 /* 0x46E4D0, after checking which waypoints he has reached, before his
  * position is passed to the HUD. Only the waypoints on his route count. */
 void ow_panel_route(ow_sim *sim)
@@ -137,8 +147,7 @@ void ow_panel_route(ow_sim *sim)
         const ow_mis_nav_point *np;
         if (sim->player_area_done[i] || n >= sim->mission.nav_count) continue;
         np = &sim->mission.nav_points[n];
-        if ((np->flags & 1u) == 0u)
-            panel_add(p, WAYPOINT, np->world_pos, ow_proj_dist_approx(p->at, np->world_pos), 0);
+        if ((np->flags & 1u) == 0u) ow_panel_waypoint(p, np->world_pos);
     }
 }
 
@@ -147,15 +156,51 @@ void ow_panel_target(ow_panel *p, const int32_t pos[3])
     panel_add(p, TARGET, pos, ow_proj_dist_approx(p->at, pos), 0);
 }
 
+/* From how far off somebody is noticed who shows so much (0x4722FC, 0x47247C) */
+static int32_t panel_range(const ow_sim *sim, int32_t signature)
+{
+    const int32_t percent = ow_sim_sensor_percent(sim);
+    return sim->player.combat.sensor_shield_ticks > 0 || percent == 1000
+                        ? 32000 : (int32_t)((uint32_t)signature * (uint32_t)percent) / 100;
+}
+
 /* 0x4722FC, 0x441340. Only these distances are divided by 32. */
 void ow_panel_actor(ow_sim *sim, const int32_t pos[3], int32_t signature, int32_t side)
 {
     ow_panel *p = &sim->picture.panel;
-    const int32_t percent = ow_sim_sensor_percent(sim);
-    const int32_t range = sim->player.combat.sensor_shield_ticks > 0 || percent == 1000
-                        ? 32000 : (int32_t)((uint32_t)signature * (uint32_t)percent) / 100;
     const int32_t distance = ow_proj_dist_approx(p->at, pos) / 32;
-    if (distance <= range) panel_add(p, CONTACT, pos, distance, side == sim->player.combat.team);
+    if (distance <= panel_range(sim, signature))
+        panel_add(p, CONTACT, pos, distance, side == sim->player.combat.team);
+}
+
+/* 0x47247C, 0x441340. Another player's name: he is noticed, no more than 1,000 away and no more than 80
+ * degrees to one side, and there is nothing of the level in between. The ray leaves something where the
+ * next one's body looks for the slope under his nose (0x43134A). */
+void ow_panel_name(ow_sim *sim, int slot, int32_t signature)
+{
+    ow_panel *p = &sim->picture.panel;
+    const int32_t *at = sim->players[slot].pos;
+    const int32_t away = ow_proj_dist_approx(p->at, at);
+    const uint8_t bit = (uint8_t)(1u << slot);
+    ow_col_ray_result ray;
+    int32_t to[3];
+    int16_t ang[3];
+    int k, hidden = 0;
+    if (away / 32 > panel_range(sim, signature) || (int16_t)(away / 32) > 1000) return;
+    for (k = 0; k < 3; k++) to[k] = (int32_t)((uint32_t)at[k] - (uint32_t)p->at[k]);
+    ow_hy_vec3_to_angles(to, away, ang);
+    k = ow_body_angle_wrap_16((int32_t)ang[2] - p->yaw);
+    if (k > 910 || k < -910) return;
+    if (sim->has_dpc) {
+        hidden = ow_col_hierarchy_raycast(&sim->dpc, p->at, at, 1, &ray);
+        if (ray.leaves) sim->shot_left = ray.left;
+    }
+    if (hidden) {
+        p->seen &= (uint8_t)~bit;
+    } else {
+        p->seen |= bit;
+        p->named |= bit;
+    }
 }
 
 /* 0x4412D0, 0x47175A */
@@ -330,5 +375,5 @@ void ow_panel_finish(ow_sim *sim, const int32_t turned[9])
     sim->picture.panel.shape_count = 0;
     panel_brackets(sim, turned);
     panel_bars(sim);
-    panel_radar(sim);
+    if (ow_peers_rule(sim, OW_PEER_RULE_RADAR)) panel_radar(sim); /* 0x442595 */
 }

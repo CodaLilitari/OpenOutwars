@@ -104,11 +104,12 @@ static void test_grab_and_sensors(void)
 
 /* Lose sight of a manually selected actor between the two lock passes.
  * The first pass has already offered him to the panel. */
-static int visible_once(void *user, const int32_t from[3], const int32_t to[3])
+static int visible_once(void *user, const int32_t from[3], const int32_t to[3], ow_lock_ray whose)
 {
     const ow_panel *p = user;
     (void)from;
     (void)to;
+    (void)whose;
     return p->count == 0;
 }
 

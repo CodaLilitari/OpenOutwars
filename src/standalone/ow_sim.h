@@ -18,6 +18,7 @@
 #include "standalone/ow_formats.h"
 #include "standalone/ow_looks.h"
 #include "standalone/ow_mission_core.h"
+#include "standalone/ow_peers.h"
 #include "standalone/ow_picture.h"
 #include "standalone/ow_proj_core.h"
 #include "standalone/ow_script_fx.h"
@@ -206,6 +207,8 @@ typedef struct ow_player_combat_ext {
 
     /* Verified hook player body state (0x428980 / 0x42F8E0 / 0x470EA4) */
     ow_body_state body;
+    int32_t       place[3];      /* +0x24: where the other actors have him, that is after his last step. What
+                                    his machine says of him moves only his body before the next one. */
     float         sync_yaw_deg;
     float         sync_pitch_deg;
     float         sync_vel[3];
@@ -416,7 +419,14 @@ typedef struct ow_pilot_picture {
     const ow_dpc_scene *suit;
     ow_motion_pose      pose;
     int32_t             clip, time;
+    int                 figure; /* he was to be seen in the last picture, which is what his shadow goes by */
 } ow_pilot_picture;
+
+/* An end of the mission that is still so many ticks away */
+#define OW_SIM_MAX_ENDS 4
+typedef struct ow_sim_end {
+    int32_t ticks, result;
+} ow_sim_end;
 
 typedef struct ow_sim {
     int            loaded;
@@ -430,6 +440,10 @@ typedef struct ow_sim {
     uint32_t       last_dt_ms;
 
     int32_t        mission_result; /* OW_MISSION_RUNNING / VICTORY(4) / FAILED(5) */
+    ow_sim_end     ends[OW_SIM_MAX_ENDS]; /* 0x954A00: how it will end (ow_sim_ends) */
+    int32_t        end_count;
+    int32_t        script_ended;   /* 0xA03AB8 */
+    int32_t        ended;          /* 0x954A24: it has, with this result, and what comes next is somebody else's */
     int32_t        bonus_count;
     int32_t        countdown_active;
     int64_t        countdown_remaining_us;
@@ -528,11 +542,14 @@ typedef struct ow_sim {
     void                *combat_ctx;   /* owned by ow_combat */
     void                *ai_ctx;       /* owned by ow_ai */
     void                *net_ctx;      /* optional back-pointer to ow_net_session */
+    ow_peers            *peers;        /* a network game by the original's rules, or NULL (ow_peers.h) */
     const ow_pe_string_table *res_strings; /* optional non-owning owres.dll string table */
 
     /* The network roster can change suit and gender during a mission.
      * Borrow the models from the game, as for the campaign's suit. */
     const ow_dpc_scene *mp_suits[OW_SIM_SUIT_CLASSES][2];
+    int32_t             mp_suit_radius[OW_SIM_SUIT_CLASSES][2]; /* their bounds, for the shots */
+    const ow_dpc_scene *thing_model[3]; /* the blue flag, the red one and the ball (2810, 2811, 2802) */
     ow_pilot_picture    pilot_picture[OW_SIM_MAX_PLAYERS];
 } ow_sim;
 
@@ -581,6 +598,12 @@ void     ow_sim_sync_slot_to_local_player(ow_sim *sim);
 void     ow_sim_broadcast_trigger_event(ow_sim *sim, uint8_t kind,
                                         int32_t ea, int32_t eb, int32_t ec, int32_t ed);
 void     ow_sim_push_text_message(ow_sim *sim, const char *msg);
+
+/* The mission ends like that in so many ticks (0x47AC6C). Until then it goes on, and another end can come
+ * before this one. What has been said first is mission_result until one of them has come. No ticks:
+ * a death, or he has stayed outside for too long, which ends nothing once the script has (0x4843C4). */
+void     ow_sim_ends(ow_sim *sim, int32_t result, int32_t ticks);
+#define OW_SIM_SCRIPT_END_TICKS 0x2D0 /* so long a mission goes on after the script has ended it (0x4858D4) */
 void     ow_sim_push_text_resource(ow_sim *sim, uint32_t id); /* a string of owres.dll */
 /* The areas of the script that a player stands in (0x485EB8) */
 void     ow_sim_player_area_tick(ow_sim *sim, const int32_t pos[3]);

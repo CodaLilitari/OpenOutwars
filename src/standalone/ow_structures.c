@@ -420,7 +420,7 @@ void ow_struct_damage(ow_sim *sim, int32_t slot, int32_t damage)
         return;
     }
     ow_struct_destroy(sim, slot);
-    /* in a network game, 0x466F28 sends message 0xE with the record index */
+    ow_peers_breaks(sim, slot);
 }
 
 void ow_struct_destroy(ow_sim *sim, int32_t slot)
@@ -538,7 +538,7 @@ void ow_struct_blast(ow_sim *sim, const int32_t pos[3], int32_t radius, int32_t 
             ow_col_ray_result ray;
             if (ow_col_hierarchy_raycast(&sim->dpc, rp->pos, pos, 0, &ray) != 0) continue;
         }
-        (void)ow_combat_apply_player_hit(sim, (int)i, (int)dmg, 1, -1,
+        (void)ow_combat_apply_player_hit(sim, (int)i, (int)dmg, 1, sim->peers != NULL ? OW_HIT_BY_A_STRUCTURE : -1,
                                          (float)(int16_t)wsub(rp->pos[0], pos[0]),
                                          (float)(int16_t)wsub(rp->pos[1], pos[1]),
                                          (float)(int16_t)wsub(rp->pos[2], pos[2]));

@@ -56,11 +56,12 @@ typedef struct changes {
     int sensors;
 } changes;
 
-static int world_clear(void *user, const int32_t from[3], const int32_t to[3])
+static int world_clear(void *user, const int32_t from[3], const int32_t to[3], ow_lock_ray whose)
 {
     int32_t v[7];
     uint32_t h;
     (void)user;
+    (void)whose;
     memcpy(v, from, 3 * sizeof *v);
     memcpy(v + 3, to, 3 * sizeof *v);
     v[6] = g_s.salt;

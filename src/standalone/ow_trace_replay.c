@@ -2,6 +2,7 @@
 
 #include "platform/ow_dik_map.h"
 #include "standalone/ow_ai.h"
+#include "standalone/ow_picture.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -48,7 +49,11 @@ void ow_trace_diff_opts_defaults(ow_trace_diff_opts *opts)
 
 void ow_trace_file_free(ow_trace_file *tf)
 {
+    uint32_t i;
+    int k;
     if (tf == NULL) return;
+    for (i = 0u; i < tf->frame_count && tf->has_net; i++)
+        for (k = 0; k < 5; k++) free((void *)(uintptr_t)tf->frames[i].net[k]);
     free(tf->frames);
     memset(tf, 0, sizeof(*tf));
 }
@@ -163,6 +168,68 @@ static int take_key(const char **pp, const char *key)
     return 1;
 }
 
+static const char *const NET_MODES[] = {"all", "assassin", "cyborg", "teams", "flags", "ball"};
+
+/* SLOT,MODE,RULES wings=0|1 spawn=SEED clock=MS,US pictures=N delay=N players=LOOKS;LOOKS... : the first
+ * of them is the host. Then waits=TICKS[,STATE];... for each picture before the first update, and in an
+ * assassins' game victims=SLOT,SLOT..., whom everybody is after. */
+static int parse_net_header(const char **pp, ow_trace_file *out)
+{
+    ow_peers_setup *net = &out->net;
+    const char *p = *pp;
+    int k;
+    if (parse_i32_tok(&p, &net->own) != 0 || *p++ != ',') return -1;
+    for (k = 0; k < 6; k++) {
+        const size_t n = strlen(NET_MODES[k]);
+        if (strncmp(p, NET_MODES[k], n) == 0 && p[n] == ',') break;
+    }
+    if (k == 6) return -1;
+    net->mode = k;
+    p += strlen(NET_MODES[k]) + 1u;
+    if (parse_hex_tok(&p, &net->rules) != 0) return -1;
+    if (!take_key(&p, "wings=") || parse_i32_tok(&p, &net->wings) != 0) return -1;
+    if (!take_key(&p, "spawn=") || parse_hex_tok(&p, &net->spawn_seed) != 0) return -1;
+    if (!take_key(&p, "clock=") || parse_u32_tok(&p, &net->begun_ms) != 0 || *p++ != ',' ||
+        parse_u32_tok(&p, &out->net_clock) != 0)
+        return -1;
+    if (!take_key(&p, "pictures=") || parse_u32_tok(&p, &out->net_pictures) != 0) return -1;
+    if (!take_key(&p, "delay=") || parse_i32_tok(&p, &out->net_delay) != 0) return -1;
+    if (!take_key(&p, "players=")) return -1;
+    for (k = 0; k < OW_PEERS; k++) {
+        if (parse_hex_tok(&p, &net->looks[k]) != 0) return -1;
+        net->there[k] = 1u;
+        snprintf(net->name[k], sizeof net->name[k], "Player %d", k + 1);
+        if (*p != ';') break;
+        p++;
+    }
+    if (take_key(&p, "waits=")) {
+        while (*p == '-' || isdigit((unsigned char)*p)) {
+            const uint32_t n = out->net_wait_count;
+            if (n == OW_TRACE_WAITS || parse_i32_tok(&p, &out->net_wait[n].ticks) != 0) return -1;
+            out->net_wait[n].has_rng = *p == ',';
+            if (*p == ',' && (p++, parse_hex_tok(&p, &out->net_wait[n].rng)) != 0) return -1;
+            out->net_wait_count++;
+            if (*p != ';') break;
+            p++;
+        }
+    }
+    if (take_key(&p, "victims=")) {
+        net->has_victims = 1;
+        for (k = 0; k < OW_PEERS; k++) {
+            if (parse_i32_tok(&p, &net->victim[k]) != 0 || net->victim[k] < -1 || net->victim[k] >= OW_PEERS) return -1;
+            if (*p == ',') p++;
+        }
+    }
+    out->has_net = 1;
+    *pp = p;
+    return net->own >= 0 && net->own < OW_PEERS && net->there[net->own] ? 0 : -1;
+}
+
+int ow_trace_parse_net(const char *text, ow_trace_file *out)
+{
+    return text != NULL && out != NULL && parse_net_header(&text, out) == 0 && *skip_ws(text) == '\0' ? 0 : -1;
+}
+
 static int parse_header_line(const char *line, ow_trace_file *out)
 {
     const char *p = skip_ws(line);
@@ -197,6 +264,7 @@ static int parse_header_line(const char *line, ow_trace_file *out)
         if (parse_i32_tok(&p, &out->detail) != 0 || out->detail < 0 || out->detail > 2) return -1;
         out->has_detail = 1;
     }
+    if (take_key(&p, "net=") && parse_net_header(&p, out) != 0) return -1;
     return *skip_ws(p) == '\0' ? 0 : -1;
 }
 
@@ -229,7 +297,24 @@ static uint32_t sounds_sum(const char *text, size_t n)
     return n == 0u ? 0u : h == 0u ? 1u : h;
 }
 
-static int parse_tick_line(const char *line, ow_trace_frame *fr)
+/* In the order of a line */
+static const struct {
+    char name;
+    int  field;
+} NET_FIELDS[5] = {{'q', OW_TRACE_NET_OTHERS}, {'b', OW_TRACE_NET_POINTS}, {'g', OW_TRACE_NET_FLAGS},
+                   {'n', OW_TRACE_NET_READ}, {'o', OW_TRACE_NET_SENT}};
+
+static char *copy_text(const char *text, size_t n)
+{
+    char *out = (char *)malloc(n + 1u);
+    if (out != NULL) {
+        memcpy(out, text, n);
+        out[n] = '\0';
+    }
+    return out;
+}
+
+static int parse_tick_line(const char *line, int has_net, ow_trace_frame *fr)
 {
     const char *p = skip_ws(line);
     int i;
@@ -366,6 +451,13 @@ static int parse_tick_line(const char *line, ow_trace_frame *fr)
                 p = skip_ws(p + 2 + n);
             }
         if (!fr->has_rng && !fr->has_clock && !fr->has_rng_end && !fr->has_rng_picture && !fr->has_view) return -1;
+        for (i = 0; i < 5; i++)
+            if (p[0] == NET_FIELDS[i].name && p[1] == '=') {
+                const size_t n = strcspn(p + 2, " \t|");
+                if (n == 0u || !has_net) return -1;
+                fr->net[NET_FIELDS[i].field] = copy_text(p + 2, n);
+                p = skip_ws(p + 2 + n);
+            }
     }
     return (*p == '\0') ? 0 : -1;
 }
@@ -418,7 +510,9 @@ int ow_trace_parse(const char *text, ow_trace_file *out)
             got_header = 1;
         } else if (*q == 'T' && !out->has_footer) {
             ow_trace_frame fr;
-            if (parse_tick_line(q, &fr) != 0) {
+            if (parse_tick_line(q, out->has_net, &fr) != 0) {
+                int k;
+                for (k = 0; k < 5; k++) free((void *)(uintptr_t)fr.net[k]);
                 if (line_buf != stack_buf) free(line_buf);
                 ow_trace_file_free(out);
                 return -1;
@@ -582,7 +676,7 @@ void ow_trace_capture_sim_frame(const ow_sim *sim, uint32_t tick,
     }
     if (sim->player.hp <= 0 ||
         sim->player.combat.body.death_timer_4610 > 0 ||
-        sim->player.combat.body.fall_death_timer_4612 > 0) {
+        sim->player.combat.body.fall_death_timer_4612 > 0 || (sim->peers != NULL && sim->peers->waits)) {
         mode |= OW_TRACE_MODE_DEAD;
     }
     if (sim->mission_result != OW_MISSION_RUNNING) {
@@ -691,6 +785,10 @@ size_t ow_trace_format_frame(char *buf, size_t cap, const ow_trace_frame *fr)
         }
         for (i = 0u; i < 3u; i++)
             if (fr->sounds[i] != NULL && fr->sounds[i][0] != '\0') TR_PUT(" %c=%s", "sfm"[i], fr->sounds[i]);
+        for (i = 0u; i < 5u; i++) {
+            const char *text = fr->net[NET_FIELDS[i].field];
+            if (text != NULL && text[0] != '\0') TR_PUT(" %c=%s", NET_FIELDS[i].name, text);
+        }
     }
     TR_PUT("\n");
 #undef TR_PUT
@@ -1000,6 +1098,159 @@ static uint64_t trace_actions(uint64_t bits)
     return acts;
 }
 
+/* ---- a network game ------------------------------------------------------- */
+
+static int net_write_header(FILE *dump, const ow_trace_file *trace)
+{
+    const ow_peers_setup *net = &trace->net;
+    int k, n = trace->has_net ? fprintf(dump, " net=%d,%s,0x%x wings=%d spawn=0x%x clock=%u,%u pictures=%u delay=%d players=",
+                                        (int)net->own, NET_MODES[net->mode], (unsigned)net->rules, (int)net->wings,
+                                        (unsigned)net->spawn_seed, (unsigned)net->begun_ms,
+                                        (unsigned)trace->net_clock, (unsigned)trace->net_pictures,
+                                        (int)trace->net_delay) : 0;
+    for (k = 0; k < OW_PEERS && trace->has_net && net->there[k] && n >= 0; k++)
+        n = fprintf(dump, "%s0x%x", k ? ";" : "", (unsigned)net->looks[k]);
+    for (k = 0; k < (int)trace->net_wait_count && n >= 0; k++) {
+        n = fprintf(dump, "%s%d", k ? ";" : " waits=", (int)trace->net_wait[k].ticks);
+        if (trace->net_wait[k].has_rng && n >= 0) n = fprintf(dump, ",0x%x", (unsigned)trace->net_wait[k].rng);
+    }
+    for (k = 0; k < OW_PEERS && trace->has_net && net->has_victims && n >= 0; k++)
+        n = fprintf(dump, "%s%d", k ? "," : " victims=", (int)net->victim[k]);
+    return n < 0 ? -1 : fprintf(dump, "\n");
+}
+
+/* While they wait for one another the camera is where the level's coordinates begin, and looks ahead. */
+static void net_waits(ow_sim *sim, const ow_trace_file *trace)
+{
+    const ow_body_camera camera = sim->camera;
+    int16_t *view = sim->player.combat.body.view, was[3];
+    uint32_t i;
+    memcpy(was, view, sizeof was);
+    memset(view, 0, sizeof was);
+    memset(sim->camera.pos, 0, sizeof sim->camera.pos);
+    for (i = 0u; i < trace->net_wait_count; i++) {
+        sim->clock.dt_ticks = trace->net_wait[i].ticks;
+        if (trace->net_wait[i].has_rng) sim->rng_state = trace->net_wait[i].rng;
+        ow_peers_marks(sim);
+        ow_picture_step(sim);
+    }
+    sim->camera = camera;
+    memcpy(view, was, sizeof was);
+}
+
+int ow_trace_net_begin(ow_sim *sim, const ow_trace_file *trace)
+{
+    ow_peers_setup set = trace->net;
+    set.clock_us = (uint64_t)trace->net_clock - (trace->frame_count ? trace->frames[0].dt_us : 0u);
+    if (ow_peers_begin(sim, &set) != 0) return -1;
+    net_waits(sim, trace);
+    sim->clock.frame_count = trace->net_pictures - 1u; /* the first update has one more */
+    return 0;
+}
+
+static int hex_digit(char c)
+{
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+}
+
+/* One message of a list, SLOT.HEX or -.HEX. Returns where the next one begins, or NULL */
+static const char *net_message(const char *p, ow_peer_message *m)
+{
+    const char *next = strchr(p, ';');
+    const char *end = next != NULL ? next : p + strlen(p);
+    m->slot = *p >= '0' && *p < '0' + OW_PEERS ? *p - '0' : -1;
+    m->size = 0u;
+    if (*p != '\0' && p[1] == '.')
+        for (p += 2; p + 1 < end && m->size < OW_PEER_MESSAGE_CAP; p += 2)
+            m->bytes[m->size++] = (uint8_t)(hex_digit(p[0]) << 4 | hex_digit(p[1]));
+    return next != NULL ? next + 1 : NULL;
+}
+
+/* Whether a message has to do with the game, and not with the rooms before it or with whether
+ * another one has arrived */
+static int net_is_the_games(const ow_peer_message *m)
+{
+    if (m->size < 2u) return 0;
+    if (m->bytes[0] == OW_PEER_STATE) return 1;
+    return m->bytes[0] == OW_PEER_EVENT && ((m->bytes[1] >= 5u && m->bytes[1] <= 0x1Du) || m->bytes[1] == 0x22u ||
+                                            m->bytes[1] == 0x23u);
+}
+
+static void net_comes_in(ow_sim *sim, const char *text)
+{
+    ow_peer_message m;
+    while (text != NULL && *text != '\0') {
+        text = net_message(text, &m);
+        if (net_is_the_games(&m)) (void)ow_peers_receive(sim, m.slot, m.bytes, m.size);
+    }
+}
+
+size_t ow_trace_put_message(const ow_peer_message *m, char *out, size_t at, size_t cap)
+{
+    uint32_t i;
+    if (at + 2u * m->size + 8u > cap) return at;
+    if (at > 0u) out[at++] = ';';
+    out[at++] = (char)(m->slot < 0 ? '-' : '0' + m->slot);
+    out[at++] = '.';
+    for (i = 0u; i < m->size; i++) {
+        static const char digits[] = "0123456789abcdef";
+        out[at++] = digits[m->bytes[i] >> 4];
+        out[at++] = digits[m->bytes[i] & 15u];
+    }
+    out[at] = '\0';
+    return at;
+}
+
+static void net_goes_out(ow_sim *sim, char *out, size_t cap)
+{
+    ow_peer_message m;
+    size_t at = 0u;
+    out[0] = '\0';
+    while (ow_peers_take(sim, &m)) at = ow_trace_put_message(&m, out, at, cap);
+}
+
+/* The recorded messages without those that are not the game's */
+static void net_games_only(const char *text, char *out, size_t cap)
+{
+    ow_peer_message m;
+    size_t at = 0u;
+    out[0] = '\0';
+    while (text != NULL && *text != '\0') {
+        text = net_message(text, &m);
+        if (net_is_the_games(&m)) at = ow_trace_put_message(&m, out, at, cap);
+    }
+}
+
+void ow_trace_give_input(ow_sim *sim, const ow_trace_file *trace, uint32_t i)
+{
+    const ow_trace_frame *orig = &trace->frames[i];
+    ow_sim_input in;
+    memset(&in, 0, sizeof(in));
+    /* OW_TR_DRIVER_IDLE through OW_TR_DRIVER_SCRIPT inject the merged
+     * keys after the device poll. Manual recordings keep live input. */
+    in.scripted = trace->driver_id >= 0 && trace->driver_id <= 2;
+    in.actions  = trace_actions(orig->actions);
+    in.mouse_dx = orig->mouse_dx;
+    in.mouse_dy = orig->mouse_dy;
+    if (orig->actions & OW_SIM_ACT_CAMERA_TOGGLE) {
+        /* The recorder's bit is the key for the view before (0x49), and a
+         * key goes before the action. */
+        in.has_dik = 1;
+        in.dik_keys[OW_DIK_F4] = 0x80u;
+    }
+    ow_sim_set_input(sim, &in);
+    /* A recorded mission clock ends the tick on the original's total,
+     * so time triggers and the countdown see the same seconds. */
+    if (orig->has_clock) {
+        sim->has_clock_target = 1;
+        sim->clock_target_us  = (int64_t)orig->clock_us;
+    }
+    if (trace->whole[0] > 0 && sim->player.hp > 0) {
+        sim->player.hp    = trace->whole[0];
+        sim->player.armor = trace->whole[1];
+    }
+}
+
 int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
                          const ow_trace_diff_opts *opts,
                          ow_trace_diff_report *out_report)
@@ -1010,6 +1261,7 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
     FILE *dump = NULL;
     char *dump_line = NULL;
     char *sounds = NULL; /* the text of the update's requests, of its picture's, and of the music */
+    char *net = NULL;    /* and those of a network game, with what it should have sent */
     int k, hears = 0;
     ow_trace_frame last_sa;
     uint32_t tick_rng = 0u, load_begin, load_end;
@@ -1046,6 +1298,7 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
     out_report->frame_rng_first_div = -2;
     out_report->picture_first_div   = -2;
     out_report->sounds_first_div    = -2;
+    for (k = 0; k < 4; k++) out_report->net_first_div[k] = -2;
     for (i = 0u; i < trace->frame_count && !hears; i++) hears = trace->frames[i].sounds_sum[0] != 0u;
 
     /* Measure the actual member build. Recomputing from the mission alone
@@ -1058,6 +1311,13 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
                                ? (load_begin == trace->rng_at_load && load_end == trace->rng_after_load)
                                : -1;
 
+    if (trace->has_net) {
+        net = (char *)malloc(5u * OW_TRACE_SOUNDS_CAP);
+        if (net == NULL || ow_trace_net_begin(sim, trace) != 0) {
+            free(net);
+            return -1;
+        }
+    }
     if (hears || opts->frame != NULL || (opts->dump_path != NULL && opts->dump_path[0] != '\0'))
         sounds = (char *)malloc(3u * OW_TRACE_SOUNDS_CAP);
     if (opts->dump_path != NULL && opts->dump_path[0] != '\0') {
@@ -1067,17 +1327,19 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
             if (dump != NULL) fclose(dump);
             free(dump_line);
             free(sounds);
+            free(net);
             return -1;
         }
         if (fprintf(dump, "# openoutwars standalone replay of %s\n"
                       "OWTR 1 mission=%s original_sim=0 tick_rate=%u seed=%u driver=%d"
-                      " rng_at_load=0x%x rng_after_load=0x%x\n",
+                      " rng_at_load=0x%x rng_after_load=0x%x",
                 trace->mission, trace->mission, (unsigned)trace->tick_rate,
                 (unsigned)trace->seed, (int)trace->driver_id,
-                (unsigned)load_begin, (unsigned)load_end) < 0) {
+                (unsigned)load_begin, (unsigned)load_end) < 0 || net_write_header(dump, trace) < 0) {
             fclose(dump);
             free(dump_line);
             free(sounds);
+            free(net);
             return -1;
         }
     }
@@ -1087,7 +1349,6 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
         const ow_trace_frame *next = i + 1u < trace->frame_count ? &trace->frames[i + 1u] : NULL;
         const int boundary = orig->has_rng && next != NULL && next->has_rng;
         ow_trace_frame sa;
-        ow_sim_input in;
         uint32_t cat_mask = 0u;
         double delta = 0.0;
         char fields[OW_TRACE_FIELDS_CAP];
@@ -1095,20 +1356,6 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
 
         memcpy(prev_trigs, sim->trigger_fire_count, sizeof(prev_trigs));
 
-        memset(&in, 0, sizeof(in));
-        /* OW_TR_DRIVER_IDLE through OW_TR_DRIVER_SCRIPT inject the merged
-         * keys after the device poll. Manual recordings keep live input. */
-        in.scripted = trace->driver_id >= 0 && trace->driver_id <= 2;
-        in.actions  = trace_actions(orig->actions);
-        in.mouse_dx = orig->mouse_dx;
-        in.mouse_dy = orig->mouse_dy;
-        if (orig->actions & OW_SIM_ACT_CAMERA_TOGGLE) {
-            /* The recorder's bit is the key for the view before (0x49), and a
-             * key goes before the action. */
-            in.has_dik = 1;
-            in.dik_keys[OW_DIK_F4] = 0x80u;
-        }
-        ow_sim_set_input(sim, &in);
 
         /* Normally each update starts on the recorded stream. A continuous
          * run takes only the spawn seed, never a correction mid-flight. */
@@ -1117,19 +1364,10 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
             out_report->synchronized_ticks++;
         }
         tick_rng = sim->rng_state;
-        /* A recorded mission clock ends the tick on the original's total,
-         * so time triggers and the countdown see the same seconds. */
-        if (orig->has_clock) {
-            sim->has_clock_target = 1;
-            sim->clock_target_us  = (int64_t)orig->clock_us;
-        }
-
-        if (trace->whole[0] > 0 && sim->player.hp > 0) {
-            sim->player.hp    = trace->whole[0];
-            sim->player.armor = trace->whole[1];
-        }
+        ow_trace_give_input(sim, trace, i);
 
         sim->audio_event_count = 0u; /* nobody plays them here */
+        if (net != NULL) net_comes_in(sim, orig->net[OW_TRACE_NET_READ]);
         ow_sim_step_exact(sim, orig->dt_ticks, orig->dt_us);
 
         ow_trace_capture_sim_frame(sim, orig->tick, orig->dt_ticks, orig->dt_us,
@@ -1146,6 +1384,24 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
                 sa.sounds[k] = text;
                 sa.sounds_sum[k] = sounds_sum(sa.sounds[k], strlen(sa.sounds[k]));
             }
+        for (k = 0; k < 4 && net != NULL; k++) {
+            char *const text = net + (size_t)k * OW_TRACE_SOUNDS_CAP;
+            const char *want = orig->net[k];
+            if (k == OW_TRACE_NET_SENT) {
+                char *const games = net + (size_t)4 * OW_TRACE_SOUNDS_CAP;
+                net_goes_out(sim, text, OW_TRACE_SOUNDS_CAP);
+                net_games_only(want, games, OW_TRACE_SOUNDS_CAP);
+                want = games;
+            } else {
+                (void)ow_peers_text(sim, "qbg"[k], text, OW_TRACE_SOUNDS_CAP);
+            }
+            sa.net[k] = text;
+            if (out_report->net_first_div[k] == -2) out_report->net_first_div[k] = -1;
+            if (strcmp(text, want != NULL ? want : "") == 0)
+                out_report->net_alike[k]++;
+            else if (out_report->net_first_div[k] < 0)
+                out_report->net_first_div[k] = (int32_t)orig->tick;
+        }
         if (hears) {
             if (out_report->sounds_first_div == -2) out_report->sounds_first_div = -1;
             if (sa.sounds_sum[0] == orig->sounds_sum[0])
@@ -1206,6 +1462,7 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
                 fclose(dump);
                 free(dump_line);
                 free(sounds);
+                free(net);
                 return -1;
             }
             last_sa = sa;
@@ -1287,6 +1544,7 @@ int ow_trace_replay_diff(ow_sim *sim, const ow_trace_file *trace,
     }
 
     free(sounds);
+    free(net);
     if (dump != NULL) {
         int written = fprintf(dump, "E ticks=%u final_result=%d final_pos=%d,%d,%d final_hp=%d final_armour=%d\n",
                 (unsigned)trace->frame_count, (int)last_sa.result, (int)last_sa.pos[0],
@@ -1392,5 +1650,17 @@ int ow_trace_format_report_json(const ow_trace_file *trace,
         (int)rep->sounds_first_div, (unsigned)rep->sounds_alike);
 
     if (n < 0 || (size_t)n >= out_cap) return -1;
+    if (trace->has_net) {
+        static const char *const names[4] = {"others", "points", "flags", "sent"};
+        int k, more;
+        n--; /* the last bracket */
+        for (k = 0; k < 4; k++) {
+            more = snprintf(out_buf + n, out_cap - (size_t)n, "%s\"%s\":{\"first_div\":%d,\"alike\":%u}%s",
+                            k == 0 ? ",\"net\":{" : ",", names[k], (int)rep->net_first_div[k],
+                            (unsigned)rep->net_alike[k], k == 3 ? "}}" : "");
+            if (more < 0 || (size_t)more >= out_cap - (size_t)n) return -1;
+            n += more;
+        }
+    }
     return n;
 }

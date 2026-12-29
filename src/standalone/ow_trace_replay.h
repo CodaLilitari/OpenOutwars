@@ -9,6 +9,7 @@
  * diverged field(s), original vs standalone values, and delta magnitude.
  */
 
+#include "standalone/ow_peers.h"
 #include "standalone/ow_sim.h"
 
 #include <stddef.h>
@@ -94,7 +95,20 @@ typedef struct ow_trace_frame {
      * text, those from a file a hash of it, and 0 for none. */
     const char   *sounds[3];
     uint32_t      sounds_sum[3];
+    /* Of a network game (tools/emulate_network.py), by OW_TRACE_NET_*: q=, b=, g=, o= and n=.
+     * Those from a file belong to it. NULL for none */
+    const char   *net[5];
 } ow_trace_frame;
+
+enum {
+    OW_TRACE_NET_OTHERS = 0, /* q=: how the others stand and move */
+    OW_TRACE_NET_POINTS = 1, /* b= */
+    OW_TRACE_NET_FLAGS  = 2, /* g=: who has them, and the ball */
+    OW_TRACE_NET_SENT   = 3, /* o=: his own messages, */
+    OW_TRACE_NET_READ   = 4  /* n=: and those that have come */
+};
+
+#define OW_TRACE_WAITS 64 /* the last pictures before the first update of a network game */
 
 typedef struct ow_trace_file {
     uint32_t        schema_version;
@@ -117,6 +131,17 @@ typedef struct ow_trace_file {
      * it, for a simulation does not know. */
     int32_t         has_detail;
     int32_t         detail;
+    /* A network game (net=, wings=, players=) */
+    int32_t         has_net;
+    int32_t         net_delay;    /* after so many updates a message arrives */
+    uint32_t        net_clock;    /* microseconds of the machine's own clock in the first update, */
+    uint32_t        net_pictures; /* and the frames until then, for the players have waited for one another */
+    struct {
+        int32_t  ticks, has_rng;
+        uint32_t rng;
+    } net_wait[OW_TRACE_WAITS];   /* the pictures of that time: how far each goes on, and the random numbers for it */
+    uint32_t        net_wait_count;
+    ow_peers_setup  net;
     ow_trace_frame *frames;
     uint32_t        frame_count;
     uint32_t        frame_cap;
@@ -216,6 +241,9 @@ typedef struct ow_trace_diff_report {
      * tools/emulate_game.py compares all but those, and the music (m=). */
     int32_t  sounds_first_div;
     uint32_t sounds_alike;
+    /* The same for the fields of a network game, OW_TRACE_NET_OTHERS to OW_TRACE_NET_SENT */
+    int32_t  net_first_div[4];
+    uint32_t net_alike[4];
 } ow_trace_diff_report;
 
 void ow_trace_diff_opts_defaults(ow_trace_diff_opts *opts);
@@ -246,6 +274,16 @@ int ow_trace_compare_frames(const ow_trace_frame *orig,
                             char *out_detail, size_t detail_cap,
                             double *out_delta,
                             uint32_t *out_cat_mask);
+
+/* What the player does in an update and what the mission's clock says after it, before the update */
+void ow_trace_give_input(ow_sim *sim, const ow_trace_file *trace, uint32_t i);
+
+/* Of a network game: the text after net= in the header (0, or -1 when it makes no sense), its players
+ * with the pictures drawn while they wait for one another (-1 without memory), and one more message in
+ * a text, SLOT.HEX;SLOT.HEX... (returns its length). */
+int    ow_trace_parse_net(const char *text, ow_trace_file *out);
+int    ow_trace_net_begin(ow_sim *sim, const ow_trace_file *trace);
+size_t ow_trace_put_message(const ow_peer_message *m, char *out, size_t at, size_t cap);
 
 /* Replay recorded inputs through an initialized ow_sim and compare every tick
  * against the recorded trace. Returns 0 on success, -1 on invalid args. */

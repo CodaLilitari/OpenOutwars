@@ -1556,8 +1556,7 @@ static void test_hierarchy_collide_unit(void)
     OW_ASSERT_EQ_INT(ow_dpc_parse(raw, sizeof(raw), NULL, &scene), 0);
     OW_ASSERT(scene.raw_data != NULL);
     OW_ASSERT_EQ_U32(scene.root_offset, (uint32_t)off_root0);
-    OW_ASSERT_EQ_U32(scene.volume_root_count, 1u);
-    OW_ASSERT_EQ_U32(scene.volume_roots[0], (uint32_t)off_root1);
+    OW_ASSERT_EQ_U32(scene.volume_root, (uint32_t)off_root1);
 
     ow_col_angles_to_matrix(zero_ang, prev_rot);
 
@@ -1710,8 +1709,7 @@ static void test_hierarchy_collide_unit(void)
 
             /* The point query says that it has met the turning node, which
              * it does only inside the zone. It looks under the volumes' roots. */
-            sc2.volume_root_count = 1u;
-            sc2.volume_roots[0] = (uint32_t)o_r0;
+            sc2.volume_root = (uint32_t)o_r0;
             ow_col_world_point_query(&sc2, cur_pos, &pq);
             OW_ASSERT_EQ_U32(pq.turned, 1u);
             cur_pos[0] = 6000;
@@ -1787,7 +1785,7 @@ static void test_hierarchy_collide_unit(void)
     }
 
     /* 4. Render-hidden (flags & 2) sid==6 op=13 volume: ow_dpc_parse skips flags & 2
-     *    for rendering (scene.volume_count == 0, scene.volume_root_count == 1), yet BOTH
+     *    for rendering (scene.volume_count == 0, scene.volume_root is set), yet BOTH
      *    the player's body AND ow_sim trigger kind=1 param=5 MUST still detect it. */
     {
         uint8_t raw_hid[1024];
@@ -1837,7 +1835,7 @@ static void test_hierarchy_collide_unit(void)
 
         OW_ASSERT_EQ_INT(ow_dpc_parse(raw_hid, sizeof(raw_hid), NULL, &sc_hid), 0);
         OW_ASSERT_EQ_U32(sc_hid.volume_count, 0u);
-        OW_ASSERT_EQ_U32(sc_hid.volume_root_count, 1u);
+        OW_ASSERT(sc_hid.volume_root != 0u);
 
         init_empty_mission(mis);
         mis->units[0].world_pos[0] = 0;

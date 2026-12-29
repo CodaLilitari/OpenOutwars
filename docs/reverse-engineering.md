@@ -177,16 +177,18 @@ The walk through a level finds its doors, keys, lifts and towers by the ids of t
 | --- | --- | --- |
 | `0x1644` | Water. He is heard when he comes in and when he goes out (`0x5B`), moves his limbs half as fast, and loses a third less by every hit | anub04, dead02, dead2m, oasis01, oasis02, oasis1m |
 | `0x1648` | Acid, which counts as water. One update in 16 it hurts him by 1, but a third less than 1, cut off, is 0 (`0x471DBF`). So nobody has ever lost a point to it | anub04, anub05 |
-| `0x1647` | Lava: `ticks / 2 + 1` points in every update, whatever his armour at least `ticks / 4 + 1` | dead04, dead2m, mik01, rag02, rag2m |
+| `0x1647` | Lava: `ticks / 2 + 1` points in every update, whatever his armour at least `ticks / 4 + 1` | dead04, dead2m, mik01, rag02 |
 | `0x15E1` | A chasm: 500 points, and he is gone from the picture | dead02, jug01, oasis01, oasis1m, rag04 |
 | `0x1649`, `0x164A`, `0x164B` | A current that pulls: his speed downward grows by 16, 32 or 48 in every update | jug01, rag04 |
-| `0x164C` | An updraft: with his wings out he rises, as fast as he can move in the air | anub03, anub3m |
+| `0x164C` | An updraft: with his wings out he rises, as fast as he can move in the air | anub03 |
 | `0x1645` | The [close view](#the-players-camera) | anub04, anub05 |
 | `0x164E`, `0x164F` | The script hears that he was there (event 1, his unit, 5, the id), once for each | dead03 |
 | `0x1B63`, `0x1B68`, `0x1B69` | [Doors, the lift and the lock](#doors-the-key-and-the-lift) | |
 | `0xC21`, `0xC22` | The two bases for Capture the Flag | the network maps |
 
 Nothing in the program asks for the four others that the levels have, `0x15E0`, `0x1646`, `0x164D` and `0x170C`.
+
+All volumes of a level hang from a group with the id 6, which the walk through the level keeps (`0x420C04`, at `0x12D7368`). If there are several, only the last one counts. Two of the network maps have one before it, `anub3m` with an updraft and `rag2m` with lava, and neither of these does anything.
 
 ### Doors, the key and the lift
 
@@ -907,6 +909,8 @@ A dead player finds nobody new. The spared side is 0 in single player, even when
 
 **Leftovers.** Two things in `player_physics_collide` read what something else has left. The push out of a narrow place (`0x6488DC`) is never set back to 0, so it goes on in the next one. And with his wings out and something under him (`0x43134A`), the normal at the front probe tips his nose, whether that probe has met anything or not. If it has not, the number is what the last shot of the same update has left on the stack. Every shot looks for the ground below it (`0x438070`) and then along its way (`0x4A8C4C`). These two run 84 bytes apart, so the first leaves a cell of the terrain there, how steep it is and its distance (`0x50EFAB`), and the second how far its last point is from one side of a solid (`0x4E8801`). A mine that lies on a slope goes on doing so in every update. The port keeps both.
 
+In a network game the calls of Windows that read and send the messages use that stack after the shots, so nothing is left of those. But after each other player comes the ray for [his name](network-games.md#an-update) (`0x47247C`, `0x441340`), and the next player reads what this one leaves: how far the middle of the last group of the level that it looked into is from where it began, along x (`0x4C8637`), or how far its end lies over the second triangle of the last cell of terrain (`0x4CB67A`), as the bits of a float. After the one who sits there himself it is what his look for a target leaves. The ray to the one whom he has (`0x44F37D`) leaves an address, and the ray to somebody whom he has just found by himself (`0x4366F3`) the square of the distance to the last thing with [levels of detail](data-files.md) on its way (`0x4C9E4D`), if it has come to one. Only the sign matters, for more than 113 has the nose go one way and less than -113 the other.
+
 ### Hits and death
 
 **A hit** (`player_take_hit`, `0x471C5C`) costs what his armour leaves of it, but at least the weapon's minimum, and wears the armour off by a fifth of it. In water both are a third less, and the minimum one more. From 25 points on it throws him up, and he cries out if he still lives (`0x31`, a woman `0x30`), as he does after every fall. His hit points go below 0 and stay there; only the gauges stop at 0. Nothing hurts the dead any more.
@@ -936,7 +940,7 @@ At the end of his update the player, alive or dead, takes the first pickup that 
 
 `player_give_item` (`0x473B9C`) gives half of the most in health or armour. Ammunition fills up the one weapon that it fits, by the table at `0x4739B0`; if there are several that are not full, the first two get half of what they hold. A script that issues supplies gives them to every player the same way.
 
-In a network game one of those that are gone comes back every 20 seconds or so (`powerup_respawn_tick`, `0x46E01C`). The port has a rule of its own there.
+In a network game one of those that are gone comes back every 20 seconds or so (`powerup_respawn_tick`, `0x46E01C`), if [the host's rules](network-games.md#who-dies-comes-back) have it. In a mission for one none ever does (`0x4357EC`).
 
 ### Marines
 

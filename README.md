@@ -51,9 +51,9 @@ python tools/ow_inspect.py "C:/GOG Games/Outwars"
 | Graphics | software and Direct3D renderers, both reached through DirectDraw; runs at 640×480 out of the box; GOG adds a DirectX 1–7 → Direct3D 9 wrapper |
 | Input | DirectInput |
 | Audio | QSound QMixer 3.03b for 3D sound, MCI CD audio for music (GOG plays it from OGG files via a WinMM wrapper) |
-| Multiplayer | DirectPlay 5 code and transports are present in the GOG release. A two-install TCP/IP gameplay test is still open. [Multiplayer notes](docs/multiplayer.md) |
+| Multiplayer | DirectPlay 5, every machine with every other, all of it still in the GOG release. [How it works](docs/network-games.md) is known down to each message, from up to eight copies that play with one another under emulation. A test with two real installs is still open. [Multiplayer notes](docs/multiplayer.md) |
 
-Details: [binary notes](docs/binary-notes.md) · [GOG vs. trial](docs/trial-vs-retail.md) · [multiplayer](docs/multiplayer.md) · [renderer](docs/renderer.md) · [data files and formats](docs/data-files.md) · [reverse-engineering setup](docs/reverse-engineering.md) · [original traces](docs/traces.md) · [Phase 3](docs/phase3.md) · [Phase 4 standalone preview](docs/phase4.md) · [assets & platforms](docs/assets-and-platforms.md) · [modding tools](docs/modding-tools.md) · [lobby](docs/lobby.md) · [releasing](docs/releasing.md) · [roadmap](docs/roadmap.md)
+Details: [binary notes](docs/binary-notes.md) · [GOG vs. trial](docs/trial-vs-retail.md) · [multiplayer](docs/multiplayer.md) · [network games](docs/network-games.md) · [renderer](docs/renderer.md) · [data files and formats](docs/data-files.md) · [reverse-engineering setup](docs/reverse-engineering.md) · [original traces](docs/traces.md) · [Phase 3](docs/phase3.md) · [Phase 4 standalone preview](docs/phase4.md) · [assets & platforms](docs/assets-and-platforms.md) · [modding tools](docs/modding-tools.md) · [lobby](docs/lobby.md) · [releasing](docs/releasing.md) · [roadmap](docs/roadmap.md)
 
 ## Roadmap
 
@@ -119,6 +119,7 @@ tools/run_local_tests.py     run local real-mission CTests, Python tools/tests, 
 tools/ghidra/                Ghidra script that imports the symbol map
 tools/replay_traces.py       one-command runner validating and diffing all committed traces/original/*.owtr against standalone openoutwars (standard library only)
 tools/emulate_game.py        play whole missions of the original in an emulator, record them, and compare the engine with them (unicorn; Windows is played by tools/win32_emulator.py). The other tools/emulate_*.py run single parts of it
+tools/emulate_network.py     let up to eight copies of the original play a network game with one another in emulators, and record each of them (unicorn)
 tools/record_original_traces.py  native Windows private-desktop trace recorder for unmodified GOG 1.0 outwars.exe (standard library only)
 tools/release_audit.py       check a release's bundles before they are published: platforms, version, license files, no game files (standard library only)
 tools/release_sign.py        make release keys and sign a release's checksums (cryptography); see docs/releasing.md

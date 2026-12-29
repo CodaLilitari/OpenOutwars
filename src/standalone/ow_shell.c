@@ -302,7 +302,6 @@ struct ow_shell {
     uint32_t          chat_count;
     ow_shell_chat_line chat_lines[OW_SHELL_MAX_CHAT_LINES];
     uint64_t          clock_ms;
-    uint32_t          debrief_delay_ms;
 
     /* Pointer / clickable hitboxes populated during render */
     int32_t           mouse_x;
@@ -709,7 +708,6 @@ static void sh_launch_mission(ow_shell *sh, ow_game *game, const char *stem, int
         sh->sortie = SH_SKIRMISH;
         ow_game_sim(game)->mp_mode = sh->skirmish_mode;
     }
-    sh->debrief_delay_ms = 0u;
     sh->result_seen = 0;
     sh->status_msg[0] = 0;
     if (stem != sh->deployed) sh_copy_str(sh->deployed, sizeof sh->deployed, stem);
@@ -726,7 +724,6 @@ static void sh_retry(ow_shell *sh, ow_game *game)
         ow_sim *sim = ow_game_sim(game);
         if (sim && sim->loaded) ow_sim_reset(sim, sim->seed);
         sh->result_seen = 0;
-        sh->debrief_delay_ms = 0;
         ow_shell_set_screen(sh, OW_SHELL_IN_GAME);
     }
 }
@@ -2570,7 +2567,7 @@ int ow_shell_handle_event(ow_shell *shell, struct ow_game *game,
             }
             if (ev->dik_code == OW_DIK_ESCAPE) {
                 const ow_sim *sim = game ? ow_game_sim_const(game) : NULL;
-                if (!sim || !sim->loaded || sim->mission_result == OW_MISSION_RUNNING)
+                if (!sim || !sim->loaded || sim->ended == OW_MISSION_RUNNING)
                     ow_shell_set_screen(shell, OW_SHELL_PAUSE);
                 return 1;
             }
@@ -2969,18 +2966,12 @@ int ow_shell_step(ow_shell *shell, struct ow_game *game, uint32_t dt_ms)
         }
     }
 
-    /* Refresh debrief delay when mission ends during interactive gameplay */
     if (shell->screen == OW_SHELL_IN_GAME && game != NULL) {
         const ow_sim *sim = ow_game_sim_const(game);
-        if (sim != NULL && sim->loaded && sim->mission_result != OW_MISSION_RUNNING) {
+        if (sim != NULL && sim->loaded && sim->ended != OW_MISSION_RUNNING) {
+            const unsigned stage = sim->ended == OW_MISSION_VICTORY ? OW_CMP_WIN : OW_CMP_LOSS;
             if (!shell->result_seen) sh_record_result(shell, game, sim);
-            shell->debrief_delay_ms += dt_ms;
-            if (shell->debrief_delay_ms >= 2500u) {
-                unsigned stage = sim->mission_result == OW_MISSION_VICTORY ? OW_CMP_WIN : OW_CMP_LOSS;
-                sh_play_cues(shell, game, stage, stage, sh_show_result);
-            }
-        } else {
-            shell->debrief_delay_ms = 0u;
+            sh_play_cues(shell, game, stage, stage, sh_show_result);
         }
     }
     return 0;

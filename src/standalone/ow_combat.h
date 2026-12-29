@@ -213,6 +213,9 @@ const ow_suit_spec   *ow_suit_get(int cls);
  * Yields 100/150 (Infantry/Scout), 200/250 (Combat), 300/350 (Assault), 400/450 (Dreadnaut). */
 int32_t ow_suit_model_id(int suit_cls, int gender);
 
+/* Whose hit it is when a structure blows up in a network game: a slot of nobody's (ow_peers_hurt) */
+#define OW_HIT_BY_A_STRUCTURE (-2)
+
 /* Lifecycle attached to ow_sim->combat_ctx. */
 int  ow_combat_init(ow_sim *sim);
 void ow_combat_shutdown(ow_sim *sim);
@@ -240,6 +243,11 @@ int  ow_combat_apply_player_hit(ow_sim *sim, int player_slot, int raw_dmg, int m
 
 /* Fire weapon currently in slot_idx (0..5) for player_slot (0..7). Returns 1 if fired. */
 int  ow_combat_fire_slot(ow_sim *sim, int player_slot, int slot_idx);
+/* In the ball's game whoever has not got it has nothing but his rifle (0x47012C) */
+int  ow_combat_only_rifle(const ow_sim *sim, int slot);
+/* What the panel says is left for one of his weapons (0x46FDBE to 0x46FF27): of missiles that leave five
+ * at once how often that is, and nothing for whatever does not work now */
+int32_t ow_combat_rounds(const ow_sim *sim, int mount);
 
 /* The shot at that place in sim->projectiles goes off where it is
  * (proj_detonate, 0x4AB374). */
@@ -280,6 +288,19 @@ void ow_combat_respawn_player(ow_sim *sim, int player_slot);
 
 /* Same reset with an authoritative spawn point, including on a client. */
 void ow_combat_respawn_at(ow_sim *sim, int player_slot, const int32_t spawn_pos[3]);
+
+/* ---- for a network game by the original's rules (ow_peers.h) ---- */
+
+/* A player with his suit on begins there, turned like that, with so much armour. */
+void ow_combat_place_player(ow_sim *sim, int slot, const int32_t pos[3], const int16_t ang[3], int32_t armour);
+/* He is alive again, there and with everything he has put on (0x4732C0). */
+void ow_combat_revive_player(ow_sim *sim, int slot, const int32_t weapons[5], const int32_t pos[3], const int16_t ang[3],
+                             int32_t armour);
+/* The machine of somebody else says that he has no hit points any more (0x467554). */
+void ow_combat_peer_died(ow_sim *sim, int slot);
+/* It has told of a shot (0x4718B8, 0x471A70). weapon: which one it was, in his slot number mount.
+ * at: the sort of his target, 1 for one of the list of all, and its place there. */
+void ow_combat_peer_fires(ow_sim *sim, int slot, int mount, int32_t weapon, const int16_t at[2]);
 
 /* Whether somebody at pos stands in a fire (burn_zone_check, 0x433A14), and
  * who threw it. Every update costs him a point: a player at the end of his own

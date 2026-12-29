@@ -17,7 +17,9 @@ typedef struct stage {
     int             sounds[256]; /* how often each was heard, */
     int32_t         at[256][3];  /* and where the last time, */
     int32_t         who[256];    /* of whom; */
-    int             ended[256];  /* and how often it was ended */
+    int             ended[256];  /* and how often it was ended; */
+    int32_t         said[32];    /* what the voices have said, the oldest first, */
+    int             sayings;     /* and how much that was */
 } stage;
 
 /* An empty stage */
@@ -72,6 +74,7 @@ static inline void stage_look(stage *s, uint64_t actions, int32_t right, int32_t
     n = ow_sim_drain_audio_events(s->sim, heard, OW_SIM_MAX_AUDIO_EVENTS);
     for (i = 0u; i < n; i++) {
         const int32_t id = heard[i].sfx_id;
+        if (heard[i].voice != 0u && heard[i].op == OW_SOUND_BEGINS && s->sayings < 32) s->said[s->sayings++] = id;
         if (heard[i].voice != 0u || id < 0 || id > 255) continue;
         if (heard[i].op != OW_SOUND_BEGINS) {
             s->ended[id] += heard[i].op == OW_SOUND_ENDS;

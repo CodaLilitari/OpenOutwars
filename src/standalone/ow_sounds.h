@@ -106,6 +106,24 @@ int32_t ow_sound_number(struct ow_sim *sim);
 void ow_sound_voice(struct ow_sim *sim, int32_t number);
 void ow_sound_hush(struct ow_sim *sim);
 
+/* The announcer of a network game speaks as well, from OW_NETWORK_LINES on */
+enum {
+    OW_NETWORK_LINES = 1000,
+    OW_TAUNT_LINES   = 1100 /* and what players shout at each other: a man's, and a hundred further a woman's */
+};
+typedef enum ow_net_line {
+    OW_NET_GAME_OVER, OW_NET_TIME_EXPIRED, OW_NET_SCORE_LIMIT, OW_NET_SOLE_SURVIVOR,
+    OW_NET_FREE_FOR_ALL, OW_NET_RULES_ARE_SIMPLE, OW_NET_ASSASSIN, OW_NET_SEEK_AND_DESTROY, OW_NET_SMEAR,
+    OW_NET_TEAM_WAR, OW_NET_CAPTURE, OW_NET_CAPTURE_FLAG, OW_NET_COMBAT_BALL, OW_NET_SHOOT_BALL,
+    OW_NET_LETS_GO, OW_NET_PICK_IT_UP, OW_NET_BLUE_LEADS, OW_NET_RED_LEADS, OW_NET_HE_LEADS, OW_NET_SHE_LEADS,
+    OW_NET_TARGET_TERMINATED, OW_NET_YOU_ARE_CYBORG, OW_NET_NEW_CYBORG, OW_NET_REGENERATED,
+    OW_NET_BLUE_TAKEN, OW_NET_RED_TAKEN, OW_NET_BLUE_RETURNED, OW_NET_RED_RETURNED,
+    OW_NET_BLUE_RECOVERED, OW_NET_RED_RECOVERED, OW_NET_BLUE_CAPTURED, OW_NET_RED_CAPTURED,
+    OW_NET_BLUE_TEAM, OW_NET_RED_TEAM,
+    OW_NET_YOU_WON, OW_NET_CONGRATULATIONS, OW_NET_YOU_WIN, OW_NET_YOU_LOSE,
+    OW_NET_LINES
+} ow_net_line;
+
 /* The file of what a voice says, or 0 if there is none. she: the player is a
  * woman. */
 int ow_voice_file(int32_t number, int she, char file[OW_VOICE_FILE]);

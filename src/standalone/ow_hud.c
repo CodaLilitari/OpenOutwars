@@ -1214,7 +1214,7 @@ static void hud_render_classic(ow_hud *hud, const ow_sim *sim, const ow_shell *s
     for (s = 0u; s < OW_SIM_MAX_WEAPON_SLOTS; s++) {
         int active = ((int32_t)s == sim->player.combat.active_weapon_slot);
         int32_t wid = sim->player.combat.weapon_ids[s];
-        int32_t ammo = sim->player.combat.weapon_ammo[s];
+        int32_t ammo = ow_combat_rounds(sim, (int)s);
         int32_t sx0 = (k_wicon_rect[s][0] * fb_w) / 640;
         int32_t sy0 = (k_wicon_rect[s][1] * fb_h) / 480;
         int32_t sx1 = (k_wicon_rect[s][2] * fb_w) / 640;
@@ -1605,7 +1605,7 @@ static int hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
             const int active = ((int32_t)s == sim->player.combat.active_weapon_slot);
             const int32_t cd = sim->player.combat.weapon_cd_ticks[s];
             int32_t wid = sim->player.combat.weapon_ids[s];
-            int32_t ammo = sim->player.combat.weapon_ammo[s];
+            int32_t ammo = ow_combat_rounds(sim, (int)s);
             uint32_t index;
             const ow_dpc_hud_sprite *icon;
             const char *caption;

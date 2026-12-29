@@ -56,7 +56,7 @@ typedef struct ai_marine_pose {
 
 /* The marines who wear the same suit share one model, whose joint 1 stays
  * where the last of them to be drawn has put it (0x4159AC). */
-#define OW_AI_SUIT_MODELS 8
+#define OW_AI_SUIT_MODELS 12
 typedef struct ai_suit {
     const ow_dpc_scene *model;
     ow_col_joint        joint;
@@ -70,6 +70,7 @@ typedef struct ow_ai_ctx {
     ow_unit_actors        actors;
     ai_marine_pose        marine_pose[OW_UNIT_LOAD_MAX_SQUADS][OW_UA_MAX_MEMBERS];
     ow_motion_pose        player_pose;
+    ow_motion_pose        pilot_pose[OW_SIM_MAX_PLAYERS]; /* and in a network game everybody's */
     ai_suit               suits[OW_AI_SUIT_MODELS];
     uint32_t              rng_at_load;
     uint32_t              rng_after_load;
@@ -296,9 +297,10 @@ static void ai_build_actors(ow_sim *sim, ow_ai_ctx *ctx, uint32_t seed)
     ctx->telling = 0;
     if (sim->player.unit_index >= 0 && (uint32_t)sim->player.unit_index < sim->unit_count)
         memcpy(ctx->mates_from, sim->mission.units[sim->player.unit_index].world_pos, sizeof ctx->mates_from);
-    sim->crowd.count = 0;
+    sim->crowd.count = sim->crowd.members = 0;
     memset(ctx->marine_pose, 0, sizeof ctx->marine_pose);
     memset(&ctx->player_pose, 0, sizeof ctx->player_pose);
+    memset(ctx->pilot_pose, 0, sizeof ctx->pilot_pose);
     memset(ctx->suits, 0, sizeof ctx->suits);
     ctx->rng_at_load = seed;
     (void)ow_ua_build(&ctx->actors, &sim->mission, player_squad, &seed);
@@ -589,6 +591,7 @@ static void ai_crowd_leaves(ow_col_crowd *crowd, int32_t squad, int32_t member)
         if (n != i) crowd->visuals[n] = crowd->visuals[i];
         n++;
     }
+    crowd->members -= crowd->count - n;
     crowd->count = n;
 }
 
@@ -625,8 +628,25 @@ static int32_t ai_hurt_member(ow_sim *sim, uint32_t ui, int member, const ow_ai_
     const ow_ua_witness told = {ai_member_hit, ai_member_died, &who, ai_member_target};
     const int32_t lost = ow_ua_member_damage(&ctx->actors, s, member, hit->damage, hit->least, sim->units[ui].armor,
                                invulnerable, &sim->rng_state, &told);
+    if (lost > 0 && !ctx->actors.squads[s].m[member].alive)
+        ow_peers_kills(sim, ctx->actors.squads[s].type, ctx->actors.squads[s].first_actor + member);
     if (!invulnerable) ow_ai_reset_target_scan(sim, ui); /* 0x4548AD */
     return lost;
+}
+
+/* 0x4549E0: on another machine he has died, and so he does here */
+void ow_ai_member_dies(ow_sim *sim, int32_t type, int32_t actor)
+{
+    ow_ai_ctx *ctx = sim->ai_ctx;
+    uint32_t s = 0u;
+    const ow_ua_member *mb = ctx != NULL ? ow_ua_actor(&ctx->actors, actor, &s) : NULL;
+    ai_member_ref who;
+    if (mb == NULL || !mb->alive || ctx->actors.squads[s].type != type) return;
+    who.sim    = sim;
+    who.ui     = (uint32_t)ctx->actors.squads[s].mis_index;
+    who.member = (int)(mb - ctx->actors.squads[s].m);
+    ow_ua_member_die(&ctx->actors, s, who.member, &sim->rng_state);
+    ai_member_died(&who);
 }
 
 int ow_ai_kill(ow_sim *sim, uint32_t ui)
@@ -730,6 +750,12 @@ int32_t ow_ai_actor_health(const ow_sim *sim, int32_t index, int32_t pos[3], int
     const ow_ai_ctx *ctx = sim->ai_ctx;
     uint32_t s = 0u;
     const ow_ua_member *mb = ctx ? ow_ua_actor(&ctx->actors, index, &s) : NULL;
+    const int slot = sim->peers != NULL ? ow_ai_actor_player(sim, index) : -1;
+    if (slot >= 0) {
+        memcpy(pos, sim->players[slot].combat.place, sizeof sim->players[slot].combat.place);
+        *maximum = sim->players[slot].max_hp;
+        return sim->players[slot].hp;
+    }
     if (mb == NULL || !mb->alive) return 0;
     memcpy(pos, mb->hy.pos, sizeof mb->hy.pos);
     if (ow_marine_type(ctx->actors.squads[s].type)) {
@@ -740,10 +766,60 @@ int32_t ow_ai_actor_health(const ow_sim *sim, int32_t index, int32_t pos[3], int
     return mb->lab.hp;
 }
 
+/* The list of actors (0x64B1DC) has the squads' members first, and then the player. In a network
+ * game all eight slots come, whoever is there (0x4356C9). */
+int32_t ow_ai_player_actor(const ow_sim *sim, int slot)
+{
+    const ow_ai_ctx *ctx = sim ? sim->ai_ctx : NULL;
+    return (ctx != NULL ? ctx->actors.actors : 0) + (sim != NULL && sim->peers != NULL ? slot : 0);
+}
+
+int ow_ai_actor_player(const ow_sim *sim, int32_t index)
+{
+    const int32_t at = index - ow_ai_player_actor(sim, 0);
+    if (sim == NULL || sim->ai_ctx == NULL) return -1;
+    if (sim->peers == NULL) return at == 0 ? sim->local_player_slot : -1;
+    return at >= 0 && at < (int32_t)OW_SIM_MAX_PLAYERS ? (int)at : -1;
+}
+
+/* Whom the squads take for the player: whoever has the first slot (0x472714), on every machine */
+static const ow_sim_remote_player *ai_the_player(const ow_sim *sim)
+{
+    return &sim->players[sim->peers != NULL ? 0 : sim->local_player_slot];
+}
+
 int ow_ai_actor_pos(const ow_sim *sim, int32_t index, int32_t out[3])
 {
-    ow_ai_ctx *ctx = sim ? sim->ai_ctx : NULL;
-    return ctx != NULL && ow_ua_actor_pos(&ctx->actors, index, out);
+    const int slot = ow_ai_actor_player(sim, index);
+    if (sim == NULL || sim->ai_ctx == NULL) return 0;
+    if (slot < 0 || sim->peers == NULL) return ow_ua_actor_pos(&((ow_ai_ctx *)sim->ai_ctx)->actors, index, out);
+    memcpy(out, sim->players[slot].pos, sizeof sim->players[slot].pos);
+    return 1;
+}
+
+/* The same for ow_hy_world */
+static int ai_actor_pos(void *user, int32_t index, int32_t out[3])
+{
+    return ow_ai_actor_pos((const ow_sim *)user, index, out);
+}
+
+static int ai_actor_ang(void *user, int32_t index, int16_t out[3])
+{
+    const ow_sim *sim = (const ow_sim *)user;
+    const int slot = ow_ai_actor_player(sim, index);
+    if (slot < 0 || sim->peers == NULL) return ow_ua_actor_ang(&((ow_ai_ctx *)sim->ai_ctx)->actors, index, out);
+    memcpy(out, sim->players[slot].combat.body.angles, sizeof sim->players[slot].combat.body.angles);
+    return 1;
+}
+
+static int ai_actor_grip(void *user, int32_t index, int hold)
+{
+    return ow_ua_grip(&((ow_ai_ctx *)((ow_sim *)user)->ai_ctx)->actors, index, hold);
+}
+
+static void ai_actor_carry(void *user, int32_t index, const int32_t pos[3], const int16_t ang[3])
+{
+    ow_ua_carry(&((ow_ai_ctx *)((ow_sim *)user)->ai_ctx)->actors, index, pos, ang);
 }
 
 static int ai_member_arrivals(const ow_sim *sim, uint32_t ui, const int32_t nav[3],
@@ -935,7 +1011,7 @@ static void ai_apply_damage_to_player(ow_sim *sim, int player_slot,
             }
             if (sim->player.hp <= 0 && !sim->mission.multiplayer &&
                 sim->mission_result == OW_MISSION_RUNNING) {
-                sim->mission_result = OW_MISSION_FAILED;
+                ow_sim_ends(sim, OW_MISSION_FAILED, 0);
             }
             ow_sim_sync_local_player_to_slot(sim);
         } else {
@@ -1025,12 +1101,10 @@ static void ai_step_lod9(ow_sim *sim, ow_ai_ctx *ctx, int32_t dt_ticks)
     ow_units_lod_entry entries[OW_MIS_MAX_UNITS];
     uint32_t i, n;
 
-    /* Gather active player focus points */
-    focus_pts[focus_cnt][0] = sim->player.pos[0];
-    focus_pts[focus_cnt][1] = sim->player.pos[1];
-    focus_pts[focus_cnt][2] = sim->player.pos[2];
+    /* Gather active player focus points. The original has one, the first player's (0x472714). */
+    memcpy(focus_pts[focus_cnt], sim->peers != NULL ? ai_the_player(sim)->pos : sim->player.pos, sizeof focus_pts[0]);
     focus_cnt++;
-    for (i = 0u; i < OW_SIM_MAX_PLAYERS && focus_cnt < OW_SIM_MAX_PLAYERS; i++) {
+    for (i = 0u; i < OW_SIM_MAX_PLAYERS && focus_cnt < OW_SIM_MAX_PLAYERS && sim->peers == NULL; i++) {
         if ((int32_t)i == sim->local_player_slot) continue;
         if (sim->players[i].active && sim->players[i].alive) {
             focus_pts[focus_cnt][0] = sim->players[i].pos[0];
@@ -1072,7 +1146,7 @@ static void ai_step_lod9(ow_sim *sim, ow_ai_ctx *ctx, int32_t dt_ticks)
 }
 
 /* squad_acquire_target (0x413FE0) scans individual actors of other sides, the
- * squads' in creation order and then the player. A detached actor keeps its
+ * squads' in creation order and then the players. A detached actor keeps its
  * last position and signal. Only the squad itself travels during an abstract
  * move. 0x414025 checks the actor's life, not the squad's active bit. A flyer
  * that left the map can still be selected at its last position. Attack adds
@@ -1084,6 +1158,7 @@ static void ai_actor_scan(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, const ow_hy_
     const int32_t *origin = ai_squad_from(sim, ctx, ui);
     int32_t best = 0, index = -1, score;
     uint32_t i;
+    int slot;
     u->target_unit = u->target_player = -1;
     for (i = 0; i < ctx->actors.squad_count; i++) {
         const ow_ua_squad *other = &ctx->actors.squads[i];
@@ -1106,13 +1181,20 @@ static void ai_actor_scan(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, const ow_hy_
             }
         }
     }
-    if (sq->side != 0 && sim->player.hp > 0) {
-        score = ow_units_core_target_score(sim->player.combat.radar_sig, origin, sim->player.pos,
-                    sq->target_kind == 1u && sq->target_index == ctx->actors.actors, 0);
+    for (slot = 0; slot < (int)OW_SIM_MAX_PLAYERS; slot++) {
+        const ow_sim_remote_player *rp = &sim->players[slot];
+        const int32_t actor = ow_ai_player_actor(sim, slot);
+        if (sim->peers == NULL ? slot != sim->local_player_slot || sq->side == 0 || sim->player.hp <= 0
+                               : !rp->active || rp->hp <= 0 || rp->combat.team == sq->side)
+            continue;
+        score = ow_units_core_target_score(sim->peers == NULL ? sim->player.combat.radar_sig : rp->combat.radar_sig, origin,
+                    sim->peers == NULL ? sim->player.pos : rp->pos,
+                    sq->target_kind == 1u && sq->target_index == actor, 0);
         if (score > best) {
-            index = ctx->actors.actors;
+            best = score;
+            index = actor;
             u->target_unit = -1;
-            u->target_player = sim->local_player_slot;
+            u->target_player = slot;
         }
     }
     sq->target_kind = index >= 0 ? 1u : 0u;
@@ -1654,11 +1736,15 @@ static int ai_launch(const ow_hy_world *w, const ow_hy_shot *shot)
     switch (shot->target_kind) {
     case 1:
         s.aim.kind = OW_AIM_PLAYER;
-        s.aim.index = sim->local_player_slot;
+        s.aim.index = sim->peers != NULL ? 0 : sim->local_player_slot;
         break;
     case 3:
         s.aim.kind = OW_AIM_ACTOR;
         s.aim.index = shot->target_actor;
+        if (sim->peers != NULL && ow_ai_actor_player(sim, shot->target_actor) >= 0) {
+            s.aim.kind = OW_AIM_PLAYER;
+            s.aim.index = ow_ai_actor_player(sim, shot->target_actor);
+        }
         break;
     case 4:
         s.aim.kind = OW_AIM_PLACE;
@@ -1795,8 +1881,8 @@ static void ai_strike(ow_hy_world *w, int32_t actor, int32_t damage, int32_t lea
         else
             ow_sim_damage_unit(sim, ui, left < least ? least : left);
         ai_member_order(sim, eu->ui, w);
-    } else if (actor == ctx->actors.actors) {
-        ai_apply_damage_to_player(sim, sim->local_player_slot, damage, least, 0.0f, 0.0f, 0.0f);
+    } else if (ow_ai_actor_player(sim, actor) >= 0) {
+        ai_apply_damage_to_player(sim, ow_ai_actor_player(sim, actor), damage, least, 0.0f, 0.0f, 0.0f);
     }
 }
 
@@ -2030,28 +2116,32 @@ static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, int32_t dt_
         w.nav_radius = nav_radius;
         w.nav_deviation = nav_deviation;
         w.nav_count = n;
-        w.player_pos = sim->player.pos;
+        w.player_pos = sim->peers != NULL ? ai_the_player(sim)->pos : sim->player.pos;
         if (!sim->mission.multiplayer) w.captive = &ctx->captive;
         w.listener_pos = sim->ear;
         w.enemy = ai_enemy;
         w.last_fight = ai_last_fight;
         w.music_user = sim;
-        w.player_ang = sim->player.combat.body.angles;
-        w.player_mat = sim->player.combat.body.obj_rot;
-        w.player_gliding = sim->player.combat.body.glider_active;
+        {
+            const ow_body_state *his = sim->peers != NULL ? &ai_the_player(sim)->combat.body : &sim->player.combat.body;
+            w.player_ang = his->angles;
+            w.player_mat = his->obj_rot;
+            w.player_gliding = his->glider_active;
+        }
         w.player_side = 0; /* 0x472C21; his squad's can change (0x414804) */
         w.player_actor = ctx->actors.actors;
-        if (sim->player.unit_index >= 0 && (uint32_t)sim->player.unit_index < sim->unit_count) {
-            if (sim->mission.multiplayer)
-                w.player_side = (int32_t)sim->units[sim->player.unit_index].side;
-        }
+        if (sim->peers != NULL)
+            w.player_side = ai_the_player(sim)->combat.team;
+        else if (sim->mission.multiplayer && sim->player.unit_index >= 0 &&
+                 (uint32_t)sim->player.unit_index < sim->unit_count)
+            w.player_side = (int32_t)sim->units[sim->player.unit_index].side;
         ai_first_mate(ctx, &w);
         w.dt_ticks = sim->clock.dt_ticks > 0 ? sim->clock.dt_ticks : dt_ticks; /* 0x4CC53C */
-        w.actor_pos = ow_ua_actor_pos;
-        w.actor_ang = ow_ua_actor_ang;
-        w.grip = ow_ua_grip;
-        w.carry = ow_ua_carry;
-        w.actor_user = &ctx->actors;
+        w.actor_pos = ai_actor_pos;
+        w.actor_ang = ai_actor_ang;
+        w.grip = ai_actor_grip;
+        w.carry = ai_actor_carry;
+        w.actor_user = sim;
         w.unit_pos = ai_unit_pos;
         w.unit_ang = ai_unit_ang;
         w.unit_user = sim;
@@ -2064,8 +2154,9 @@ static int ai_step_members(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui, int32_t dt_
         w.bottom = &sim->mission.bounds[5];
         /* the frame counter (0xF8FFF0) agrees with the recordings' tick
          * index modulo 5, which the looks at the target go by; sim->tick has
-         * already counted this tick */
-        w.frame_count = (uint32_t)(sim->tick - 1u);
+         * already counted this tick. In a network game there have been pictures
+         * before the first update, while it waited for the others. */
+        w.frame_count = sim->peers != NULL ? sim->clock.frame_count : (uint32_t)(sim->tick - 1u);
         w.ray_hit = ai_ray_hit;
         w.ray_user = sim;
         w.turned = ai_turned;
@@ -2348,9 +2439,9 @@ static void ai_step_unit(ow_sim *sim, ow_ai_ctx *ctx, uint32_t ui,
     if (ctx->units[ui].scan_cd_ticks <= 0) {
         /* Level-free tactical simulations use the class radar values.
          * In a level the initial actor signals are zero until movement
-         * or a shot lights them up. Keep the player scan for multiplayer. */
+         * or a shot lights them up. Keep the player scan for a multiplayer game by our own rules. */
         int have_actors = (uint32_t)ctx->actors.by_mis[ui] < ctx->actors.squad_count;
-        int use_actors = have_actors && sim->has_dpc && !sim->mission.multiplayer;
+        int use_actors = have_actors && sim->has_dpc && (!sim->mission.multiplayer || sim->peers != NULL);
         if (use_actors || (have_actors && ow_marine_type(ctx->actors.squads[ctx->actors.by_mis[ui]].type)))
             ai_actor_scan(sim, ctx, ui, &ov);
         if (!use_actors)
@@ -2700,6 +2791,45 @@ static void ai_visuals(const ow_sim *sim, const ow_ai_ctx *ctx, const ow_ua_squa
     }
 }
 
+/* Whether a player's figure is to be seen on this machine (+0x0C of his visual): his own only when
+ * the camera is not in his eyes (0x46E974) */
+int ow_ai_pilot_shown(const ow_sim *sim, int slot)
+{
+    const ow_sim_remote_player *rp = &sim->players[slot];
+    const ow_body_state *b = &rp->combat.body;
+    return rp->active && b->hidden == 0u &&
+           (slot != sim->local_player_slot || b->dead != 0u || sim->camera.view != OW_VIEW_FIRST);
+}
+
+/* Whose turn it is of the players of a network game: every machine has its own player first in its
+ * list, and the visual that was made last comes first */
+int ow_ai_pilot_turn(const ow_sim *sim, int k)
+{
+    const int last = (int)OW_SIM_MAX_PLAYERS - 1, own = sim->local_player_slot, slot = last - k;
+    return k == last ? own : slot > own ? slot : slot - 1;
+}
+
+/* The same for the players of a network game */
+static void ai_pilot_poses(ow_sim *sim, ow_ai_ctx *ctx, int32_t dt)
+{
+    int k;
+    for (k = 0; k < (int)OW_SIM_MAX_PLAYERS; k++) {
+        const int slot = ow_ai_pilot_turn(sim, k);
+        const ow_player_combat_ext *pc = &sim->players[slot].combat;
+        const ow_body_state *body = &pc->body;
+        const int female = pc->gender != 0;
+        const ow_mc_motion *motions = sim->suit_motion[female];
+        const ow_dpc_scene *suit;
+        if (!ow_ai_pilot_shown(sim, slot) || (uint32_t)pc->suit_class >= OW_SIM_SUIT_CLASSES) continue;
+        suit = sim->mp_suits[pc->suit_class][female];
+        if (!motions || !suit || body->posture >= 30 || !motions[body->posture].frame_count || body->posture_rate <= 0)
+            continue;
+        (void)ow_body_motion_pose(&ctx->pilot_pose[slot], &motions[body->posture], body->posture,
+                                  body->posture_time - dt, body->posture_rate);
+        ai_wear_suit(ctx, suit, &ctx->pilot_pose[slot], body->pitch_tilt);
+    }
+}
+
 /* The poses of the marines and of the player, for whatever meets them in the
  * next frame: a player's body (0x4EAFF0) and the shots (0x477AA0). Both find a
  * model's joint 1 as the last draw left it, for everyone who wears that suit.
@@ -2740,6 +2870,10 @@ static void ai_marine_poses(ow_sim *sim, ow_ai_ctx *ctx)
         if (mb->marine.mode != OW_MARINE_GLIDE)
             ai_wear_suit(ctx, model, &pose->pose, 0);
     }
+    if (sim->peers != NULL) {
+        ai_pilot_poses(sim, ctx, dt);
+        return;
+    }
     motions = sim->suit_motion[female];
     if (motions && sim->suit_model[female] &&
         sim->player.combat.suit_class == sim->mission.suit && body->posture < 30 &&
@@ -2747,6 +2881,59 @@ static void ai_marine_poses(ow_sim *sim, ow_ai_ctx *ctx)
         (void)ow_body_motion_pose(&ctx->player_pose, &motions[body->posture], body->posture,
                                   body->posture_time - dt, body->posture_rate);
         ai_wear_suit(ctx, sim->suit_model[female], &ctx->player_pose, body->pitch_tilt);
+    }
+}
+
+void ow_ai_sides_of_nobody(ow_sim *sim)
+{
+    ow_ai_ctx *ctx = sim->ai_ctx;
+    uint32_t i;
+    int m;
+    for (i = 0u; i < sim->unit_count && i < OW_MIS_MAX_UNITS; i++)
+        if (!sim->units[i].is_player) sim->units[i].side = 2;
+    for (i = 0u; ctx != NULL && i < ctx->actors.squad_count; i++) {
+        ctx->actors.squads[i].side = 2;
+        for (m = 0; m < OW_UA_MAX_MEMBERS; m++) ctx->actors.squads[i].m[m].lab.side = 2;
+    }
+}
+
+/* In a network game the players are in the way as well, and then the flags or the ball, the last of
+ * the mission's list first. Whoever has moved in this update is where he is now, and the rest where
+ * they were. */
+void ow_ai_crowd_of_peers(ow_sim *sim)
+{
+    const ow_peers *ps = sim->peers;
+    int i, k;
+    if (ps == NULL || sim->ai_ctx == NULL) return;
+    sim->crowd.count = sim->crowd.members;
+    for (k = 0; k < (int)OW_SIM_MAX_PLAYERS && sim->crowd.count < OW_COL_MAX_VISUALS; k++) {
+        const int slot = ow_ai_pilot_turn(sim, k);
+        const ow_sim_remote_player *rp = &sim->players[slot];
+        ow_col_visual *v = &sim->crowd.visuals[sim->crowd.count];
+        const ow_dpc_scene *model = (uint32_t)rp->combat.suit_class < OW_SIM_SUIT_CLASSES
+                                  ? sim->mp_suits[rp->combat.suit_class][rp->combat.gender != 0] : NULL;
+        const ow_col_joint *joint = ow_ai_suit_joint(sim, model);
+        if (model == NULL || !ow_ai_pilot_shown(sim, slot)) continue;
+        memset(v, 0, sizeof *v);
+        v->model  = model;
+        v->squad  = v->member = -1;
+        v->player = slot + 1;
+        memcpy(v->pos, rp->combat.body.figure, sizeof v->pos);
+        memcpy(v->mat, rp->combat.body.obj_rot, sizeof v->mat);
+        v->suit = joint != NULL;
+        if (joint != NULL) v->joint = *joint;
+        sim->crowd.count++;
+    }
+    for (i = ps->thing_count - 1; i >= 0 && sim->crowd.count < OW_COL_MAX_VISUALS; i--) {
+        const ow_peer_thing *t = &ps->thing[ps->things[i]];
+        ow_col_visual *v = &sim->crowd.visuals[sim->crowd.count];
+        if (!t->shown || !t->solid || sim->thing_model[ps->things[i]] == NULL) continue;
+        memset(v, 0, sizeof *v);
+        v->model = sim->thing_model[ps->things[i]];
+        v->squad = v->member = -1;
+        memcpy(v->pos, t->at, sizeof v->pos);
+        ow_col_angles_to_matrix(t->ang, v->mat);
+        sim->crowd.count++;
     }
 }
 
@@ -2782,11 +2969,18 @@ static void ai_crowd(ow_sim *sim, ow_ai_ctx *ctx)
         }
         sim->crowd.count++;
     }
+    sim->crowd.members = sim->crowd.count;
+    ow_ai_crowd_of_peers(sim);
 }
 
 ow_motion_pose *ow_ai_player_pose(ow_sim *sim)
 {
     return sim->ai_ctx != NULL ? &((ow_ai_ctx *)sim->ai_ctx)->player_pose : NULL;
+}
+
+ow_motion_pose *ow_ai_pilot_pose(ow_sim *sim, int slot)
+{
+    return sim->ai_ctx != NULL ? &((ow_ai_ctx *)sim->ai_ctx)->pilot_pose[slot] : NULL;
 }
 
 /* How his model stands for the picture: the class's slot +0x1C, 0x448730 and

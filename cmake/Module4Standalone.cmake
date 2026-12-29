@@ -100,6 +100,8 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
         src/standalone/ow_units_core.c
         src/standalone/ow_mission_core.c
         src/standalone/ow_doors.c
+        src/standalone/ow_peers.c
+        src/standalone/ow_peers_rules.c
         src/standalone/ow_dpc_walk.c
         src/standalone/ow_anim.c
         src/standalone/ow_picture.c
@@ -454,6 +456,30 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
             add_test(NAME phase4_recordings COMMAND test_recordings)
             if(OW_TEST_GAME_DIR)
                 set_tests_properties(phase4_recordings PROPERTIES
+                    ENVIRONMENT "OW_TEST_GAME_DIR=${OW_TEST_GAME_DIR}")
+            endif()
+        endif()
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_peers.c")
+            add_executable(test_peers
+                tests/phase4/test_peers.c
+            )
+            target_link_libraries(test_peers PRIVATE ow_standalone_core ow_warnings)
+            add_test(NAME phase4_peers COMMAND test_peers)
+            if(OW_TEST_GAME_DIR)
+                set_tests_properties(phase4_peers PROPERTIES
+                    ENVIRONMENT "OW_TEST_GAME_DIR=${OW_TEST_GAME_DIR}")
+            endif()
+        endif()
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_network_games.c")
+            add_executable(test_network_games
+                tests/phase4/test_network_games.c
+            )
+            target_link_libraries(test_network_games PRIVATE ow_standalone_core ow_warnings)
+            target_compile_definitions(test_network_games PRIVATE
+                OW_TEST_RECORDINGS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/traces/emulated")
+            add_test(NAME phase4_network_games COMMAND test_network_games)
+            if(OW_TEST_GAME_DIR)
+                set_tests_properties(phase4_network_games PROPERTIES
                     ENVIRONMENT "OW_TEST_GAME_DIR=${OW_TEST_GAME_DIR}")
             endif()
         endif()

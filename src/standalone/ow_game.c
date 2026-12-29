@@ -46,6 +46,7 @@
 #define OW_PI_F 3.14159265358979323846f
 /* The game's units.ff has 59 models, and they are kept from mission to mission */
 #define OW_GAME_MAX_MODELS 128u
+#define OW_GAME_MAX_MODEL_FILES 8u
 #endif
 
 struct ow_game {
@@ -75,6 +76,12 @@ struct ow_game {
         ow_dpc_scene *model;
     } actor_cache[OW_GAME_MAX_MODELS];
     uint32_t actor_cache_count;
+    /* The files of a mission that lie in structs/ by themselves, the flags and the ball */
+    struct {
+        char     name[OW_MIS_LABEL_CAP];
+        uint8_t *data, *textures;
+        size_t   length;
+    } model_file[OW_GAME_MAX_MODEL_FILES];
     ow_mml_list        mml;
     int                has_mml;
     ow_spt_screen      main_menu_spt;
@@ -1277,6 +1284,10 @@ void ow_game_destroy(ow_game *g)
         ow_dpc_free(model);
         free(model);
     }
+    for (uint32_t i = 0u; i < OW_GAME_MAX_MODEL_FILES; ++i) {
+        ow_vfs_free(g->model_file[i].data);
+        ow_vfs_free(g->model_file[i].textures);
+    }
     ow_asset_archives_close(&g->archives);
     if (g->vfs != NULL) {
         ow_vfs_unmount(g->vfs);
@@ -1337,12 +1348,43 @@ static uint32_t game_number_file(const ow_dpc_scene *file, uint32_t next)
     return ow_dpc_walk_numbers(file, file->raw_data, next);
 }
 
+/* One of the files that lie in structs/ (0x48C985), which is read only once */
+static ow_dpc_scene *game_model_file(ow_game *game, const char *name)
+{
+    char path[OW_MIS_LABEL_CAP + 16];
+    ow_dpc_scene *model;
+    size_t length = 0u;
+    uint32_t i;
+    for (i = 0u; i < OW_GAME_MAX_MODEL_FILES && game->model_file[i].data != NULL; ++i)
+        if (strcmp(game->model_file[i].name, name) == 0)
+            return game_actor_model(game, name, game->model_file[i].data, (uint32_t)game->model_file[i].length);
+    if (i == OW_GAME_MAX_MODEL_FILES || *name == '\0' || strlen(name) >= OW_MIS_LABEL_CAP) return NULL;
+    (void)snprintf(path, sizeof path, "structs/%s", name);
+    if (ow_vfs_read_all(game->vfs, path, &game->model_file[i].data, &game->model_file[i].length) != OW_VFS_OK) {
+        game->model_file[i].data = NULL;
+        return NULL;
+    }
+    (void)snprintf(game->model_file[i].name, sizeof game->model_file[i].name, "%s", name);
+    model = game_actor_model(game, name, game->model_file[i].data, (uint32_t)game->model_file[i].length);
+    if (model == NULL || strrchr(path, '.') == NULL || strlen(strrchr(path, '.')) != 4u) return model;
+    memcpy(strrchr(path, '.'), ".tpc", 4u);
+    if (ow_vfs_read_all(game->vfs, path, &game->model_file[i].textures, &length) == OW_VFS_OK) {
+        model->tpc      = game->model_file[i].textures;
+        model->tpc_size = length;
+    }
+    return model;
+}
+
 /* The polygons' numbers go on from file to file as the original loads them
- * (0x48C6A8): the level, and then the units' files in the order of the mission's
- * list. The suits come last, and none of them ever breaks. */
+ * (0x48C6A8): the level, the mission's models, and then the units' files, both in the order of its
+ * lists. The suits come last, and none of them ever breaks. */
 static void game_number_polygons(ow_game *game, const ow_mis_mission *mis)
 {
     uint32_t next = game->sim.has_dpc ? game_number_file(&game->sim.dpc, 0u) : 0u, i;
+    for (i = 0u; i < mis->model_file_count; ++i) {
+        const ow_dpc_scene *model = game_model_file(game, mis->model_files[i].name);
+        if (model != NULL) next = game_number_file(model, next);
+    }
     for (i = 0u; i < mis->unit_file_count; ++i) {
         const char *name = game_unit_file(mis->unit_files[i].name);
         const uint8_t *data;
@@ -1375,10 +1417,11 @@ static void game_load_suits(ow_game *game, const ow_mis_mission *mis)
             const uint8_t *data;
             uint32_t length;
             if (ow_ff_vfs_get_slice(game->archives.units_ff, name, &data, &length) != 1) continue;
+            const int16_t type = (int16_t)((suit ? suit : 1) * 100 + female * 50);
             if (mis->multiplayer) {
+                game->sim.mp_suit_radius[suit][female] = ow_dpc_actor_radius(data, length, type);
                 game->sim.mp_suits[suit][female] = game_actor_model(game, name, data, length);
             } else {
-                int16_t type = (int16_t)((suit ? suit : 1) * 100 + female * 50);
                 game->sim.suit_radius[female] = ow_dpc_actor_radius(data, length, type);
                 game->sim.suit_model[female] = game_actor_model(game, name, data, length);
             }
@@ -1394,6 +1437,17 @@ static void game_load_suits(ow_game *game, const ow_mis_mission *mis)
             (void)ow_mc_load_ff(game->archives.motion_ff, key, motion);
         }
     }
+}
+
+/* What a network game is about (0x422754, 0x422CFC): their models are among the mission's own */
+static void game_load_things(ow_game *game, const ow_mis_mission *mis)
+{
+    static const int32_t types[3] = {OW_ITEM_FLAG_BLUE, OW_ITEM_FLAG_RED, OW_ITEM_CYBALL};
+    uint32_t i, k;
+    for (i = 0u; i < mis->model_file_count; ++i)
+        for (k = 0u; k < 3u; ++k)
+            if (mis->model_files[i].special_id == types[k])
+                game->sim.thing_model[k] = game_model_file(game, mis->model_files[i].name);
 }
 
 static int game_load_mission(ow_game *game, const char *mission_name,
@@ -1521,6 +1575,7 @@ static int game_load_mission(ow_game *game, const char *mission_name,
     if (game->archives.units_ff) {
         uint32_t ui;
         game_load_suits(game, mis);
+        game_load_things(game, mis);
         for (ui = 0; ui < mis->unit_count && ui < OW_MIS_MAX_UNITS; ++ui) {
             const ow_mis_unit *unit = &mis->units[ui];
             const char *name = game_unit_file(unit->unit_file);
@@ -1631,9 +1686,9 @@ int ow_game_step_us(ow_game *game, uint32_t dt_us)
         shell_blocks_sim |= ow_shell_get_screen(game->shell) != OW_SHELL_IN_GAME;
     }
 
-    /* Hold the result frame during the shell's debrief delay. */
+    /* A mission goes on until its end has come (ow_sim_ends). */
     if (game->sim.loaded && !shell_blocks_sim &&
-        (!shell_active || game->sim.mission_result == OW_MISSION_RUNNING)) {
+        (!shell_active || game->sim.ended == OW_MISSION_RUNNING)) {
         /* A mission's first update comes before the frame clock has seen any
          * time pass (0x4CC38C, at the end of a frame), with the two ticks that
          * it starts with. */

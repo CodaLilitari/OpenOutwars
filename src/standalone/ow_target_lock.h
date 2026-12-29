@@ -32,13 +32,20 @@ typedef struct ow_lock_actor {
     int32_t pos[3];
 } ow_lock_actor;
 
+/* Whom a ray is for */
+typedef enum ow_lock_ray {
+    OW_LOCK_RAY_KEPT,               /* the one whom he has (0x44F37D), */
+    OW_LOCK_RAY_KEY,                /* the same test for whoever the key has found (0x436541), */
+    OW_LOCK_RAY_FOUND               /* and the one whom he finds by himself (0x4366F3) */
+} ow_lock_ray;
+
 typedef struct ow_lock_view {
     const int32_t *mat;             /* how the player's body is turned */
     const int32_t *from;            /* and where it is (+0x298) */
     int32_t percent;                /* what the mission leaves of signatures (0x748508) */
     int     sensors;                /* he has the pickup for the sensors: he sees 50 times as far */
     /* whether nothing of the world is in between (0x4C8F38) */
-    int   (*clear)(void *user, const int32_t from[3], const int32_t to[3]);
+    int   (*clear)(void *user, const int32_t from[3], const int32_t to[3], ow_lock_ray whose);
     void   *user;
     /* 0x46F8E6 and 0x46FB20 place a locked target on the panel after each pass. */
     void  (*mark)(void *user, const int32_t pos[3]);
