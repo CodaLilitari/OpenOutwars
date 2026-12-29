@@ -95,7 +95,7 @@ static void print_usage(FILE *fp)
         "  --width <W> --height <H> Override internal render resolution\n"
         "  --headless               Run headless deterministic mode (no window/audio)\n"
         "  --seed <N>               Deterministic PRNG seed (default: 1)\n"
-        "  --frames <F>             Number of fixed-timestep frames to step (headless)\n"
+        "  --frames <F>             Number of fixed-timestep frames to step (headless), or of a trace to replay\n"
         "  --dt-ms <M>              Fixed timestep in ms (default: 33)\n"
         "  --replay <inputs.csv>    Execute deterministic CSV replay script\n"
         "  --replay-trace <f.owtr>  Replay OWTR trace and report first divergence tick\n"
@@ -108,7 +108,7 @@ static void print_usage(FILE *fp)
         "  --trace-strict           Exit code 3 if --replay-trace finds any gameplay divergence\n"
         "  --trace-continuous       Use only the first tick's RNG seed and check every next start\n"
         "  --trace-dump <f.owtr>    With --replay-trace, write the standalone's own frames as OWTR v1\n"
-        "  --capture-png <out.png>  Capture final frame offscreen to PNG + print SHA-256\n"
+        "  --capture-png <out.png>  Capture final frame offscreen to PNG + print SHA-256 (also after a replay)\n"
         "  --net <backend>          none | loopback | webrtc (default: none)\n"
         "  --signal <url>           WebRTC signaling endpoint (host:port or http://...)\n"
         "  --tex-pack <dir>         HD texture pack directory (<sha256>.png)\n"
@@ -597,6 +597,7 @@ int main(int argc, char **argv)
             mission_explicit = 1;
         }
         if (trace_file.has_detail && !detail_explicit) cfg.detail_level = trace_file.detail;
+        if (frames > 0u && frames < trace_file.frame_count) trace_file.frame_count = (uint32_t)frames;
     }
 
     if (cfg.game_dir == NULL && cfg.game_iso == NULL && mission_file == NULL) {
@@ -701,8 +702,10 @@ int main(int argc, char **argv)
             rc_code = 3;
         }
         ow_trace_file_free(&trace_file);
-        ow_game_destroy(game);
-        return rc_code;
+        if (capture_png == NULL || rc_code != 0) {
+            ow_game_destroy(game);
+            return rc_code;
+        }
     } else if (replay_path != NULL) {
         ow_replay_script script;
         ow_replay_result res;

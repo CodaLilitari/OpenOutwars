@@ -143,6 +143,7 @@ add_library(ow_android_core STATIC
     # OpenGL ES 3.0 Renderer (uses ow_android_window.c so ow_window_is_gles()==1)
     "${CMAKE_CURRENT_LIST_DIR}/ow_android_window.c"
     "${OW_REPO_ROOT}/src/renderer/ow_tex_cache.c"
+    "${OW_REPO_ROOT}/src/renderer/ow_tex_dots.c"
     "${OW_REPO_ROOT}/src/renderer/ow_2d_layer.c"
     "${OW_REPO_ROOT}/src/renderer/ow_movie_ffmpeg.c"
     "${OW_REPO_ROOT}/src/renderer/gl3/ow_gl3_loader.c"

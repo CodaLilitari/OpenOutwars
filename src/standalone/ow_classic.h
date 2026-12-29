@@ -33,6 +33,8 @@ typedef struct ow_classic {
     ow_mesh_list list;     /* the last picture's polygons */
     ow_tiles    *tiles;
     uint16_t    *picture;  /* RGB565, with room for the full-height panel */
+    uint16_t    *over;     /* the same of ow_classic_over */
+    const uint16_t *shown; /* the last one of both, for the text on it (ow_hud_software) */
     uint64_t     panel_tick; /* last picture with the fixed instrument panel */
     uint32_t     begun;    /* the mission whose textures these are (ow_picture.h) */
 } ow_classic;
@@ -53,12 +55,21 @@ int ow_classic_polygons(ow_classic *c, struct ow_sim *sim, uint64_t time);
  * extent is the half-size of the view at depth 1 in the collected frame. */
 int ow_classic_faces(ow_classic *c, struct ow_sim *sim, uint64_t time, const float extent[2]);
 
+/* The same as the original's Direct3D path has them, for a card: list.hard. The
+ * order in which they are drawn goes the other way, from the last to the first. */
+int ow_classic_hard(ow_classic *c, struct ow_sim *sim, uint64_t time);
+
 /* The same as a picture, or NULL */
 const uint16_t *ow_classic_draw(ow_classic *c, struct ow_sim *sim, uint64_t time);
 
 /* The same with an optional cockpit (640 x 480 before Windows text).
  * Successive full pictures keep the lower instrument panel between updates. */
 const uint16_t *ow_classic_draw_frame(ow_classic *c, struct ow_sim *sim, uint64_t time, int cockpit);
+
+/* The cockpit alone, over a scene that somebody else draws: 640 x 480, and 0
+ * where that is to be seen. What is black in it is not quite black. NULL
+ * without memory. */
+const uint16_t *ow_classic_over(ow_classic *c, struct ow_sim *sim);
 
 /* Paint the panel into the same 640 x 480 buffer each time. The scene
  * follows, drawing just the dots that the instruments left open. */

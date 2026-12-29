@@ -832,7 +832,7 @@ int ow_tpc_parse_copy(const uint8_t *data, size_t size, ow_tpc_bank *out)
         out->tex[i].pixels      = out->raw_buf + q + 12u;
         out->tex[i].width       = (uint32_t)w_words * 2u;
         out->tex[i].height      = (uint32_t)h;
-        out->tex[i].see_through = (flags & 0x10u) ? 1u : 0u;
+        out->tex[i].see_through = (flags & 0x10u) ? 2u : 0u; /* index 255 (OW_TEX_KEY_INDEX_255) */
         out->tex[i].flag_40     = (flags & 0x40u) ? 1u : 0u;
         out->tex[i].flag_80     = (flags & 0x80u) ? 1u : 0u;
         out->tex[i].is_565      = 0u;

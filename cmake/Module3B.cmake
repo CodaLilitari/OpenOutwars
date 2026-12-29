@@ -197,6 +197,7 @@ if(OW_ENABLE_RENDERER)
     # Unified renderer + texture cache + 2D/movie + GL3 Core + SDL3 GPU backends.
     add_library(ow_renderer STATIC
         src/renderer/ow_tex_cache.c
+        src/renderer/ow_tex_dots.c
         src/renderer/ow_2d_layer.c
         src/renderer/ow_movie_ffmpeg.c
         src/renderer/gl3/ow_gl3_loader.c

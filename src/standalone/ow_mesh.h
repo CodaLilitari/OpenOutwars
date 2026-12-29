@@ -13,6 +13,7 @@
  *   - 0x4D5BD4 clip_plane                               mh_clip
  *   - 0x4D6884 light_accumulate                         mh_lamps
  *   - 0x4D5E70 polygon_gradients, 0x4D638C              mh_poly
+ *   - 0x4D7950 packet_d3d                               mh_hard
  *   - 0x4D5DD0 depth_quantize, 0x4F3150, 0x4F32EC       mh_depth, ow_mesh_order
  *
  * A mesh is a list of corners and one of polygons. A polygon has three to
@@ -65,6 +66,7 @@ typedef struct ow_mesh_texture {
     ow_tiles_texture picture;
     uint8_t          keyed; /* +0x10: its colour 255 is a hole */
     uint8_t          lit;   /* +0x14: a light shines on it */
+    uint8_t          rough; /* +0x2C: a card does not mix its dots */
 } ow_mesh_texture;
 
 /* 0x1329050 */
@@ -83,6 +85,8 @@ typedef struct ow_mesh_sprite {
     int32_t  behind;  /* so much farther than it is, for the order */
     int32_t  texture; /* its number in the frame's table, or -1 */
     uint32_t colour;  /* without one */
+    uint8_t  through; /* a card lets what is behind it through, */
+    uint8_t  mode;    /* in this way (OW_HARD_MIXED) */
     uint8_t  part[4]; /* which part of the texture: its place, how wide and how high */
     uint8_t  first;   /* which corner of that comes first */
     uint8_t  beam;
@@ -114,6 +118,34 @@ typedef struct ow_mesh_face {
     ow_mesh_vertex vertices[OW_POLY_CORNERS];
 } ow_mesh_face;
 
+/* What the original's Direct3D path hands to the card (0x4D7950): corners that
+ * are in the picture already, so that only the filling is left to do. A
+ * picture of these is drawn from the farthest to the nearest, without a depth
+ * buffer (0x4F1564). */
+typedef struct ow_hard_corner {
+    float    x, y;    /* in dots */
+    float    z, rhw;  /* how far away, and one by that */
+    uint32_t colour;  /* alpha, red, green and blue, by which the texture is multiplied */
+    uint32_t clear;   /* the highest byte: how much the fog leaves of it */
+    float    uv[2];   /* 1 for a whole texture */
+} ow_hard_corner;
+
+/* How it goes over what is there (0x4F0DEC) */
+enum {
+    OW_HARD_MIXED  = 0, /* by its alpha. 1 is the same */
+    OW_HARD_DARKER = 2, /* the alpha says how much of what is there goes, and nothing comes */
+    OW_HARD_SOLID  = 3,
+    OW_HARD_HOLES  = 4  /* by its alpha, which is the texture's: colour 255 is a hole */
+};
+
+typedef struct ow_hard_poly {
+    ow_hard_corner corners[OW_POLY_CORNERS];
+    int32_t        count;
+    int32_t        texture; /* or -1 */
+    uint8_t        mode;
+    uint8_t        foggy;
+} ow_hard_poly;
+
 /* What a frame is looked at with */
 typedef struct ow_mesh_frame {
     int32_t  at[3];      /* the scene from the eye */
@@ -134,6 +166,7 @@ typedef struct ow_mesh_frame {
     int32_t                texture_count;
     ow_mesh_lamp           lamps[OW_MESH_LAMPS];
     const float           *clip_extents; /* optional half-width and height at depth 1 */
+    uint8_t                hard;         /* the list keeps what a card gets as well */
 } ow_mesh_frame;
 
 /* The polygons of a frame */
@@ -146,6 +179,8 @@ typedef struct ow_mesh_list {
     int       clear;
     ow_mesh_face *faces; /* indexed like polys when clip_extents was set */
     uint32_t      face_room;
+    ow_hard_poly *hard;  /* the same when the frame was hard */
+    uint32_t      hard_room;
 } ow_mesh_list;
 
 void ow_mesh_list_free(ow_mesh_list *list);

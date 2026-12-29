@@ -19,6 +19,11 @@
  * keys. For these there is one hash of all lines up to each picture
  * (picture_low_golden.h and picture_medium_golden.h, tools/emulate_picture.py).
  *
+ * For Classic: Direct3D the original has played the fight and wild recordings
+ * with a card that draws nothing. Its polygons, how the card was told to draw
+ * them and the textures it was given are the same as here, for each picture
+ * (direct3d_golden.h, tools/emulate_direct3d.py).
+ *
  * That needs the game's files (OW_TEST_GAME_DIR). Without them only the files
  * themselves are looked at. OW_RECORDINGS=TEXT[,TEXT...] takes only those with
  * one of the texts in their name. Set OW_RECORDINGS_CONTINUOUS to seed only
@@ -28,8 +33,12 @@
  *   python3 tools/emulate_game.py compare GAME_DIR BUILD/openoutwars DIR/NAME.owtr
  * At a lower level of detail the first of these is
  *   python3 tools/emulate_picture.py GAME_DIR --pair --detail low --only NAME --out DIR
- * which also writes the pictures down. */
+ * which also writes the pictures down. For the polygons of a card compare what
+ * the first of these writes with what OW_POLYGONS_OUT=DIR leaves of this test:
+ *   python3 tools/emulate_direct3d.py GAME_DIR --only NAME --out DIR */
+#include "renderer/ow_renderer.h"
 #include "renderer/ow_sha256.h"
+#include "renderer/ow_tex_cache.h"
 #include "standalone/ow_game.h"
 #include "standalone/ow_classic.h"
 #include "standalone/ow_trace_replay.h"
@@ -244,6 +253,18 @@ static const lower_check MEDIUM[] = {
 #include "picture_medium_golden.h"
 };
 
+/* What the original gives to its card for a picture: how many polygons, and
+ * all of them in a text of one line for each */
+typedef struct card_check {
+    const char *name;
+    uint32_t update, time_us, polygons, fog;
+    const char *sha256;
+} card_check;
+
+static const card_check CARDS[] = {
+#include "direct3d_golden.h"
+};
+
 /* Compare the RGB565 dots. They are little endian in GOG 1.0.
  * Use the time of its water animation, sampled separately from the
  * frame and mission clocks. Reading a second time must not step it. */
@@ -275,6 +296,126 @@ static void check_picture(ow_game *game, const picture_check *test, int cockpit)
     CHECK(sim->rng_state == seed, "%s: drawing changed the random numbers", test->name);
 }
 
+enum { NAME = 16 };
+
+/* A texture by its size and its dots on the card, 1, 5, 5 and 5 bits each */
+static void name_texture(const ow_textures *t, int32_t index, char name[NAME + 1])
+{
+    const ow_mesh_texture *x = &t->all[index];
+    const size_t count = (size_t)x->picture.width * (size_t)x->picture.height;
+    const uint16_t size[2] = {(uint16_t)x->picture.width, (uint16_t)x->picture.height};
+    uint8_t head[4] = {(uint8_t)size[0], (uint8_t)(size[0] >> 8), (uint8_t)size[1], (uint8_t)(size[1] >> 8)};
+    uint8_t digest[OW_SHA256_DIGEST_SIZE], *dots = malloc(4u * count + 1u);
+    uint16_t colours[OW_TEXTURE_COLOURS];
+    char hex[OW_SHA256_HEX_SIZE];
+    ow_p3_tex_desc desc;
+    ow_sha256_ctx sum;
+    size_t i;
+    memcpy(name, "?", 2u);
+    if (dots == NULL) return;
+    for (i = 0u; i < OW_TEXTURE_COLOURS; i++)
+        colours[i] = (uint16_t)(t->palettes[index][2u * i] | t->palettes[index][2u * i + 1u] << 8);
+    memset(&desc, 0, sizeof desc);
+    desc.palette = colours;
+    desc.pixels = x->picture.dots;
+    desc.width = size[0];
+    desc.height = size[1];
+    desc.see_through = OW_TEX_CARD;
+    ow_tex_rgba(&desc, dots);
+    for (i = 0u; i < count; i++) {
+        const uint8_t *d = dots + 4u * i;
+        const uint32_t five[3] = {(d[0] * 31u + 254u) / 255u, (d[1] * 31u + 254u) / 255u, (d[2] * 31u + 254u) / 255u};
+        const uint32_t dot = (d[3] ? 0x8000u : 0u) | five[0] << 10 | five[1] << 5 | five[2];
+        dots[2u * i] = (uint8_t)dot;
+        dots[2u * i + 1u] = (uint8_t)(dot >> 8);
+    }
+    ow_sha256_init(&sum);
+    ow_sha256_update(&sum, head, sizeof head);
+    ow_sha256_update(&sum, dots, 2u * count);
+    ow_sha256_final(&sum, digest);
+    ow_sha256_to_hex(digest, hex);
+    memcpy(name, hex, NAME);
+    name[NAME] = '\0';
+    free(dots);
+}
+
+/* The same text as tools/emulate_direct3d.py */
+static void check_card(ow_game *game, const card_check *test, char names[OW_TEXTURES][NAME + 1])
+{
+    const char *out = getenv("OW_POLYGONS_OUT");
+    const ow_sim *sim = ow_game_sim_const(game);
+    const uint32_t seed = sim->rng_state;
+    const ow_classic *c = ow_game_hard_view(game, test->time_us);
+    char line[64 + OW_POLY_CORNERS * 80], actual[OW_SHA256_HEX_SIZE], path[1024];
+    uint8_t digest[OW_SHA256_DIGEST_SIZE];
+    ow_sha256_ctx sum;
+    uint32_t left;
+    FILE *f = NULL;
+    CHECK(c != NULL, "%s: no polygons at %u", test->name, (unsigned)test->update);
+    if (c == NULL) return;
+    if (out != NULL && out[0] != '\0') {
+        snprintf(path, sizeof path, "%s/%s_%u.polygons", out, test->name, (unsigned)test->update);
+        f = fopen(path, "wb");
+        CHECK(f != NULL, "%s cannot be written", path);
+    }
+    CHECK(c->list.count == test->polygons, "%s: %u polygons after %u, not %u", test->name,
+          (unsigned)c->list.count, (unsigned)test->update, (unsigned)test->polygons);
+    ow_sha256_init(&sum);
+    for (left = c->list.count; left > 0u; left--) {
+        const ow_hard_poly *p = &c->list.hard[c->list.order[left - 1u]];
+        const int with = p->texture >= 0;
+        int n, i, k;
+        if (with && names[p->texture][0] == '\0') name_texture(&c->textures, p->texture, names[p->texture]);
+        n = snprintf(line, sizeof line, "%s %d %d %s", with ? names[p->texture] : "-", p->foggy ? 1 : 0,
+                     !with ? 0 : c->textures.all[p->texture].rough ? 1 : 2,
+                     p->mode == OW_HARD_SOLID ? "-" : p->mode == OW_HARD_DARKER ? "1:6" : "5:6");
+        for (i = 0; i < p->count && i < OW_POLY_CORNERS; i++) {
+            uint32_t words[8];
+            memcpy(words, &p->corners[i], sizeof words);
+            if (!p->foggy) words[5] = 0u;
+            if (!with) words[6] = words[7] = 0u;
+            for (k = 0; k < 8; k++)
+                n += snprintf(line + n, sizeof line - (size_t)n, "%c%08x", k == 0 ? ' ' : ',', (unsigned)words[k]);
+        }
+        line[n++] = '\n';
+        ow_sha256_update(&sum, line, (size_t)n);
+        if (f != NULL) (void)fwrite(line, 1u, (size_t)n, f);
+    }
+    if (f != NULL) fclose(f);
+    ow_sha256_final(&sum, digest);
+    ow_sha256_to_hex(digest, actual);
+    CHECK(strcmp(actual, test->sha256) == 0, "%s: a card gets other polygons after %u",
+          test->name, (unsigned)test->update);
+    CHECK(sim->rng_state == seed, "%s: drawing for a card changed the random numbers", test->name);
+}
+
+/* The cockpit that lies over a card's scene: where it has a dot, that is the
+ * one of the whole software picture, and elsewhere the scene is to be seen. In
+ * the first tile the software picture may have a piece of the panel's right
+ * edge (ow_tiles_begin_panel), which a card does not have. */
+static void check_over(ow_game *game, const card_check *test)
+{
+    enum { SCENE = OW_SCENE_WIDTH * OW_SCENE_HEIGHT, ALL = OW_SCENE_WIDTH * OW_PANEL_HEIGHT };
+    static uint16_t scene[SCENE], whole[ALL];
+    const uint16_t *view = ow_game_software_view(game, test->time_us, 0), *over;
+    uint32_t i, wrong = 0u, open = 0u;
+    ow_classic *c;
+    if (view != NULL) memcpy(scene, view, sizeof scene);
+    if (view != NULL && (view = ow_game_software_view(game, test->time_us, 1)) != NULL) memcpy(whole, view, sizeof whole);
+    c = ow_game_hard_view(game, test->time_us);
+    over = c != NULL ? ow_classic_over(c, ow_game_sim(game)) : NULL;
+    CHECK(view != NULL && over != NULL && c->shown == over, "%s: no cockpit at %u", test->name, (unsigned)test->update);
+    if (view == NULL || over == NULL) return;
+    for (i = 0u; i < ALL; i++) {
+        const uint16_t dot = over[i] == 0x0020u ? 0u : over[i]; /* what is black there */
+        const int first = i / OW_SCENE_WIDTH < 8u && i % OW_SCENE_WIDTH < 8u;
+        if (over[i] == 0u) open++;
+        if (first ? over[i] != 0u : whole[i] != (over[i] != 0u ? dot : i < SCENE ? scene[i] : 1u)) wrong++;
+    }
+    CHECK(wrong == 0u && open > SCENE / 2u && open < SCENE, "%s: %u dots of the cockpit after %u are not the same, %u are open",
+          test->name, (unsigned)wrong, (unsigned)test->update, (unsigned)open);
+}
+
 static size_t checked_scenes, checked_lower;
 
 typedef struct watcher {
@@ -287,6 +428,7 @@ typedef struct watcher {
     int32_t  moved;                 /* and what that one took */
     uint32_t sum, unheard, silent;  /* the same for the sounds: the hash so far, how many were not the same, the first */
     char     line[LINE], ours[LINE];
+    char     textures[OW_TEXTURES][NAME + 1]; /* their names, as far as they are known */
 } watcher;
 
 static uint32_t fnv(uint32_t h, const char *text)
@@ -344,7 +486,9 @@ static void watch(void *user, const ow_trace_frame *fr)
     w->at++;
     if (w->remaining != 0u && w->at == w->next->update) {
         check_picture(w->game, w->next, 0);
+        check_card(w->game, &CARDS[w->next - PICTURES], w->textures);
         check_picture(w->game, &COCKPITS[w->next - PICTURES], 1);
+        check_over(w->game, &CARDS[w->next - PICTURES]);
         w->next++;
         w->remaining--;
         checked_scenes++;
@@ -602,11 +746,16 @@ int main(void)
     unsigned played = 0u, updates = 0u;
     size_t f;
     CHECK(sizeof COCKPITS == sizeof PICTURES, "different numbers of scenes and cockpits");
+    CHECK(sizeof CARDS / sizeof CARDS[0] == sizeof PICTURES / sizeof PICTURES[0],
+          "different numbers of scenes in both ways");
     if (g_bad) return 1;
     for (f = 0u; f < sizeof PICTURES / sizeof PICTURES[0]; f++) {
         CHECK(strcmp(PICTURES[f].name, COCKPITS[f].name) == 0 &&
               PICTURES[f].update == COCKPITS[f].update && PICTURES[f].time_us == COCKPITS[f].time_us,
               "%s: different cockpit sample at %u", PICTURES[f].name, (unsigned)PICTURES[f].update);
+        CHECK(strcmp(PICTURES[f].name, CARDS[f].name) == 0 &&
+              PICTURES[f].update == CARDS[f].update && PICTURES[f].time_us == CARDS[f].time_us,
+              "%s: different sample for a card at %u", PICTURES[f].name, (unsigned)PICTURES[f].update);
     }
     if (game_dir != NULL && game_dir[0] == '\0') game_dir = NULL;
     for (f = 0u; f < sizeof FILES / sizeof FILES[0]; f++) {

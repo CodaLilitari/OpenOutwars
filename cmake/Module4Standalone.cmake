@@ -359,6 +359,21 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
                 ENVIRONMENT "OW_TEST_GAME_DIR=${OW_TEST_GAME_DIR}")
         endif()
 
+        if(TARGET ow_renderer)
+            add_executable(test_card_picture tests/phase4/test_card_picture.c)
+            target_link_libraries(test_card_picture PRIVATE ow_standalone_core ow_warnings)
+            add_test(NAME phase4_card_picture COMMAND test_card_picture)
+            set_tests_properties(phase4_card_picture PROPERTIES SKIP_RETURN_CODE 77)
+            if(NOT WIN32)
+                set_property(TEST phase4_card_picture PROPERTY
+                    ENVIRONMENT "SDL_VIDEODRIVER=offscreen;SDL_AUDIODRIVER=dummy")
+            endif()
+            if(OW_TEST_GAME_DIR)
+                set_property(TEST phase4_card_picture APPEND PROPERTY
+                    ENVIRONMENT "OW_TEST_GAME_DIR=${OW_TEST_GAME_DIR}")
+            endif()
+        endif()
+
         add_executable(test_picture_parts tests/phase4/test_picture_parts.c)
         target_link_libraries(test_picture_parts PRIVATE ow_standalone_core ow_warnings)
         add_test(NAME phase4_picture_parts COMMAND test_picture_parts)
@@ -433,6 +448,9 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
             target_link_libraries(test_recordings PRIVATE ow_standalone_core ow_warnings)
             target_compile_definitions(test_recordings PRIVATE
                 OW_TEST_RECORDINGS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/traces/emulated")
+            if(NOT TARGET ow_renderer)
+                target_sources(test_recordings PRIVATE src/renderer/ow_tex_dots.c)
+            endif()
             add_test(NAME phase4_recordings COMMAND test_recordings)
             if(OW_TEST_GAME_DIR)
                 set_tests_properties(phase4_recordings PROPERTIES

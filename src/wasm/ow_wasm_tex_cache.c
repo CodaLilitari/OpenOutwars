@@ -22,36 +22,6 @@ static void wr_le32(uint8_t out[4], uint32_t v)
     out[3] = (uint8_t)((v >> 24u) & 0xFFu);
 }
 
-void ow_tex_decode_palette(const uint16_t palette[256], uint32_t is_565,
-                           uint32_t see_through, uint8_t out_rgba_lut[256 * 4])
-{
-    unsigned int i;
-    for (i = 0u; i < 256u; i++) {
-        uint16_t c = palette[i];
-        uint8_t r, g, b, a;
-        if (is_565) {
-            uint32_t r5 = (uint32_t)((c >> 11u) & 31u);
-            uint32_t g6 = (uint32_t)((c >> 5u) & 63u);
-            uint32_t b5 = (uint32_t)(c & 31u);
-            r = (uint8_t)((r5 * 255u) / 31u);
-            g = (uint8_t)((g6 * 255u) / 63u);
-            b = (uint8_t)((b5 * 255u) / 31u);
-        } else {
-            uint32_t r5 = (uint32_t)((c >> 10u) & 31u);
-            uint32_t g5 = (uint32_t)((c >> 5u) & 31u);
-            uint32_t b5 = (uint32_t)(c & 31u);
-            r = (uint8_t)((r5 * 255u) / 31u);
-            g = (uint8_t)((g5 * 255u) / 31u);
-            b = (uint8_t)((b5 * 255u) / 31u);
-        }
-        a = (see_through != 0u && c == 0u) ? 0u : 255u;
-        out_rgba_lut[i * 4u + 0u] = r;
-        out_rgba_lut[i * 4u + 1u] = g;
-        out_rgba_lut[i * 4u + 2u] = b;
-        out_rgba_lut[i * 4u + 3u] = a;
-    }
-}
-
 void ow_tex_compute_hash(const ow_p3_tex_desc *tex, char out_hex[OW_SHA256_HEX_SIZE])
 {
     ow_sha256_ctx ctx;
@@ -60,10 +30,10 @@ void ow_tex_compute_hash(const ow_p3_tex_desc *tex, char out_hex[OW_SHA256_HEX_S
     uint8_t digest[OW_SHA256_DIGEST_SIZE];
 
     if (tex == NULL || out_hex == NULL) return;
-    ow_tex_decode_palette(tex->palette, tex->is_565, tex->see_through, lut);
+    ow_tex_decode_palette(tex->palette, tex->is_565, tex->see_through & ~OW_TEX_CARD, lut);
     wr_le32(hdr + 0u, tex->width);
     wr_le32(hdr + 4u, tex->height);
-    wr_le32(hdr + 8u, tex->see_through ? 1u : 0u);
+    wr_le32(hdr + 8u, tex->see_through & ~OW_TEX_CARD ? 1u : 0u);
 
     ow_sha256_init(&ctx);
     ow_sha256_update(&ctx, hdr, sizeof(hdr));
@@ -135,9 +105,8 @@ void ow_tex_cache_clear(ow_tex_cache *cache)
 int ow_tex_cache_resolve(ow_tex_cache *cache, uint32_t slot,
                          const ow_p3_tex_desc *tex, ow_tex_resolved *out_res)
 {
-    uint8_t lut[256 * 4];
     uint8_t *rgba;
-    size_t npix, i;
+    size_t npix;
     ow_tex_slot_info *si;
 
     if (cache == NULL || slot >= OW_RENDERER_MAX_TEXTURES ||
@@ -150,11 +119,7 @@ int ow_tex_cache_resolve(ow_tex_cache *cache, uint32_t slot,
     rgba = (uint8_t *)malloc(npix * 4u);
     if (rgba == NULL) return -1;
 
-    ow_tex_decode_palette(tex->palette, tex->is_565, tex->see_through, lut);
-    for (i = 0u; i < npix; i++) {
-        uint8_t idx = tex->pixels[i];
-        memcpy(rgba + i * 4u, lut + (size_t)idx * 4u, 4u);
-    }
+    ow_tex_rgba(tex, rgba);
 
     ow_tex_compute_hash(tex, out_res->sha256_hex);
     out_res->rgba              = rgba;
@@ -162,7 +127,7 @@ int ow_tex_cache_resolve(ow_tex_cache *cache, uint32_t slot,
     out_res->height            = tex->height;
     out_res->orig_width        = tex->width;
     out_res->orig_height       = tex->height;
-    out_res->see_through       = tex->see_through;
+    out_res->see_through       = tex->see_through & ~OW_TEX_CARD ? 1u : 0u;
     out_res->flag_80           = tex->flag_80;
     out_res->is_hd_replacement = 0;
 
@@ -173,7 +138,7 @@ int ow_tex_cache_resolve(ow_tex_cache *cache, uint32_t slot,
     si->orig_height       = tex->height;
     si->active_width      = tex->width;
     si->active_height     = tex->height;
-    si->see_through       = tex->see_through;
+    si->see_through       = out_res->see_through;
     si->flag_40           = tex->flag_40;
     si->flag_80           = tex->flag_80;
     si->is_hd_replacement = 0;

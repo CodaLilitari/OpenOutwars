@@ -49,6 +49,10 @@ typedef struct ow_tex_resolved {
 void ow_tex_decode_palette(const uint16_t palette[256], uint32_t is_565,
                            uint32_t see_through, uint8_t out_rgba_lut[256 * 4]);
 
+/* The dots as RGBA8888, with the holes that tex->see_through asks for: none,
+ * what is black, OW_TEX_KEY_INDEX_255, or OW_TEX_CARD */
+void ow_tex_rgba(const ow_p3_tex_desc *tex, uint8_t *out);
+
 /* Deterministic archive-independent SHA-256 key over canonical
  * {u32 width, u32 height, u32 see_through, rgba_lut[256*4], indices[w*h]}. */
 void ow_tex_compute_hash(const ow_p3_tex_desc *tex,

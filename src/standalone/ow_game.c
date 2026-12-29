@@ -368,12 +368,21 @@ static void game_software_settings(ow_game *game)
     }
 }
 
+static int game_has_scene(const ow_game *g)
+{
+    return g != NULL && g->classic != NULL && g->sim.picture.scene == &g->classic->scene &&
+           g->sim.loaded && g->sim.has_dpc && g->sim.tick != 0u &&
+           g->sim.picture.level.raw != NULL && g->classic->scene.frame.turns != NULL;
+}
+
 const uint16_t *ow_game_software_view(ow_game *g, uint64_t water_time_us, int cockpit)
 {
-    if (g == NULL || g->classic == NULL || g->sim.picture.scene != &g->classic->scene ||
-        !g->sim.loaded || !g->sim.has_dpc || g->sim.tick == 0u ||
-        g->sim.picture.level.raw == NULL || g->classic->scene.frame.turns == NULL) return NULL;
-    return ow_classic_draw_frame(g->classic, &g->sim, water_time_us, cockpit);
+    return game_has_scene(g) ? ow_classic_draw_frame(g->classic, &g->sim, water_time_us, cockpit) : NULL;
+}
+
+ow_classic *ow_game_hard_view(ow_game *g, uint64_t water_time_us)
+{
+    return game_has_scene(g) && ow_classic_hard(g->classic, &g->sim, water_time_us) ? g->classic : NULL;
 }
 
 #if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
@@ -713,13 +722,40 @@ static const uint16_t *game_software_frame(ow_game *g, const ow_camera *cam)
     return ow_hud_software(g->hud, &g->sim, g->shell, g->classic, g->hide_hud);
 }
 
+/* The scene as the original's Direct3D path has it, and over it the cockpit of
+ * the software renderer, for both have the same one. At another shape than 4 to
+ * 3 the general renderer goes on, and another HUD draws itself as it does there. */
+static int game_hard_panel(const ow_game *g)
+{
+    return !g->hide_hud && ow_hud_effective_style(g->hud) == OW_HUD_STYLE_CLASSIC;
+}
+
+static int game_hard_scene(ow_game *g, int width, int height)
+{
+    if (g->visual_mode != OW_VMODE_CLASSIC_D3D || g->hud == NULL || width * 3 != height * 4) return 0;
+    ow_hud_set_visual_mode(g->hud, g->visual_mode);
+    ow_hud_set_style(g->hud, g->hud_style);
+    return ow_render_scene_draw_hard(g->render_scene, g->classic, &g->sim, g->renderer, g->active_atmo.d3d_fog_end,
+                                     game_hard_panel(g) ? 0 : (OW_PANEL_HEIGHT - OW_SCENE_HEIGHT) / 2, height);
+}
+
+static int game_hard_cockpit(ow_game *g)
+{
+    const uint16_t *over = NULL;
+    if (game_hard_panel(g) && ow_classic_over(g->classic, &g->sim) != NULL)
+        over = ow_hud_software(g->hud, &g->sim, g->shell, g->classic, 0);
+    if (over == NULL) return 0;
+    ow_renderer_upload_2d_rgb565(g->renderer, over, OW_SCENE_WIDTH, OW_PANEL_HEIGHT, OW_SCENE_WIDTH * 2, 1);
+    return 1;
+}
+
 static uint32_t game_render_frame(ow_game *g, uint32_t dt_ms)
 {
     float zfar = 32000.0f;
     ow_camera cam;
     const float *eye = cam.eye;
     uint32_t i;
-    int collected = 0;
+    int collected = 0, hard = 0;
     int shell_active = (g->shell != NULL && ow_shell_is_active(g->shell));
     int in_shell_menu = (shell_active && ow_shell_get_screen(g->shell) != OW_SHELL_IN_GAME);
     int fb_w = (g->visual.width > 0) ? g->visual.width : 640;
@@ -768,8 +804,11 @@ static uint32_t game_render_frame(ow_game *g, uint32_t dt_ms)
      * rendering path here made actors and lighting jump behind the menu. */
     if ((!in_shell_menu || ow_shell_get_screen(g->shell) == OW_SHELL_PAUSE) &&
         g->sim.loaded && !g->has_camera_override &&
-        g->visual_mode == OW_VMODE_ENHANCED && g->classic != NULL && g->sim.tick != 0u) {
-        collected = ow_render_scene_draw_picture(g->render_scene, g->classic, &g->sim, g->renderer, &cam);
+        g->visual_mode != OW_VMODE_CLASSIC_SW && g->classic != NULL && g->sim.tick != 0u) {
+        hard = game_hard_scene(g, fb_w, fb_h);
+        if (hard) ow_renderer_set_view_proj(g->renderer, cam.view_proj);
+        collected = hard || (g->visual_mode == OW_VMODE_ENHANCED &&
+                             ow_render_scene_draw_picture(g->render_scene, g->classic, &g->sim, g->renderer, &cam));
         /* The two views use different texture tables. Restore the free
          * camera's table only on switching back. */
         g->textures_uploaded = 0;
@@ -846,6 +885,8 @@ static uint32_t game_render_frame(ow_game *g, uint32_t dt_ms)
         }
         if (g->hide_hud) {
             ow_renderer_clear_2d_overlay(g->renderer);
+        } else if (hard && game_hard_cockpit(g)) {
+            /* that is all */
         } else if (!ow_hud_render(g->hud, &g->sim, g->shell, g->renderer, fb_w, fb_h)) {
             game_render_hud(g);
         }

@@ -778,6 +778,12 @@ void ow_tiles_scene(ow_tiles *t, int32_t bottom)
             t->in_view[y * ACROSS + x] = (uint8_t)tl_in_view(t, x, y);
 }
 
+int ow_tiles_is_open(const ow_tiles *t, int32_t x, int32_t y)
+{
+    const tile *one = &t->tiles[tl_tile_of(y) * ACROSS + tl_tile_of(x)];
+    return (int)(one->open[(y & 7) >> 2] >> ((y & 3) * 8 + (x & 7)) & 1u);
+}
+
 void ow_tiles_use(ow_tiles *t, const ow_tiles_texture *textures, int32_t texture_count,
                   const ow_tiles_lamp *lamps, int32_t lamp_count)
 {

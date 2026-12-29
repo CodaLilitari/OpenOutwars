@@ -33,6 +33,13 @@ Supported CLI tolerance flags: `--trace-pos-tol <N>`, `--trace-angle-tol <N>`, `
 
 To compare tick by tick rather than only at the first divergence, `--trace-dump <out.owtr>` writes the standalone's own frames during the replay, in the same OWTR v1 line format as the hook recorder, so the two files line up line for line.
 
+To see a moment of a recording, `--frames <N>` ends the replay after that many updates, and `--capture-png <out.png>` draws what is seen then, in the `--visual-mode` one asks for:
+
+```bash
+openoutwars --headless --game-dir /path/to/outwars-gog --replay-trace /tmp/whole/Jug01_fight6.owtr \
+    --frames 90 --visual-mode classic_d3d --width 640 --height 480 --capture-png /tmp/jug01.png
+```
+
 ## 2. Measured First Divergence (Standalone vs Original `outwars.exe`)
 
 Measured with `tools/replay_traces.py` in exact mode (`tol=0`) against `openoutwars` (Linux GCC 15) and retail GOG 1.0 data (`outwars-gog`). Every trace below was recorded with **`original_sim=1`** (only the 8 observer trampolines of that build installed; original `outwars.exe` simulation executing unmodified).
@@ -252,7 +259,7 @@ All eight come out the same in every field, on all 6,882 updates. An earlier run
 | `near.txt` | 13 | begins beside each boss and others that he hardly meets otherwise: a dropship that brings a squad, spawns, a hopper, assassins that get hold of him; takes every item there is; and falls to his death |
 | `special.txt` | 47 | goes through doors, those too that a [moving part](reverse-engineering.md#parts-that-move-by-themselves) of the level opens, tries the locks with and without the key, rides on the lift, throws napalm, has a script play each of its effects and switch what there is to switch in a level, is joined by La Diabla, shoots his own squad until it turns on him, dies on his wings, and comes to where something is to be heard that only one level has: thunder, comets, the calls of Oasis06, dishes, generators, water, shredders that run, crafts that come by, and structures that burst |
 
-`tests/phase4/test_recordings.c` plays them in the engine and compares every line, what is heard and the music, 94,065 updates. It plays `fight.txt` and `wild.txt` with less detail as well, 23,780 updates more. All of that takes about a minute. `OW_RECORDINGS=Jug01,door` plays only those with one of these in their names. Without `OW_TEST_GAME_DIR` it checks only that the files make sense.
+`tests/phase4/test_recordings.c` plays them in the engine and compares every line, what is heard and the music, 94,065 updates. It plays `fight.txt` and `wild.txt` with less detail as well, 23,780 updates more. At 182 moments of these two it compares the picture, and [the polygons for a card](renderer.md#the-same-scene-on-a-graphics-card). All of that takes about a minute. `OW_RECORDINGS=Jug01,door` plays only those with one of these in their names. Without `OW_TEST_GAME_DIR` it checks only that the files make sense.
 
 **When one is not the same,** write it out whole and compare that:
 

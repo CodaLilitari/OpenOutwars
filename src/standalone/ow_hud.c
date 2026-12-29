@@ -1424,7 +1424,7 @@ static int hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
     if (hud->software != NULL) {
         const int rows = !hidden && ow_hud_effective_style(hud) == OW_HUD_STYLE_CLASSIC
                        ? OW_PANEL_HEIGHT : OW_SCENE_HEIGHT;
-        memcpy(hud->fb + (fb_h - rows) / 2 * fb_w, hud->software->picture,
+        memcpy(hud->fb + (fb_h - rows) / 2 * fb_w, hud->software->shown,
                (size_t)OW_SCENE_WIDTH * (size_t)rows * sizeof *hud->fb);
     }
     hud_take_camera(hud, sim);
@@ -1778,7 +1778,7 @@ const uint16_t *ow_hud_software(ow_hud *hud, const ow_sim *sim, const ow_shell *
                                 const ow_classic *software, int hidden)
 {
     int ok;
-    if (hud == NULL || software == NULL || software->picture == NULL) return NULL;
+    if (hud == NULL || software == NULL || software->shown == NULL) return NULL;
     hud->software = software;
     ok = hud_render(hud, sim, shell, NULL, OW_SCENE_WIDTH, 480, hidden);
     hud->software = NULL;

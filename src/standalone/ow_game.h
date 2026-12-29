@@ -236,6 +236,10 @@ struct ow_updater       *ow_game_updater(ow_game *game);
  * picture or if the view is unavailable. */
 const uint16_t *ow_game_software_view(ow_game *game, uint64_t water_time_us, int cockpit);
 
+/* The polygons of the current scene as Classic: Direct3D draws them, in its
+ * list (ow_classic_hard). NULL on the same conditions. */
+struct ow_classic *ow_game_hard_view(ow_game *game, uint64_t water_time_us);
+
 /* Offscreen/active frame capture to opaque PNG + SHA-256 receipt.
  * If visual_mode < 0, keeps the current visual mode.
  * If width/height <= 0, uses the visual mode's default resolution. */

@@ -99,36 +99,6 @@ static int file_exists_read(const char *path)
     return 0;
 }
 
-void ow_tex_decode_palette(const uint16_t palette[256], uint32_t is_565,
-                           uint32_t see_through, uint8_t out_rgba_lut[256 * 4])
-{
-    unsigned int i;
-    for (i = 0; i < 256u; i++) {
-        uint16_t c = palette[i];
-        uint8_t r, g, b, a;
-        if (is_565) {
-            uint32_t r5 = (uint32_t)((c >> 11) & 31u);
-            uint32_t g6 = (uint32_t)((c >> 5) & 63u);
-            uint32_t b5 = (uint32_t)(c & 31u);
-            r = (uint8_t)((r5 * 255u) / 31u);
-            g = (uint8_t)((g6 * 255u) / 63u);
-            b = (uint8_t)((b5 * 255u) / 31u);
-        } else {
-            uint32_t r5 = (uint32_t)((c >> 10) & 31u);
-            uint32_t g5 = (uint32_t)((c >> 5) & 31u);
-            uint32_t b5 = (uint32_t)(c & 31u);
-            r = (uint8_t)((r5 * 255u) / 31u);
-            g = (uint8_t)((g5 * 255u) / 31u);
-            b = (uint8_t)((b5 * 255u) / 31u);
-        }
-        a = (see_through != 0u && c == 0u) ? 0u : 255u;
-        out_rgba_lut[i * 4u + 0u] = r;
-        out_rgba_lut[i * 4u + 1u] = g;
-        out_rgba_lut[i * 4u + 2u] = b;
-        out_rgba_lut[i * 4u + 3u] = a;
-    }
-}
-
 void ow_tex_compute_hash(const ow_p3_tex_desc *tex,
                          char out_hex[OW_SHA256_HEX_SIZE])
 {
@@ -137,6 +107,7 @@ void ow_tex_compute_hash(const ow_p3_tex_desc *tex,
     uint8_t lut[256 * 4];
     uint8_t digest[OW_SHA256_DIGEST_SIZE];
     size_t pixel_count;
+    uint32_t holes;
 
     if (tex == NULL || tex->pixels == NULL || tex->palette == NULL ||
         tex->width == 0u || tex->height == 0u) {
@@ -145,10 +116,11 @@ void ow_tex_compute_hash(const ow_p3_tex_desc *tex,
         return;
     }
 
-    ow_tex_decode_palette(tex->palette, tex->is_565, tex->see_through, lut);
+    holes = tex->see_through & ~OW_TEX_CARD; /* the same name in every mode */
+    ow_tex_decode_palette(tex->palette, tex->is_565, holes, lut);
     wr_le32_bytes(hdr + 0u, tex->width);
     wr_le32_bytes(hdr + 4u, tex->height);
-    wr_le32_bytes(hdr + 8u, tex->see_through ? 1u : 0u);
+    wr_le32_bytes(hdr + 8u, holes ? 1u : 0u);
 
     pixel_count = (size_t)tex->width * (size_t)tex->height;
     ow_sha256_init(&ctx);
@@ -838,11 +810,8 @@ static int resolve_common(ow_tex_cache *cache, uint32_t slot,
 int ow_tex_cache_resolve(ow_tex_cache *cache, uint32_t slot,
                          const ow_p3_tex_desc *tex, ow_tex_resolved *out_res)
 {
-    uint8_t lut[256 * 4];
     char hash_hex[OW_SHA256_HEX_SIZE];
     uint8_t *orig_rgba;
-    size_t count;
-    size_t i;
     int rc;
 
     if (cache == NULL || tex == NULL || tex->pixels == NULL || tex->palette == NULL ||
@@ -850,28 +819,16 @@ int ow_tex_cache_resolve(ow_tex_cache *cache, uint32_t slot,
         return -1;
     }
 
-    ow_tex_decode_palette(tex->palette, tex->is_565, tex->see_through, lut);
     ow_tex_compute_hash(tex, hash_hex);
-    /* Keep the pack identifier based on the original D3D palette. The
-     * collected pictures key index 255, even if another entry is black. */
-    if (tex->see_through == OW_TEX_KEY_INDEX_255) {
-        for (i = 0; i < 255u; i++) lut[4u * i + 3u] = 255u;
-        memset(lut + 255u * 4u, 0, 4u);
-    }
-
-    count = (size_t)tex->width * (size_t)tex->height;
-    orig_rgba = (uint8_t *)malloc(count * 4u);
+    orig_rgba = (uint8_t *)malloc((size_t)tex->width * (size_t)tex->height * 4u);
     if (orig_rgba == NULL) {
         return -1;
     }
-    for (i = 0; i < count; i++) {
-        uint8_t idx = tex->pixels[i];
-        memcpy(orig_rgba + i * 4u, lut + (size_t)idx * 4u, 4u);
-    }
+    ow_tex_rgba(tex, orig_rgba);
 
     rc = resolve_common(cache, slot, hash_hex, orig_rgba,
                         tex->width, tex->height,
-                        tex->see_through, tex->flag_40, tex->flag_80,
+                        tex->see_through & ~OW_TEX_CARD, tex->flag_40, tex->flag_80,
                         out_res);
     free(orig_rgba);
     return rc;

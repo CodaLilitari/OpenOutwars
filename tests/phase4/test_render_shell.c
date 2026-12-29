@@ -1116,6 +1116,7 @@ static void test_offscreen_gl3_mik01_all_modes(void)
     snprintf(p_enh,  sizeof(p_enh),  "%s/s2_mik01_enh.png",  cap_dir);
     snprintf(p_menu, sizeof(p_menu), "%s/s2_shell_menu.png", cap_dir);
 
+    OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_enh, OW_VMODE_ENHANCED,    0, 0, &r_menu), 0); /* with its own textures */
     OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_sw,  OW_VMODE_CLASSIC_SW,  0, 0, &r_sw),  0);
     OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_d3d, OW_VMODE_CLASSIC_D3D, 0, 0, &r_d3d), 0);
     OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_enh, OW_VMODE_ENHANCED,    0, 0, &r_enh), 0);
@@ -1132,6 +1133,7 @@ static void test_offscreen_gl3_mik01_all_modes(void)
     OW_ASSERT(opaque_capture(p_d3d, &r_d3d));
     OW_ASSERT(strcmp(r_sw.sha256_hex, r_d3d.sha256_hex) != 0);
     OW_ASSERT(strcmp(r_d3d.sha256_hex, r_enh.sha256_hex) != 0);
+    OW_ASSERT(strcmp(r_menu.sha256_hex, r_enh.sha256_hex) == 0);
 
     /* Repeated draws, including a trip back through the other texture table,
      * must not animate the actors, consume random numbers, or change the view. */
@@ -1144,13 +1146,27 @@ static void test_offscreen_gl3_mik01_all_modes(void)
         OW_ASSERT(strcmp(r_enh.backend, "opengl33") == 0 && r_enh.driver[0] == 0);
         OW_ASSERT(strcmp(r_d3d.backend, r_enh.backend) == 0);
         OW_ASSERT(strcmp(r_sw.backend, "software") == 0 && r_sw.driver[0] == 0);
-        OW_ASSERT(r_d3d.collected_faces == 0u && r_sw.collected_faces == 0u);
+        OW_ASSERT(r_d3d.collected_faces > 0u && r_sw.collected_faces == 0u);
         OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_enh, OW_VMODE_ENHANCED, 0, 0, &again), 0);
         OW_ASSERT_EQ_U32(again.collected_faces, r_enh.collected_faces);
         OW_ASSERT(strcmp(again.sha256_hex, r_enh.sha256_hex) == 0);
         OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_d3d, OW_VMODE_CLASSIC_D3D, 0, 0, &other), 0);
+        OW_ASSERT(strcmp(other.sha256_hex, r_d3d.sha256_hex) == 0);
         OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_enh, OW_VMODE_ENHANCED, 0, 0, &again), 0);
         OW_ASSERT(strcmp(again.sha256_hex, r_enh.sha256_hex) == 0);
+        /* For a card: the same polygons at twice the size and with the other
+         * instruments, and the general renderer at another shape */
+        OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_d3d, OW_VMODE_CLASSIC_D3D, 1280, 960, &other), 0);
+        OW_ASSERT_EQ_U32(other.collected_faces, r_d3d.collected_faces);
+        OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_d3d, OW_VMODE_CLASSIC_D3D, 1280, 720, &other), 0);
+        OW_ASSERT_EQ_U32(other.collected_faces, 0u);
+        ow_game_set_hud_style(game, OW_HUD_STYLE_ENHANCED);
+        OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_d3d, OW_VMODE_CLASSIC_D3D, 0, 0, &other), 0);
+        OW_ASSERT_EQ_U32(other.collected_faces, r_d3d.collected_faces);
+        OW_ASSERT(strcmp(other.sha256_hex, r_d3d.sha256_hex) != 0);
+        ow_game_set_hud_style(game, OW_HUD_STYLE_AUTO);
+        OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_d3d, OW_VMODE_CLASSIC_D3D, 0, 0, &other), 0);
+        OW_ASSERT(strcmp(other.sha256_hex, r_d3d.sha256_hex) == 0);
         OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_sw, OW_VMODE_CLASSIC_SW, 0, 0, &other), 0);
         OW_ASSERT(strcmp(other.sha256_hex, r_sw.sha256_hex) == 0);
         send_shell_key(ow_game_shell(game), game, OW_DIK_ESCAPE);
@@ -1159,6 +1175,9 @@ static void test_offscreen_gl3_mik01_all_modes(void)
         OW_ASSERT_EQ_U32(other.collected_faces, r_enh.collected_faces);
         OW_ASSERT(opaque_capture(p_menu, &other));
         OW_ASSERT(strcmp(other.sha256_hex, r_enh.sha256_hex) != 0);
+        OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_menu, OW_VMODE_CLASSIC_D3D, 0, 0, &other), 0);
+        OW_ASSERT_EQ_U32(other.collected_faces, r_d3d.collected_faces);
+        OW_ASSERT(strcmp(other.sha256_hex, r_d3d.sha256_hex) != 0);
         send_shell_key(ow_game_shell(game), game, OW_DIK_ESCAPE);
         OW_ASSERT_EQ_INT(ow_shell_get_screen(ow_game_shell(game)), OW_SHELL_IN_GAME);
         OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_enh, OW_VMODE_ENHANCED, 0, 0, &again), 0);

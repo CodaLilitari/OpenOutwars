@@ -101,6 +101,9 @@ void ow_tiles_use(ow_tiles *t, const ow_tiles_texture *textures, int32_t texture
 /* The next one, which is behind all others so far */
 void ow_tiles_draw(ow_tiles *t, const ow_poly *p);
 
+/* Whether nobody has drawn that dot yet */
+int ow_tiles_is_open(const ow_tiles *t, int32_t x, int32_t y);
+
 #ifdef __cplusplus
 }
 #endif
