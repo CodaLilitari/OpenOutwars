@@ -227,12 +227,20 @@ void ow_ai_join_player(ow_sim *sim, uint32_t ui);
 void ow_ai_picture(ow_sim *sim, const ow_anim_view *view, ow_anim_clock *clock);
 /* Then the wings of those who have any are as their models show them. */
 void ow_ai_wings(ow_sim *sim);
+/* After that what flies about goes on, after everything that could need its
+ * place (0x4E409C, 0x433BE8): the impacts, and the pieces of what has broken.
+ * And this is what there is to see of them. */
+void ow_ai_debris_step(ow_sim *sim);
+void ow_ai_impacts_show(const ow_sim *sim, ow_scene *scene);
+void ow_ai_pieces_show(const ow_sim *sim, ow_scene *scene);
 /* What the actors have been heard with since the last time is written down.
  * Everything else that is heard waits for it (ow_sounds.c). */
 void ow_ai_noises(ow_sim *sim);
 /* shatter_spawn (0x4E4B08) for something of the level: what hangs from the node
  * and stands there breaks into pieces, if there is room for more. */
 void ow_ai_break(ow_sim *sim, uint32_t node, const int32_t pos[3], int32_t up, int32_t life);
+/* How the player's own figure stands, or NULL without units */
+ow_motion_pose *ow_ai_player_pose(ow_sim *sim);
 /* The pose of a suit's model when it was drawn last, or NULL */
 const ow_col_joint *ow_ai_suit_joint(const ow_sim *sim, const ow_dpc_scene *model);
 /* A member of a squad as others see him: on the screen, on the radar and in
@@ -285,6 +293,8 @@ int32_t ow_ai_actor_unit(const ow_sim *sim, int32_t index);
 int32_t ow_ai_squad_wish(const ow_sim *sim, int *cease_fire);
 /* Where the member at that place of the actor table is, alive or not. 0 when
  * there is none. */
+/* 0x438B88 samples the individual actor, including its unraised position. */
+int32_t ow_ai_actor_health(const ow_sim *sim, int32_t index, int32_t pos[3], int32_t *maximum);
 int     ow_ai_actor_pos(const ow_sim *sim, int32_t index, int32_t out[3]);
 /* For a squad whose members the port runs (handled = 1): whether every live
  * member is within radius of nav, as squad_waypoint_tick (0x411808) asks

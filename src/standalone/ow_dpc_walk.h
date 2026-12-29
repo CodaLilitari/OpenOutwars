@@ -21,9 +21,9 @@
  *   - the start position: the first three dwords of 0x12D6C80, which no code
  *     writes (only hierarchy_walk_named reads them), so (0, 0, 0).
  *
- * What it leaves out: the side effects of opcode 0 (mesh fixup) and opcode 3
- * (animation flag at +0xD, pointer registration), which do not change the
- * callback order or positions. Pointers are converted to offsets with the
+ * What it leaves out: the side effects of opcode 3 (animation flag at +0xD,
+ * pointer registration), which do not change the callback order or positions.
+ * That of opcode 0 is ow_dpc_walk_numbers. Pointers are converted to offsets with the
  * header base (align4 of ptr - base, as model.c does); a pointer outside the
  * image skips that child instead of reading out of bounds.
  *
@@ -61,6 +61,13 @@ void ow_dpc_walk_named(ow_dpc_walker *w, const ow_dpc_scene *scene,
  * (+0x14), in order, with the header shift (+0x10). Returns the number of
  * roots walked, or -1 when the image has no usable root list. */
 int ow_dpc_walk_level(const ow_dpc_scene *scene, ow_dpc_walk_fn fn, void *user);
+
+/* 0x4E59C8, for every mesh that the same walk comes to: each of its polygons
+ * gets the next of eight numbers, and a mesh in more than one place gets the
+ * last ones. When something breaks (0x4E427C), they say which piece a polygon
+ * goes with. raw is where they are written, the scene's own bytes or a copy.
+ * Returns the number after the last, with which the next file goes on. */
+uint32_t ow_dpc_walk_numbers(const ow_dpc_scene *scene, uint8_t *raw, uint32_t next);
 
 /* The node of a suit's or a unit's model that its visuals hang from becomes
  * the model's root: of the groups (opcode 1) with the id of the file's root the

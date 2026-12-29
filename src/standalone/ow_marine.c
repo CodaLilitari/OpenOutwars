@@ -1098,6 +1098,7 @@ static void marine_tick(marine_ctx *c)
         mr_copy(a->model.pos, a->pos);
         marine_weapons(c);
         ow_ua_member_signature(c->ua, mb, dt);
+        if (c->w->radar != NULL) c->w->radar(c->w, mb->hy.pos, mb->signature, c->sq->side);
         if (c->w->burns != NULL) {
             c->w->member = (int32_t)(mb - c->sq->m);
             (void)c->w->burns(c->w);
@@ -1176,6 +1177,7 @@ void ow_marine_die(ow_unit_actors *ua, uint32_t s, int32_t m)
     if (mb->hy.has_model && mb->hy.model.dirty) {
         /* 0x454185: whoever stood on the ground stays there to be seen */
         mb->hy.pos[2] = mr_add(mb->hy.pos[2], 160);
+        (void)ow_fx_burst(ua->effects, mb->hy.pos, 0x280, OW_CLOUD_BLAST, 0x19);
         ow_actor_noise_add(&ua->marines, OW_MARINE_SOUND_BURST, mb->hy.pos, 0x280);
         ow_actor_noise_add(&ua->marines, OW_MARINE_SOUND_BLAST, mb->hy.pos, 0);
         if (!sq->escort)

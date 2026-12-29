@@ -8,6 +8,7 @@ library. Reads the exe read-only.
 Usage:
     python3 tools/emulate_hydrans.py EXE > tests/phase4/hydran_squads_golden.h
     python3 tools/emulate_hydrans.py EXE --rows TYPE
+    python3 tools/emulate_hydrans.py EXE --queen-poses
 
 unit_create (0x412CC0) makes a squad of one class, one of the player's and one
 of marines, and the squads' tick (units_update_tick, 0x411E78) runs the first
@@ -906,10 +907,34 @@ def records(m: Hydrans, typ: int, scenes: int = 0) -> list[list[int]]:
     return out
 
 
+def queen_poses(m: Hydrans, typ: int) -> int:
+    """Read the three model transforms separately from the actor record.
+
+    The gun stays where the game last wrote it, even when the shell
+    switches to the other gun. The part still visible after the burst
+    can both turn and sink. Each synthetic model starts at zero.
+    """
+    g = ScenePicks()
+    g.seed += typ
+    h = 0x811C9DC5
+    for _ in range(SIEGES):
+        s = scene(g, typ)
+        m.begin(s)
+        for _ in range(SIEGE_TICKS):
+            m.tick(changes(g, s))
+            for part in (3, 6, 8):
+                # Nine matrix entries and the three local coordinates.
+                for byte in m.emu.mu.mem_read(m.parts[part - 1] + 4, 48):
+                    h = ((h ^ byte) * 0x01000193) & 0xFFFFFFFF
+    return h
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("exe", type=Path, help="GOG 1.00 outwars.exe (read only)")
-    ap.add_argument("--rows", type=int, choices=tuple(CLASSES), metavar="TYPE",
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--queen-poses", action="store_true", help="print hashes of the model matrices and positions")
+    mode.add_argument("--rows", type=int, choices=tuple(CLASSES), metavar="TYPE",
                     help="print every record of one class: %(choices)s")
     ap.add_argument("--scenes", type=int, default=0, help="with --rows: how many scenes")
     args = ap.parse_args(argv)
@@ -917,6 +942,10 @@ def main(argv: list[str] | None = None) -> int:
         print("emulate_hydrans: needs the unicorn Python package", file=sys.stderr)
         return 2
     m = Hydrans(args.exe)
+    if args.queen_poses:
+        for typ in QUEENS:
+            print(f"{typ} 0x{queen_poses(m, typ):08X}u", flush=True)
+        return 0
     if args.rows:
         for i, rec in enumerate(records(m, args.rows, args.scenes)):
             print(args.rows, i, *rec)

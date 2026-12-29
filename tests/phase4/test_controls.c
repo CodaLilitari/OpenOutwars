@@ -104,6 +104,7 @@ static void test_keys(void)
         {OW_DIK_6, OW_SIM_ACT_WEAPON(5), OW_SIM_ACT_WEAPON(5)},
         {OW_DIK_EQUALS, OW_SIM_ACT_FIRE_WEAPON(5), OW_SIM_ACT_FIRE_WEAPON(5)},
         {OW_DIK_X, OW_SIM_ACT_REMOTE_DET, OW_SIM_ACT_REMOTE_DET},
+        {OW_DIK_L, OW_SIM_ACT_LIGHT, OW_SIM_ACT_LIGHT},
         {OW_DIK_N, 0u, 0u}, {OW_DIK_ESCAPE, 0u, 0u}, {0u, 0u, 0u}
     };
     ow_sim_input in;
@@ -124,6 +125,41 @@ static void test_keys(void)
     OW_ASSERT(ow_sim_resolve_actions(NULL) == 0u);
 }
 
+/* 0x42B6E4: holding L does not retrigger it. No graphics card or
+ * installed files required. */
+static void test_lantern(void)
+{
+    static const uint8_t keys[] = {0u, 1u, 1u, 0u, 1u, 0u};
+    static const int expected[] = {5, 0, 0, 0, 5, 5}; /* 11 intensity, stored in pairs */
+    ow_game *game = bare();
+    ow_sim *sim;
+    stage *s = stage_new();
+    size_t i;
+    int lamp;
+    OW_ASSERT(game != NULL && s != NULL);
+    sim = ow_game_sim(game);
+    small_mission(s->mis, 0, 0, 340);
+    small_load(&s->level, &s->scene);
+    s->mis->atmo_raw.lantern_range = 100u;
+    s->mis->atmo_raw.lantern_intensity = 11u;
+    OW_ASSERT_EQ_INT(ow_sim_load(sim, "stage", s->mis, &s->scene, NULL, 5u), 0);
+    stage_free(s);
+    ow_shell_set_screen(ow_game_shell(game), OW_SHELL_IN_GAME);
+    lamp = sim->effects.lantern;
+    OW_ASSERT(lamp >= 0);
+    for (i = 0u; i < sizeof keys; i++) {
+        ow_sim_input in;
+        memset(&in, 0, sizeof in);
+        in.has_dik = 1;
+        in.dik_keys[OW_DIK_L] = keys[i] ? 0x80u : 0u;
+        ow_game_set_input(game, &in);
+        (void)ow_game_step_us(game, OW_FRAME_US);
+        OW_ASSERT_EQ_INT(sim->effects.lantern_off, expected[i] == 0);
+        OW_ASSERT_EQ_INT(sim->effects.lamps[lamp].level, expected[i]);
+    }
+    ow_game_destroy(game);
+}
+
 /* ---- the original's own table --------------------------------------------- */
 
 /* Its number of each of our actions */
@@ -141,6 +177,7 @@ static uint64_t ours(int action)
     if (action >= 0x34 && action < 0x3A) return OW_SIM_ACT_WEAPON(action - 0x34);
     if (action >= 0x3A && action < 0x40) return OW_SIM_ACT_FIRE_WEAPON(action - 0x3A);
     if (action >= 0x40 && action < 0x49) return FROM_40[action - 0x40];
+    if (action == 0x56) return OW_SIM_ACT_LIGHT;
     return action == 0x5B ? OW_SIM_ACT_SQUAD_MENU : action == 0x61 ? OW_SIM_ACT_QUICK_TURN : 0u;
 }
 
@@ -196,7 +233,7 @@ static void test_the_originals_table(void)
         by_mouse[r[2]] |= acts;
     }
     free(file);
-    OW_ASSERT_EQ_INT(known, 41);
+    OW_ASSERT_EQ_INT(known, 42);
     for (i = 1; i < 256; i++)
         if (i != OW_DIK_X) OW_ASSERT(acts_of((uint8_t)i, 1) == by_key[i]);
     OW_ASSERT(by_key[OW_DIK_X] == 0u); /* where ours is */
@@ -572,6 +609,68 @@ static int chosen_line(ow_game *game)
 
 static void frame(ow_game *game) { OW_ASSERT_EQ_INT(ow_game_step_us(game, OW_FRAME_US), 0); }
 
+/* Sample the button fills beside the text in the image sent to the renderer.
+ * This checks the visible highlight independently of the hit rectangles. */
+typedef struct controls_picture {
+    int w, h;
+    uint16_t fill[5];
+} controls_picture;
+
+static void see_controls(ow_renderer *r, const uint16_t *pixels, int32_t w, int32_t h,
+                         int32_t pitch, int32_t transparent)
+{
+    controls_picture *picture = (controls_picture *)r->impl;
+    (void)transparent;
+    OW_ASSERT(pixels && w >= 640 && h >= 480 && pitch == w * 2);
+    picture->w = w;
+    picture->h = h;
+    for (int i = 0; i < 5; ++i) {
+        int y = (h - 440) / 2 + 44 + 14 + 34 * i;
+        picture->fill[i] = pixels[y * w + w / 2 + 250];
+    }
+}
+
+static void enhanced_controls(SDL_Window *win, ow_game *game)
+{
+    static const ow_renderer_vtbl watch = {.backend_name = "none", .upload_2d_rgb565 = see_controls};
+    /* Output size, drawn menu size, centre and spacing of rows in output pixels. */
+    static const int sizes[][6] = {
+        { 640,  480, 640, 480,  78, 34},
+        {1280,  720, 853, 480, 117, 51},
+        {1920, 1080, 960, 540, 216, 68}
+    };
+    controls_picture picture = {0};
+    ow_renderer observer = {&watch, &picture};
+    ow_shell *menus = ow_game_shell(game);
+    for (size_t n = 0; n < sizeof sizes / sizeof sizes[0]; ++n) {
+        const int *p = sizes[n];
+        OW_ASSERT_EQ_INT(ow_game_set_visual_mode(game, OW_VMODE_ENHANCED, p[0], p[1]), 0);
+        OW_ASSERT_EQ_INT(ow_shell_render(menus, game, &observer, p[0], p[1]), 1);
+        OW_ASSERT_EQ_INT(picture.w, p[2]);
+        OW_ASSERT_EQ_INT(picture.h, p[3]);
+        for (int i = 4; i >= 0; --i) {
+            float y = (float)((p[4] + p[5] * i) * WINDOW_H) / (float)p[1];
+            SDL_WarpMouseInWindow(win, WINDOW_W / 2.0f, y);
+            frame(game);
+            OW_ASSERT_EQ_INT(chosen_line(game), i);
+            OW_ASSERT_EQ_INT(ow_shell_render(menus, game, &observer, p[0], p[1]), 1);
+            for (int j = 0; j < 5; ++j) {
+                OW_ASSERT_EQ_INT(picture.fill[i] == picture.fill[j], i == j);
+            }
+            if (i == 2) {
+                for (int toggle = 1; toggle >= 0; --toggle) {
+                    push_button(SDL_BUTTON_LEFT, 1);
+                    frame(game);
+                    OW_ASSERT(both_are(game, 4, 6, toggle));
+                    push_button(SDL_BUTTON_LEFT, 0);
+                    frame(game);
+                    OW_ASSERT(both_are(game, 4, 6, toggle));
+                }
+            }
+        }
+    }
+}
+
 /* The mouse in the menus, by SDL's events and the place of the pointer */
 static void in_the_menus(SDL_Window *win, ow_game *game)
 {
@@ -624,12 +723,7 @@ static void in_the_menus(SDL_Window *win, ow_game *game)
     frame(game);
     OW_ASSERT_EQ_INT(chosen_line(game), 1);
     OW_ASSERT(both_are(game, 4, 6, 0));
-    /* The enhanced mode's fills the window, whatever its shape. There the page begins at (330, 140). */
-    OW_ASSERT_EQ_INT(ow_game_set_visual_mode(game, OW_VMODE_ENHANCED, 1280, 720), 0);
-    OW_ASSERT_EQ_INT(ow_shell_render(menus, game, &nowhere, 1280, 720), 1);
-    SDL_WarpMouseInWindow(win, 640.0f * (float)WINDOW_W / 1280.0f, (float)((140 + 44 + 68 + 14) * WINDOW_H) / 720.0f);
-    frame(game);
-    OW_ASSERT_EQ_INT(chosen_line(game), 2);
+    enhanced_controls(win, game);
     OW_ASSERT_EQ_INT(ow_game_set_visual_mode(game, OW_VMODE_CLASSIC_D3D, PAGE_W, PAGE_H), 0);
 }
 
@@ -772,6 +866,7 @@ int main(void)
     OW_RUN_TEST(test_a_frame);
     OW_RUN_TEST(test_the_time);
     OW_RUN_TEST(test_keys);
+    OW_RUN_TEST(test_lantern);
     OW_RUN_TEST(test_the_originals_table);
     OW_RUN_TEST(test_the_mouse_moves);
     OW_RUN_TEST(test_the_buttons);

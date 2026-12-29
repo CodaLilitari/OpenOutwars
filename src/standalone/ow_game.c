@@ -3,11 +3,13 @@
 #include "platform/ow_dik_map.h"
 #include "platform/ow_rebind.h"
 #include "renderer/ow_visual_mode.h"
+#include "standalone/ow_classic.h"
 #include "standalone/ow_combat.h"
 #include "standalone/ow_dpc_walk.h"
 #include "standalone/ow_net_proto.h"
 #include "standalone/ow_render_scene.h"
 #include "standalone/ow_shell.h"
+#include "standalone/ow_campaign.h"
 #include "standalone/ow_unit_actors.h"
 #include "standalone/ow_updater.h"
 #include "vfs/ow_asset_setup.h"
@@ -15,7 +17,11 @@
 #if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
 #include "platform/ow_platform.h"
 #include "renderer/ow_renderer.h"
+#include "renderer/ow_2d_layer.h"
 #include "renderer/ow_tex_cache.h"
+#if defined(OW_STANDALONE_HAVE_SDL3GPU) && OW_STANDALONE_HAVE_SDL3GPU
+#include "renderer/sdl3gpu/ow_sdl3gpu_backend.h"
+#endif
 #endif
 
 #if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
@@ -38,6 +44,8 @@
 
 #ifndef OW_PI_F
 #define OW_PI_F 3.14159265358979323846f
+/* The game's units.ff has 59 models, and they are kept from mission to mission */
+#define OW_GAME_MAX_MODELS 128u
 #endif
 
 struct ow_game {
@@ -65,7 +73,7 @@ struct ow_game {
         const uint8_t *data;
         uint32_t length;
         ow_dpc_scene *model;
-    } actor_cache[OW_MIS_MAX_UNITS];
+    } actor_cache[OW_GAME_MAX_MODELS];
     uint32_t actor_cache_count;
     ow_mml_list        mml;
     int                has_mml;
@@ -113,6 +121,7 @@ struct ow_game {
 
     /* Stage 2 modular subsystems (NULL or no-op stubs in Wave 0) */
     ow_render_scene   *render_scene;
+    ow_classic        *classic;
     ow_audio_bridge   *audio_bridge;
     ow_shell          *shell;
     ow_hud            *hud;
@@ -301,6 +310,14 @@ void ow_game_camera(const ow_game *g, ow_camera *cam)
     game_compute_active_atmo(g, &atmo, &zfar);
     ow_camera_lens(cam, g->visual.width > 0 ? g->visual.width : 640, g->visual.height > 0 ? g->visual.height : 480,
                    g->visual.wide_fov != 0, panel ? OW_CAMERA_ABOVE_PANEL : 1.0f);
+    /* Keep the third person pilot above the tactical tray. Reticle and
+     * route projection use this same lens. Leave inspection cameras alone. */
+    if (!panel && !g->hide_hud && g->hud && !g->has_camera_override &&
+        g->visual_mode == OW_VMODE_ENHANCED &&
+        (g->sim.camera.view == OW_VIEW_NEAR || g->sim.camera.view == OW_VIEW_FAR)) {
+        const float tray = 90.0f * ow_camera_hud_scale(cam->width, cam->height);
+        cam->middle = fminf(0.365f, fmaxf(1.0f - OW_CAMERA_ABOVE_PANEL, 2.0f * tray / (float)cam->height));
+    }
     ow_camera_matrix(cam, 16.0f, zfar);
 }
 
@@ -338,6 +355,25 @@ void ow_game_config_defaults(ow_game_config *cfg)
     cfg->hide_hud      = 0;
     cfg->hud_style     = OW_HUD_STYLE_AUTO;
     ow_game_get_controls(NULL, &cfg->controls);
+}
+
+/* The hierarchy needs the detail setting when the next update collects
+ * the scene, before the first request to draw it. */
+static void game_software_settings(ow_game *game)
+{
+    if (game->classic != NULL) {
+        ow_mesh_frame *f = &game->classic->scene.frame;
+        f->reduction = (uint8_t)((uint32_t)OW_DETAIL_HIGH - game->detail_level);
+        f->fog_disabled = (uint8_t)!game->fog_enabled;
+    }
+}
+
+const uint16_t *ow_game_software_view(ow_game *g, uint64_t water_time_us, int cockpit)
+{
+    if (g == NULL || g->classic == NULL || g->sim.picture.scene != &g->classic->scene ||
+        !g->sim.loaded || !g->sim.has_dpc || g->sim.tick == 0u ||
+        g->sim.picture.level.raw == NULL || g->classic->scene.frame.turns == NULL) return NULL;
+    return ow_classic_draw_frame(g->classic, &g->sim, water_time_us, cockpit);
 }
 
 #if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
@@ -658,29 +694,65 @@ static void game_draw_dpc_fallback(ow_game *g, const ow_camera *cam)
     }
 }
 
-static void game_render_frame(ow_game *g, uint32_t dt_ms)
+/* ow_picture_step has already gathered the scene, including all the parts
+ * that advance the simulation's random stream. Present it without another
+ * update. A custom inspection camera or a map without a scene still uses
+ * the general renderer. */
+static const uint16_t *game_software_frame(ow_game *g, const ow_camera *cam)
+{
+    const uint16_t *pixels;
+    if (g->visual_mode != OW_VMODE_CLASSIC_SW || g->has_camera_override || g->hud == NULL) return NULL;
+    ow_hud_set_visual_mode(g->hud, g->visual_mode);
+    ow_hud_set_style(g->hud, g->hud_style);
+    pixels = ow_game_software_view(g, g->sim.sim_time_us,
+                                   !g->hide_hud && ow_hud_effective_style(g->hud) == OW_HUD_STYLE_CLASSIC);
+    if (pixels == NULL) return NULL;
+    g->has_last_render_stats = 0;
+    ow_hud_set_res_strings(g->hud, g->res_strings);
+    ow_hud_set_camera(g->hud, cam);
+    return ow_hud_software(g->hud, &g->sim, g->shell, g->classic, g->hide_hud);
+}
+
+static uint32_t game_render_frame(ow_game *g, uint32_t dt_ms)
 {
     float zfar = 32000.0f;
     ow_camera cam;
     const float *eye = cam.eye;
     uint32_t i;
+    int collected = 0;
     int shell_active = (g->shell != NULL && ow_shell_is_active(g->shell));
     int in_shell_menu = (shell_active && ow_shell_get_screen(g->shell) != OW_SHELL_IN_GAME);
     int fb_w = (g->visual.width > 0) ? g->visual.width : 640;
     int fb_h = (g->visual.height > 0) ? g->visual.height : 480;
 
     if (g->renderer == NULL || (!g->sim.loaded && !in_shell_menu)) {
-        return;
+        return 0u;
     }
-    if (g->has_tpc && !g->textures_uploaded) {
-        game_upload_textures(g);
+    /* Movie textures persist in both graphics backends. Discard the
+     * previous overlay even when the next view takes the software path. */
+    ow_renderer_clear_movie_overlay(g->renderer);
+    if (in_shell_menu && ow_shell_get_screen(g->shell) == OW_SHELL_CINEMATIC) {
+        ow_renderer_begin_frame(g->renderer);
+        (void)ow_shell_render(g->shell, g, g->renderer, fb_w, fb_h);
+        ow_renderer_end_frame(g->renderer);
+        ow_renderer_present(g->renderer);
+        return 0u;
     }
-
     game_compute_active_atmo(g, &g->active_atmo, &zfar);
     g->has_active_atmo = 1;
     g->last_zfar       = zfar;
     ow_game_camera(g, &cam);
 
+    if (!in_shell_menu && fb_w == OW_SCENE_WIDTH && fb_h == OW_PANEL_HEIGHT) {
+        const uint16_t *frame = game_software_frame(g, &cam);
+        if (frame != NULL) {
+            ow_renderer_begin_frame(g->renderer);
+            ow_renderer_upload_2d_rgb565(g->renderer, frame, fb_w, fb_h, fb_w * 2, 0);
+            ow_renderer_end_frame(g->renderer);
+            ow_renderer_present(g->renderer);
+            return 0u;
+        }
+    }
     if (g->sim.loaded) {
         ow_renderer_set_atmosphere(g->renderer, &g->active_atmo);
     }
@@ -692,8 +764,19 @@ static void game_render_frame(ow_game *g, uint32_t dt_ms)
     ow_renderer_set_view_proj(g->renderer, cam.view_proj);
     ow_renderer_begin_frame(g->renderer);
 
-    /* Stage 2 animated 3D scene renderer hook (falls back to Phase 4 when stubbed) */
-    if (g->sim.loaded) {
+    /* Pause dims the same scene the player was looking at. Changing the
+     * rendering path here made actors and lighting jump behind the menu. */
+    if ((!in_shell_menu || ow_shell_get_screen(g->shell) == OW_SHELL_PAUSE) &&
+        g->sim.loaded && !g->has_camera_override &&
+        g->visual_mode == OW_VMODE_ENHANCED && g->classic != NULL && g->sim.tick != 0u) {
+        collected = ow_render_scene_draw_picture(g->render_scene, g->classic, &g->sim, g->renderer, &cam);
+        /* The two views use different texture tables. Restore the free
+         * camera's table only on switching back. */
+        g->textures_uploaded = 0;
+        g->has_last_render_stats = 0;
+    }
+    if (g->sim.loaded && !collected) {
+        if (g->has_tpc && !g->textures_uploaded) game_upload_textures(g);
         if (ow_render_scene_draw_frame(g->render_scene, &g->sim, g->renderer, &cam, dt_ms)) {
             if (ow_render_scene_get_last_stats(g->render_scene, &g->last_render_stats)) {
                 g->has_last_render_stats = 1;
@@ -770,6 +853,7 @@ static void game_render_frame(ow_game *g, uint32_t dt_ms)
 
     ow_renderer_end_frame(g->renderer);
     ow_renderer_present(g->renderer);
+    return collected ? g->classic->list.count : 0u;
 }
 
 static int game_create_renderer(ow_game *g, const char *backend_name, int offscreen)
@@ -1012,6 +1096,7 @@ int ow_game_create(const ow_game_config *cfg, ow_game **out_game)
         acfg.sfx_pack_dir = g->sfx_pack_dir[0] ? g->sfx_pack_dir : NULL;
         acfg.music_dir    = g->music_dir[0] ? g->music_dir : NULL;
         acfg.open_device  = local_cfg.offscreen ? 0 : 1;
+        acfg.limit_mix    = local_cfg.limit_mix;
         acfg.start_paused = 0;
         if (ow_audio_create(&g->audio, &acfg) == 0 && g->vfs != NULL) {
             (void)ow_audio_load_gry_bank(g->audio, 0u, "gry/oc.gry");
@@ -1095,6 +1180,10 @@ void ow_game_destroy(ow_game *g)
         ow_shell_shutdown(g->shell);
         g->shell = NULL;
     }
+    if (g->classic != NULL) {
+        ow_classic_leave(g->classic, &g->sim);
+        ow_classic_free(g->classic);
+    }
     if (g->hud != NULL) {
         ow_hud_shutdown(g->hud);
         g->hud = NULL;
@@ -1155,14 +1244,15 @@ void ow_game_destroy(ow_game *g)
     free(g);
 }
 
-static const ow_dpc_scene *game_actor_model(ow_game *game, const uint8_t *data, uint32_t length)
+static ow_dpc_scene *game_actor_model(ow_game *game, const char *name, const uint8_t *data, uint32_t length)
 {
+    char textures[64];
     uint32_t i;
     ow_dpc_scene *model;
     for (i = 0; i < game->actor_cache_count; ++i)
         if (game->actor_cache[i].data == data && game->actor_cache[i].length == length)
             return game->actor_cache[i].model;
-    if (i == OW_MIS_MAX_UNITS) return NULL;
+    if (i == OW_GAME_MAX_MODELS) return NULL;
     model = calloc(1, sizeof *model);
     if (!model) return NULL;
     if (ow_dpc_parse(data, length, NULL, model) != 0) {
@@ -1171,11 +1261,56 @@ static const ow_dpc_scene *game_actor_model(ow_game *game, const uint8_t *data, 
         return NULL;
     }
     ow_dpc_walk_actor_root(model);
+    (void)snprintf(textures, sizeof textures, "%s", name);
+    if (strrchr(textures, '.') != NULL) *strrchr(textures, '.') = '\0';
+    if (strlen(textures) + 5u <= sizeof textures) {
+        const uint8_t *tpc;
+        uint32_t bytes;
+        strcat(textures, ".tpc");
+        if (ow_ff_vfs_get_slice(game->archives.units_ff, textures, &tpc, &bytes) == 1) {
+            model->tpc = tpc;
+            model->tpc_size = bytes;
+        }
+    }
     game->actor_cache[i].data = data;
     game->actor_cache[i].length = length;
     game->actor_cache[i].model = model;
     ++game->actor_cache_count;
     return model;
+}
+
+/* A unit's file without its folder, which units.ff has not */
+static const char *game_unit_file(const char *file)
+{
+    const char *name = file, *p;
+    for (p = file; *p; ++p)
+        if (*p == '/' || *p == '\\') name = p + 1;
+    return name;
+}
+
+/* A file's polygons, also as they are after ow_dpc_restore_raw */
+static uint32_t game_number_file(const ow_dpc_scene *file, uint32_t next)
+{
+    if (file->raw_data == NULL) return next;
+    if (file->raw_pristine != NULL) (void)ow_dpc_walk_numbers(file, file->raw_pristine, next);
+    return ow_dpc_walk_numbers(file, file->raw_data, next);
+}
+
+/* The polygons' numbers go on from file to file as the original loads them
+ * (0x48C6A8): the level, and then the units' files in the order of the mission's
+ * list. The suits come last, and none of them ever breaks. */
+static void game_number_polygons(ow_game *game, const ow_mis_mission *mis)
+{
+    uint32_t next = game->sim.has_dpc ? game_number_file(&game->sim.dpc, 0u) : 0u, i;
+    for (i = 0u; i < mis->unit_file_count; ++i) {
+        const char *name = game_unit_file(mis->unit_files[i].name);
+        const uint8_t *data;
+        uint32_t length;
+        ow_dpc_scene *model;
+        if (!*name || ow_ff_vfs_get_slice(game->archives.units_ff, name, &data, &length) != 1) continue;
+        model = game_actor_model(game, name, data, length);
+        if (model != NULL) next = game_number_file(model, next);
+    }
 }
 
 /* 0x48B677 gives each roster entry the mission suit. The collision
@@ -1189,18 +1324,25 @@ static void game_load_suits(ow_game *game, const ow_mis_mission *mis)
         "death3", "death4", "death5", "death6", "death7", "wait1", "wait3", "wait4",
         "wait7", "wait2", "wait5", "wait6", "wait8", "wait1"
     };
-    if (mis->multiplayer || mis->suit < 0 || mis->suit > 4) return;
+    if (!mis->multiplayer && (mis->suit < 0 || mis->suit >= (int)OW_SIM_SUIT_CLASSES)) return;
     for (int female = 0; female < 2; ++female) {
-        int16_t type = (int16_t)((mis->suit ? mis->suit : 1) * 100 + female * 50);
+        int first = mis->multiplayer ? 0 : mis->suit;
+        int last = mis->multiplayer ? (int)OW_SIM_SUIT_CLASSES - 1 : mis->suit;
         char key[32];
-        const uint8_t *data;
-        uint32_t length;
-        if (ow_ff_vfs_get_slice(game->archives.units_ff, ow_mis_suit_file(mis, mis->suit, female), &data,
-                                &length) == 1) {
-            game->sim.suit_radius[female] = ow_dpc_actor_radius(data, length, type);
-            game->sim.suit_model[female] = game_actor_model(game, data, length);
+        for (int suit = first; suit <= last; ++suit) {
+            const char *name = ow_mis_suit_file(mis, suit, female);
+            const uint8_t *data;
+            uint32_t length;
+            if (ow_ff_vfs_get_slice(game->archives.units_ff, name, &data, &length) != 1) continue;
+            if (mis->multiplayer) {
+                game->sim.mp_suits[suit][female] = game_actor_model(game, name, data, length);
+            } else {
+                int16_t type = (int16_t)((suit ? suit : 1) * 100 + female * 50);
+                game->sim.suit_radius[female] = ow_dpc_actor_radius(data, length, type);
+                game->sim.suit_model[female] = game_actor_model(game, name, data, length);
+            }
         }
-        /* the campaign's marines and the player himself move by them as well */
+        /* One set of motion clips per gender for every class. */
         if (!game->archives.motion_ff) continue;
         game->sim.suit_motion[female] = game->suit_motion[female];
         for (int slot = 0; slot < 30; ++slot) {
@@ -1213,8 +1355,9 @@ static void game_load_suits(ow_game *game, const ow_mis_mission *mis)
     }
 }
 
-int ow_game_load_mission(ow_game *game, const char *mission_name,
-                         const char *extra_mis_path, uint32_t seed)
+static int game_load_mission(ow_game *game, const char *mission_name,
+                             const char *extra_mis_path, uint32_t seed,
+                             const ow_campaign_save *loadout)
 {
     ow_mis_mission *mis = NULL;
     ow_dpc_scene *dpc = NULL;
@@ -1271,6 +1414,15 @@ int ow_game_load_mission(ow_game *game, const char *mission_name,
         goto done;
     }
 
+    /* Only the in-memory copy used for this deployment changes. Do this
+     * before ow_sim_load so the starting effects run on the chosen kit. */
+    if (loadout != NULL) {
+        if (mis->multiplayer || loadout->suit_class < 0 || loadout->suit_class > 4) goto done;
+        mis->suit = loadout->suit_class;
+        memcpy(mis->weapons, loadout->weapons, sizeof mis->weapons);
+        memcpy(mis->squadmates, loadout->squadmates, sizeof mis->squadmates);
+    }
+
     /* Determine display stem */
     if (mission_name != NULL && mission_name[0] != '\0') {
         copy_str(stem, sizeof(stem), mission_name);
@@ -1292,6 +1444,8 @@ int ow_game_load_mission(ow_game *game, const char *mission_name,
         snprintf(rel, sizeof(rel), "structs/%s.dpc", mis->environment_stem);
         if (ow_dpc_load_vfs(game->vfs, rel, game->has_tpc ? &game->tpc : NULL, dpc) == 0) {
             have_dpc = 1;
+            dpc->tpc = game->tpc.raw_buf;
+            dpc->tpc_size = game->has_tpc ? game->tpc.raw_size : 0u;
         }
         if (ow_ramps_load_vfs(game->vfs, mis->environment_stem, ramps) == 0) {
             have_ramps = 1;
@@ -1304,6 +1458,13 @@ int ow_game_load_mission(ow_game *game, const char *mission_name,
         if (have_dpc) ow_dpc_free(dpc);
         goto done;
     }
+    /* ow_sim_load replaces the simulation, even its mission counter. Bind
+     * a fresh collector before the first update, including for a headless
+     * game that may request its first software picture much later. */
+    ow_classic_free(game->classic);
+    game->classic = game->sim.has_dpc ? ow_classic_new() : NULL;
+    if (game->classic != NULL) ow_classic_watch(game->classic, &game->sim);
+    game_software_settings(game);
     game->sim.net_ctx = game->net_session;
     { /* when it is over depends on how long it is */
         const int32_t track = ow_music_whole_track(&game->sim);
@@ -1321,23 +1482,25 @@ int ow_game_load_mission(ow_game *game, const char *mission_name,
         game_load_suits(game, mis);
         for (ui = 0; ui < mis->unit_count && ui < OW_MIS_MAX_UNITS; ++ui) {
             const ow_mis_unit *unit = &mis->units[ui];
-            const char *name = unit->unit_file, *p;
+            const char *name = game_unit_file(unit->unit_file);
             const uint8_t *data;
             uint32_t length;
-            for (p = name; *p; ++p)
-                if (*p == '/' || *p == '\\') name = p + 1;
             if (*name && ow_ff_vfs_get_slice(game->archives.units_ff, name, &data, &length) == 1) {
                 game->sim.actor_radius[ui] = ow_dpc_actor_radius(data, length, unit->type_id);
                 if (game->sim.actor_radius[ui] && ow_ua_member_hits(unit->type_id))
-                    game->sim.actor_model[ui] = game_actor_model(game, data, length);
+                    game->sim.actor_model[ui] = game_actor_model(game, name, data, length);
             }
         }
+        game_number_polygons(game, mis);
     }
 
     if (game->cfg.mp_mode >= 0 && game->cfg.mp_mode <= 5) {
         game->sim.mp_mode = (uint8_t)game->cfg.mp_mode;
     }
-    if (game->cfg.suit_class >= 0 && game->cfg.suit_class <= 4) {
+    if (loadout != NULL) {
+        game->sim.players[game->sim.local_player_slot].combat.gender = loadout->gender != 0;
+        game->sim.player.combat.gender = loadout->gender != 0;
+    } else if (game->cfg.suit_class >= 0 && game->cfg.suit_class <= 4) {
         ow_combat_apply_suit_loadout(&game->sim, game->sim.local_player_slot,
                                      game->cfg.suit_class, 0, game->sim.mission.weapons);
     }
@@ -1382,6 +1545,18 @@ done:
     return rc;
 }
 
+int ow_game_load_mission(ow_game *game, const char *mission_name,
+                         const char *extra_mis_path, uint32_t seed)
+{
+    return game_load_mission(game, mission_name, extra_mis_path, seed, NULL);
+}
+
+int ow_game_load_sortie(ow_game *game, const char *mission_name, uint32_t seed,
+                        const ow_campaign_save *loadout)
+{
+    return game_load_mission(game, mission_name, NULL, seed, loadout);
+}
+
 int ow_game_step(ow_game *game, uint32_t dt_ms)
 {
     return ow_game_step_us(game, dt_ms > 200u ? 200000u : dt_ms * 1000u);
@@ -1408,11 +1583,16 @@ int ow_game_step_us(ow_game *game, uint32_t dt_us)
 #endif
 
     if (shell_active) {
+        /* A timer expiring on a title or movie can load a new mission.
+         * The elapsed interval still belongs to the menu. */
+        shell_blocks_sim = ow_shell_get_screen(game->shell) != OW_SHELL_IN_GAME;
         (void)ow_shell_step(game->shell, game, dt_ms);
-        shell_blocks_sim = (ow_shell_get_screen(game->shell) != OW_SHELL_IN_GAME);
+        shell_blocks_sim |= ow_shell_get_screen(game->shell) != OW_SHELL_IN_GAME;
     }
 
-    if (game->sim.loaded && !shell_blocks_sim) {
+    /* Hold the result frame during the shell's debrief delay. */
+    if (game->sim.loaded && !shell_blocks_sim &&
+        (!shell_active || game->sim.mission_result == OW_MISSION_RUNNING)) {
         /* A mission's first update comes before the frame clock has seen any
          * time pass (0x4CC38C, at the end of a frame), with the two ticks that
          * it starts with. */
@@ -1433,6 +1613,7 @@ int ow_game_step_us(ow_game *game, uint32_t dt_us)
 #if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
     if (game->audio != NULL && menu != OW_MUSIC_NOT_YET) {
         ow_audio_bridge_menu(game->audio_bridge, &game->sim, game->audio, dt_ms);
+        if (!game->audio_muted) ow_shell_sync_audio(game->shell, game->audio);
     } else if (game->audio != NULL && game->sim.loaded && !game->audio_muted) {
         (void)ow_audio_bridge_sync(game->audio_bridge, &game->sim, game->audio, dt_ms);
     }
@@ -1465,7 +1646,10 @@ int ow_game_step_us(ow_game *game, uint32_t dt_us)
 #endif
 
 #if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
-    if (game->renderer != NULL && (game->sim.loaded || shell_blocks_sim)) {
+    /* A capture may have lazily created an offscreen renderer. Preserve
+     * explicit capture-only mode between requests. */
+    if (game->renderer != NULL && !ci_eq(game->renderer_pref, "none") &&
+        (game->sim.loaded || shell_blocks_sim)) {
         game_render_frame(game, dt_ms);
     }
 #endif
@@ -1501,6 +1685,7 @@ int ow_game_set_detail_level(ow_game *game, int32_t detail_level)
         return -1;
     }
     game->detail_level = (uint32_t)detail_level;
+    game_software_settings(game);
     game_compute_active_atmo(game, &game->active_atmo, &game->last_zfar);
     game->has_active_atmo = 1;
     if (game->render_scene != NULL) {
@@ -1524,6 +1709,7 @@ void ow_game_set_fog_enabled(ow_game *game, int enabled)
 {
     if (game == NULL) return;
     game->fog_enabled = enabled ? 1u : 0u;
+    game_software_settings(game);
     game_compute_active_atmo(game, &game->active_atmo, &game->last_zfar);
     game->has_active_atmo = 1;
     if (game->render_scene != NULL) {
@@ -1943,6 +2129,16 @@ struct ow_net_session *ow_game_net_session(ow_game *game)
     return (game != NULL) ? game->net_session : NULL;
 }
 
+struct ow_audio_ctx *ow_game_audio(ow_game *game)
+{
+#if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
+    return game ? game->audio : NULL;
+#else
+    (void)game;
+    return NULL;
+#endif
+}
+
 struct ow_audio_bridge *ow_game_audio_bridge(ow_game *game)
 {
     return (game != NULL) ? game->audio_bridge : NULL;
@@ -1976,8 +2172,9 @@ int ow_game_capture_frame(ow_game *game, const char *out_png,
     size_t npix, i, non_black = 0u;
     double sum_r = 0.0, sum_g = 0.0, sum_b = 0.0;
     int rc = -1;
+    int used_renderer = 0;
 
-    if (game == NULL || !game->sim.loaded || out_png == NULL || out_png[0] == '\0') {
+    if (game == NULL || (!game->sim.loaded && !ow_game_in_menu(game)) || out_png == NULL || out_png[0] == '\0') {
         return -1;
     }
     if (width < 0 || height < 0 ||
@@ -1997,33 +2194,46 @@ int ow_game_capture_frame(ow_game *game, const char *out_png,
     w = game->visual.width;
     h = game->visual.height;
 
-    /* Lazily create offscreen renderer (honoring --renderer gl3|sdl3gpu) if started headless */
+    npix = (size_t)w * (size_t)h;
+    rgba = (uint8_t *)malloc(npix * 4u);
+    if (rgba == NULL) goto restore;
+
+    if (target_mode == OW_VMODE_CLASSIC_SW && w == OW_SCENE_WIDTH && h == OW_PANEL_HEIGHT &&
+        (!game->shell || !ow_shell_is_active(game->shell) || ow_shell_get_screen(game->shell) == OW_SHELL_IN_GAME)) {
+        ow_camera cam;
+        const uint16_t *frame;
+        ow_game_camera(game, &cam);
+        frame = game_software_frame(game, &cam);
+        if (frame != NULL) {
+            ow_2d_convert_rgb565_to_rgba(frame, w, h, w * 2, 0, rgba);
+            goto measured;
+        }
+    }
+
+    /* Lazily create an offscreen renderer for the other modes. */
+    used_renderer = 1;
     if (game->renderer == NULL) {
         const char *rpref = (game->renderer_pref[0] != '\0' && !ci_eq(game->renderer_pref, "none"))
                           ? game->renderer_pref : "gl3";
-        if (game_create_renderer(game, rpref, 1) != 0) {
-            goto restore;
-        }
+        if (game_create_renderer(game, rpref, 1) != 0) goto restore;
         game->textures_uploaded = 0;
     } else {
         (void)ow_renderer_set_visual_mode(game->renderer, &game->visual);
     }
-
-    game_render_frame(game, OW_SIM_DEFAULT_DT_MS);
-
-    npix = (size_t)w * (size_t)h;
-    rgba = (uint8_t *)malloc(npix * 4u);
-    if (rgba == NULL) {
-        goto restore;
+    {
+        uint32_t faces = game_render_frame(game, OW_SIM_DEFAULT_DT_MS);
+        if (out_receipt) out_receipt->collected_faces = faces;
     }
-    if (ow_renderer_readback_rgba(game->renderer, rgba, w, h) != 0) {
-        goto restore;
-    }
+    if (ow_renderer_readback_rgba(game->renderer, rgba, w, h) != 0) goto restore;
 
+measured:
     for (i = 0u; i < npix; i++) {
         uint8_t r = rgba[i * 4u + 0u];
         uint8_t gg = rgba[i * 4u + 1u];
         uint8_t b = rgba[i * 4u + 2u];
+        /* RGB already includes the HUD and cutouts. The window is opaque.
+         * Retaining coverage here would blend the whole frame a second time. */
+        rgba[i * 4u + 3u] = 255u;
         sum_r += (double)r;
         sum_g += (double)gg;
         sum_b += (double)b;
@@ -2039,6 +2249,13 @@ int ow_game_capture_frame(ow_game *game, const char *out_png,
 
     if (out_receipt != NULL) {
         copy_str(out_receipt->out_png, sizeof(out_receipt->out_png), out_png);
+        copy_str(out_receipt->backend, sizeof out_receipt->backend,
+                 used_renderer ? ow_game_renderer_name(game) : "software");
+#if defined(OW_STANDALONE_HAVE_SDL3GPU) && OW_STANDALONE_HAVE_SDL3GPU
+        if (used_renderer)
+            copy_str(out_receipt->driver, sizeof out_receipt->driver,
+                     ow_renderer_sdl3gpu_driver_name(game->renderer));
+#endif
         out_receipt->width         = w;
         out_receipt->height        = h;
         out_receipt->visual_mode   = target_mode;
@@ -2053,7 +2270,8 @@ restore:
     free(rgba);
     game->visual_mode = prev_mode;
     game->visual      = prev_vis;
-    if (game->renderer != NULL) {
+    if (game->hud != NULL) ow_hud_set_visual_mode(game->hud, prev_mode);
+    if (used_renderer && game->renderer != NULL) {
         (void)ow_renderer_set_visual_mode(game->renderer, &game->visual);
     }
     return rc;
@@ -2147,6 +2365,7 @@ void ow_game_net_disconnect(ow_game *game)
 {
     if (game != NULL && game->net_session != NULL) {
         ow_net_session_disconnect(game->net_session);
+        game->sim.mp_client = 0u;
     }
 #if defined(OW_STANDALONE_HAVE_NET) && OW_STANDALONE_HAVE_NET
     if (game != NULL && game->net != NULL) {

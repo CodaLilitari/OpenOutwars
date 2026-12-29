@@ -486,6 +486,8 @@ typedef struct ow_dpc_scene {
     size_t             raw_size;
     uint32_t           raw_base;
     uint32_t           root_offset;
+    const uint8_t     *tpc;          /* its textures' file as it is, or NULL; somebody else's */
+    size_t             tpc_size;
     uint32_t           volume_root_count;
     uint32_t           volume_roots[OW_DPC_MAX_VOLUME_ROOTS];
     uint8_t            zones_tell; /* there is a zone with a command for another node */

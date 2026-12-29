@@ -176,9 +176,9 @@ int ow_cmp_parse(const uint8_t *data, size_t size, ow_cmp_campaign *out)
             rec->params[j] = cmp_le32s(src + 0x0C4u + (size_t)j * 4u);
         }
         for (j = 0u; j < OW_CMP_MOVIE_SLOTS; j++) {
-            cmp_copy_fixed_str(rec->movies[j], OW_CMP_MOVIE_NAME_CAP,
-                               src + 0x0DCu + (size_t)j * OW_CMP_MOVIE_NAME_CAP,
-                               OW_CMP_MOVIE_NAME_CAP);
+            const uint8_t *slot = src + 0x0DCu + (size_t)j * OW_CMP_MOVIE_BYTES;
+            cmp_copy_fixed_str(rec->movies[j], OW_CMP_MOVIE_NAME_CAP, slot, OW_CMP_MOVIE_NAME_CAP);
+            rec->movies[j][OW_CMP_MOVIE_NAME_CAP] = (char)slot[OW_CMP_MOVIE_NAME_CAP];
         }
         rec->pad_byte = src[0x19Fu];
 
@@ -298,6 +298,7 @@ int ow_campaign_advance_on_victory(ow_campaign_save *save, const ow_cmp_campaign
 
     next_idx = (mission_idx + 1u < count) ? (mission_idx + 1u) : mission_idx;
     if (next_idx > save->current_mission) {
+        save->custom_loadout = 0;
         save->current_mission = next_idx;
     }
 
@@ -422,6 +423,7 @@ static int cmp_format_save_json(const ow_campaign_save *save, char *out, size_t 
     n = snprintf(out + pos, cap - pos,
                  "\",\n  \"current_mission\": %u,\n"
                  "  \"unlocked_tech\": %u,\n"
+                 "  \"custom_loadout\": %d,\n"
                  "  \"suit_class\": %d,\n"
                  "  \"gender\": %d,\n"
                  "  \"weapons\": [%d, %d, %d, %d, %d],\n"
@@ -431,6 +433,7 @@ static int cmp_format_save_json(const ow_campaign_save *save, char *out, size_t 
                  "  \"mission_scores\": [",
                  (unsigned)save->current_mission,
                  (unsigned)save->unlocked_tech,
+                 save->custom_loadout ? 1 : 0,
                  (int)save->suit_class,
                  (int)save->gender,
                  (int)save->weapons[0], (int)save->weapons[1], (int)save->weapons[2],
@@ -808,6 +811,9 @@ static int cmp_load_json(const char *buf, size_t len, ow_campaign_save *out)
             if (jc_parse_i64(&c, &iv) != 0 || iv < 0 || iv > (int64_t)UINT32_MAX) return -1;
             out->unlocked_tech = (uint32_t)iv;
             seen_known = 1;
+        } else if (strcmp(key, "custom_loadout") == 0) {
+            if (jc_parse_i64(&c, &iv) != 0 || (iv != 0 && iv != 1)) return -1;
+            out->custom_loadout = (int32_t)iv;
         } else if (strcmp(key, "suit_class") == 0) {
             if (jc_parse_i64(&c, &iv) != 0 || iv < (int64_t)INT32_MIN || iv > (int64_t)INT32_MAX) return -1;
             out->suit_class = (int32_t)iv;
@@ -957,6 +963,9 @@ static int cmp_load_ini(const char *buf, size_t len, ow_campaign_save *out)
             if (cmp_parse_strict_u32(v, &uv) != 0) return -1;
             out->unlocked_tech = uv;
             seen_known = 1;
+        } else if (cmp_ci_eq(k, "custom_loadout")) {
+            if (cmp_parse_strict_u32(v, &uv) != 0 || uv > 1) return -1;
+            out->custom_loadout = (int32_t)uv;
         } else if (cmp_ci_eq(k, "suit_class")) {
             if (cmp_parse_strict_i32(v, &iv) != 0) return -1;
             out->suit_class = iv;
@@ -1132,6 +1141,14 @@ int ow_campaign_load_briefing(const ow_vfs *vfs, const char *mis_stem, int kind,
         alt_suf    = "fa";
         undef_path = "misn/undeff.txt";
         break;
+    case OW_BRIEF_WON_OBJECTIVES:
+        suf        = "da";
+        undef_path = NULL;
+        break;
+    case OW_BRIEF_LOST_OBJECTIVES:
+        suf        = "fa";
+        undef_path = NULL;
+        break;
     default:
         return -1;
     }
@@ -1163,7 +1180,7 @@ int ow_campaign_load_briefing(const ow_vfs *vfs, const char *mis_stem, int kind,
     }
 
     /* 5. Retail undef fallback (misn/undef*.txt) */
-    if (cmp_try_read_text(vfs, undef_path, buf, cap) == 0) {
+    if (undef_path && cmp_try_read_text(vfs, undef_path, buf, cap) == 0) {
         return 0;
     }
 

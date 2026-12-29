@@ -38,6 +38,7 @@ typedef enum ow_cd_status {
 #define OW_CD_LAST_TRACK  31
 
 typedef struct ow_ogg_music ow_ogg_music;
+struct ow_sound_pack;
 
 /* Create/destroy OGG CD music player targeting `target_sample_rate` stereo float32.
  * Uses `vfs` (if non-NULL) to resolve `music/Track%02d.ogg`, and/or optional
@@ -50,6 +51,9 @@ void ow_ogg_music_destroy(ow_ogg_music *m);
 
 /* Another disc, or none: what plays from the one before ends. */
 void ow_ogg_music_set_vfs(ow_ogg_music *m, const ow_vfs *vfs);
+
+/* Borrow the mixer's optional replacement pack. Reset the current decoder. */
+void ow_ogg_music_set_sound_pack(ow_ogg_music *m, struct ow_sound_pack *pack);
 
 /* Execute an ow_cd_audio_command (0x4F86C4) operation.
  * Returns 0 on success (or ow_cd_status for OW_CD_CMD_STATUS), negative on error. */

@@ -54,6 +54,8 @@ typedef struct ow_gl3_impl {
     OWGLint  u_mvp;
     OWGLint  u_viewport;
     OWGLint  u_is_screen_space;
+    OWGLint  u_lamp;
+    OWGLint  u_light;
     OWGLint  u_tex;
     OWGLint  u_use_tex;
     OWGLint  u_alpha_test;
@@ -131,18 +133,19 @@ static OWGLuint compile_shader(const ow_gl3_procs *gl, OWGLenum type,
                                const char *preamble, const char *body,
                                char *err_buf, size_t err_cap)
 {
-    const OWGLchar *srcs[2];
+    const OWGLchar *srcs[3];
     OWGLuint sh;
     OWGLint ok = 0;
 
     srcs[0] = preamble;
-    srcs[1] = body;
+    srcs[1] = body == OW_GLSL_SCENE_FRAG_BODY ? OW_GLSL_FOOTPRINT : "";
+    srcs[2] = body;
 
     sh = gl->CreateShader(type);
     if (sh == 0u) {
         return 0u;
     }
-    gl->ShaderSource(sh, 2, srcs, NULL);
+    gl->ShaderSource(sh, 3, srcs, NULL);
     gl->CompileShader(sh);
     gl->GetShaderiv(sh, OW_GL_COMPILE_STATUS, &ok);
     if (!ok) {
@@ -359,7 +362,6 @@ static void apply_texture_sampler(ow_gl3_impl *s, ow_gl3_tex_slot *ts, uint32_t 
     OWGLint min_f;
     OWGLint mag_f;
     OWGLint wrap = wrap_uv ? (OWGLint)OW_GL_REPEAT : (OWGLint)OW_GL_CLAMP_TO_EDGE;
-    OWGLfloat aniso = 1.0f;
 
     if (s->visual.filter_mode == OW_FILTER_NEAREST) {
         min_f = (OWGLint)OW_GL_NEAREST;
@@ -373,25 +375,20 @@ static void apply_texture_sampler(ow_gl3_impl *s, ow_gl3_tex_slot *ts, uint32_t 
             mag_f = (OWGLint)OW_GL_LINEAR;
         }
     } else {
-        /* OW_FILTER_ANISO (Enhanced) */
+        /* The fragment shader places the anisotropic samples. Each
+         * individual lookup must be trilinear, even with explicit LOD. */
         if (!ts->has_mipmaps) {
             s->gl.GenerateMipmap(OW_GL_TEXTURE_2D);
             ts->has_mipmaps = 1;
         }
         min_f = (OWGLint)OW_GL_LINEAR_MIPMAP_LINEAR;
         mag_f = (OWGLint)OW_GL_LINEAR;
-        if (s->gl.has_anisotropy) {
-            aniso = (s->gl.max_anisotropy > 16.0f) ? 16.0f : s->gl.max_anisotropy;
-        }
     }
 
     s->gl.TexParameteri(OW_GL_TEXTURE_2D, OW_GL_TEXTURE_MIN_FILTER, min_f);
     s->gl.TexParameteri(OW_GL_TEXTURE_2D, OW_GL_TEXTURE_MAG_FILTER, mag_f);
     s->gl.TexParameteri(OW_GL_TEXTURE_2D, OW_GL_TEXTURE_WRAP_S, wrap);
     s->gl.TexParameteri(OW_GL_TEXTURE_2D, OW_GL_TEXTURE_WRAP_T, wrap);
-    if (s->gl.has_anisotropy) {
-        s->gl.TexParameterf(OW_GL_TEXTURE_2D, OW_GL_TEXTURE_MAX_ANISOTROPY_EXT, aniso);
-    }
 }
 
 static int upload_resolved_texture(ow_gl3_impl *s, uint32_t slot, const ow_tex_resolved *res)
@@ -754,16 +751,22 @@ static void gl3_flush_scene_draws(ow_gl3_impl *s)
         OWGLenum prim;
 
         s->gl.UniformMatrix4fv(s->u_mvp, 1, OW_GL_FALSE, cmd->mvp);
-        s->gl.Uniform1i(s->u_is_screen_space, state->is_screen_space ? 1 : 0);
+        s->gl.Uniform1i(s->u_is_screen_space, (OWGLint)state->is_screen_space);
+        if (state->is_screen_space == OW_SPACE_PICTURE) {
+            s->gl.Uniform3f(s->u_lamp, state->lamp[0], state->lamp[1], state->lamp[2]);
+            s->gl.Uniform2f(s->u_light, state->lamp_inverse_reach, state->lamp_strength);
+        }
 
         s->gl.ActiveTexture(OW_GL_TEXTURE0);
         if (state->texture_slot >= 0 && (uint32_t)state->texture_slot < OW_RENDERER_MAX_TEXTURES) {
             ow_gl3_tex_slot *ts = &s->textures[state->texture_slot];
             if (ts->gl_id != 0u) {
-                use_tex = 1;
+                use_tex = s->visual.filter_mode == OW_FILTER_ANISO ? 2 : 1;
                 tex_w = (float)ts->active_w;
                 tex_h = (float)ts->active_h;
                 alpha_test = (ts->see_through != 0u || state->blend_mode == OW_BLEND_ALPHA_KEY) ? 1 : 0;
+                if (s->fbo_msaa > 1 && state->is_screen_space == OW_SPACE_PICTURE &&
+                    state->blend_mode == OW_BLEND_ALPHA_KEY) alpha_test = ts->is_hd ? 3 : 2;
                 half_texel = (s->visual.half_texel_uv != 0 && ts->flag_80 == 0u && !state->wrap_uv) ? 1 : 0;
                 s->gl.BindTexture(OW_GL_TEXTURE_2D, ts->gl_id);
                 apply_texture_sampler(s, ts, state->wrap_uv);
@@ -779,7 +782,7 @@ static void gl3_flush_scene_draws(ow_gl3_impl *s)
         s->gl.Uniform2f(s->u_tex_size, tex_w, tex_h);
 
         s->gl.Uniform1i(s->u_fog_enabled, (atmo->fog_enabled != 0u && state->fog_enabled != 0u) ? 1 : 0);
-        s->gl.Uniform1i(s->u_fog_mode, s->visual.fog_mode);
+        s->gl.Uniform1i(s->u_fog_mode, state->is_screen_space == OW_SPACE_PICTURE ? 3 : s->visual.fog_mode);
         s->gl.Uniform3f(s->u_fog_color,
                         (float)atmo->fog_rgb[0] / 255.0f,
                         (float)atmo->fog_rgb[1] / 255.0f,
@@ -810,9 +813,11 @@ static void gl3_flush_scene_draws(ow_gl3_impl *s)
             s->gl.Disable(OW_GL_BLEND);
         }
 
+        if (alpha_test >= 2) s->gl.Enable(OW_GL_SAMPLE_ALPHA_TO_COVERAGE);
         prim = (state->primitive == OW_PRIM_LINES) ? OW_GL_LINES : OW_GL_TRIANGLES;
         s->gl.DrawElements(prim, (OWGLsizei)cmd->index_count, OW_GL_UNSIGNED_INT,
                            (const void *)(uintptr_t)((size_t)cmd->first_index * sizeof(uint32_t)));
+        if (alpha_test >= 2) s->gl.Disable(OW_GL_SAMPLE_ALPHA_TO_COVERAGE);
     }
 
     s->gl.BindVertexArray(0u);
@@ -872,8 +877,12 @@ static void gl3_upload_2d_rgb565(ow_renderer *r, const uint16_t *pixels,
     s->gl.PixelStorei(OW_GL_UNPACK_ALIGNMENT, 1);
     s->gl.TexImage2D(OW_GL_TEXTURE_2D, 0, (OWGLint)OW_GL_RGBA8, w, h, 0,
                      OW_GL_RGBA, OW_GL_UNSIGNED_BYTE, rgba);
-    s->gl.TexParameteri(OW_GL_TEXTURE_2D, OW_GL_TEXTURE_MIN_FILTER, (OWGLint)OW_GL_NEAREST);
-    s->gl.TexParameteri(OW_GL_TEXTURE_2D, OW_GL_TEXTURE_MAG_FILTER, (OWGLint)OW_GL_NEAREST);
+    {
+        OWGLint filter = (s->visual.preset == OW_VMODE_ENHANCED && (s->fbo_w % w || s->fbo_h % h))
+                         ? (OWGLint)OW_GL_LINEAR : (OWGLint)OW_GL_NEAREST;
+        s->gl.TexParameteri(OW_GL_TEXTURE_2D, OW_GL_TEXTURE_MIN_FILTER, filter);
+        s->gl.TexParameteri(OW_GL_TEXTURE_2D, OW_GL_TEXTURE_MAG_FILTER, filter);
+    }
     s->gl.TexParameteri(OW_GL_TEXTURE_2D, OW_GL_TEXTURE_WRAP_S, (OWGLint)OW_GL_CLAMP_TO_EDGE);
     s->gl.TexParameteri(OW_GL_TEXTURE_2D, OW_GL_TEXTURE_WRAP_T, (OWGLint)OW_GL_CLAMP_TO_EDGE);
     s->gl.BindTexture(OW_GL_TEXTURE_2D, 0u);
@@ -1143,6 +1152,8 @@ int ow_renderer_create_gl3(const ow_renderer_config *cfg, ow_renderer **out_ren)
     s->u_mvp             = s->gl.GetUniformLocation(s->scene_prog, "u_mvp");
     s->u_viewport        = s->gl.GetUniformLocation(s->scene_prog, "u_viewport");
     s->u_is_screen_space = s->gl.GetUniformLocation(s->scene_prog, "u_is_screen_space");
+    s->u_lamp = s->gl.GetUniformLocation(s->scene_prog, "u_lamp");
+    s->u_light = s->gl.GetUniformLocation(s->scene_prog, "u_light");
     s->u_tex             = s->gl.GetUniformLocation(s->scene_prog, "u_tex");
     s->u_use_tex         = s->gl.GetUniformLocation(s->scene_prog, "u_use_tex");
     s->u_alpha_test      = s->gl.GetUniformLocation(s->scene_prog, "u_alpha_test");

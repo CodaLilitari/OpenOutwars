@@ -195,6 +195,7 @@ typedef struct ow_ua_witness {
     void (*hit)(void *user, int32_t lost);
     void (*died)(void *user);
     void *user;
+    void (*target)(void *user, int32_t index); /* 0x454931, before checking invulnerability */
 } ow_ua_witness;
 
 /* marine_damage (0x4A1A0C) after the armour: takes damage off his hit

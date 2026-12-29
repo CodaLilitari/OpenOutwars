@@ -29,6 +29,7 @@ extern "C" {
 #endif
 
 struct ow_game;
+struct ow_audio_ctx;
 
 #define OW_SHELL_MAX_CHAT_LINES 16u
 
@@ -44,7 +45,9 @@ typedef enum ow_shell_screen {
     OW_SHELL_SKIRMISH         = 8,
     OW_SHELL_MP_BROWSER       = 9,
     OW_SHELL_OPTIONS          = 10,
-    OW_SHELL_CONTROLS         = 11
+    OW_SHELL_CONTROLS         = 11,
+    OW_SHELL_ENLIST           = 12,
+    OW_SHELL_CINEMATIC        = 13
 } ow_shell_screen;
 
 typedef enum ow_shell_event_type {
@@ -101,6 +104,28 @@ int             ow_shell_is_active(const ow_shell *shell);
 
 ow_shell_screen ow_shell_get_screen(const ow_shell *shell);
 
+/* Read-only presentation state for the front end and automation. A zero
+ * stage identifies an embedded portrait. Frames are one-based. */
+typedef struct ow_shell_presentation {
+    char     name[96];
+    unsigned stage;
+    unsigned frame, frames;
+    uint64_t elapsed_ms;
+    int      audio;
+    int      finished;
+} ow_shell_presentation;
+
+int  ow_shell_get_presentation(const ow_shell *shell, ow_shell_presentation *out);
+/* Short catalog label for the HUD. A mission file can have a paragraph for a title. */
+const char *ow_shell_mission_label(const char *stem);
+
+/* Start a new soundtrack once the mission voices have been silenced. */
+void ow_shell_sync_audio(ow_shell *shell, struct ow_audio_ctx *audio);
+
+/* Override the campaign profile directory from the main menu, before
+ * entering Solo Campaign. Otherwise use the platform's user save folder. */
+int             ow_shell_set_save_directory(ow_shell *shell, const char *directory);
+
 /* The music that the screen wants (ow_music_of_menus), or OW_MUSIC_SILENCE. A mission
  * has its own, OW_MUSIC_NOT_YET, also while it waits behind the menu that one gets to
  * with Escape. */
@@ -148,6 +173,12 @@ void ow_hud_set_res_strings(ow_hud *hud, const ow_pe_string_table *tbl);
  * it takes the player's. */
 struct ow_camera;
 void ow_hud_set_camera(ow_hud *hud, const struct ow_camera *cam);
+
+/* Compose the 640 x 480 picture and panel in memory. Valid until the
+ * next draw or shutdown. No graphics context or texture uploads needed. */
+struct ow_classic;
+const uint16_t *ow_hud_software(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
+                                const struct ow_classic *software, int hidden);
 
 /* Render active HUD (Classic original Outwars HUD or Enhanced tactical HUD).
  * Returns 1 if Stage 2 rendered the HUD, 0 if stub (triggers Phase 4 fallback HUD). */

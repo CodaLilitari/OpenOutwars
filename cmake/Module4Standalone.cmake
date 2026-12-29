@@ -103,6 +103,15 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
         src/standalone/ow_dpc_walk.c
         src/standalone/ow_anim.c
         src/standalone/ow_picture.c
+        src/standalone/ow_panel.c
+        src/standalone/ow_scene.c
+        src/standalone/ow_effects.c
+        src/standalone/ow_looks.c
+        src/standalone/ow_classic.c
+        src/standalone/ow_cockpit.c
+        src/standalone/ow_mesh.c
+        src/standalone/ow_tiles.c
+        src/standalone/ow_textures.c
         src/standalone/ow_script_fx.c
         src/standalone/ow_music.c
         src/standalone/ow_sounds.c
@@ -149,6 +158,13 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
     target_link_libraries(openoutwars PRIVATE ow_standalone_core ow_warnings)
     if(MINGW AND OW_MINGW_STATIC_LINK_FLAGS)
         target_link_options(openoutwars PRIVATE ${OW_MINGW_STATIC_LINK_FLAGS})
+    endif()
+
+    # Optional offline inventory. Require the movie decoder so a successful
+    # run covers the briefing and cinematic tracks too.
+    if(TARGET ow_audio AND TARGET ow_renderer AND OW_HAVE_FFMPEG)
+        add_executable(ow_sound_catalog EXCLUDE_FROM_ALL tools/ow_sound_catalog.c)
+        target_link_libraries(ow_sound_catalog PRIVATE ow_standalone_core ow_warnings)
     endif()
 
     add_executable(openoutwars-mcp
@@ -328,6 +344,29 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
             add_test(NAME phase4_hy_steer COMMAND test_hy_steer)
         endif()
 
+        add_executable(test_classic tests/phase4/test_classic.c)
+        target_link_libraries(test_classic PRIVATE ow_standalone_core ow_warnings)
+        add_test(NAME phase4_classic COMMAND test_classic)
+
+        add_executable(test_polygons tests/phase4/test_polygons.c)
+        target_link_libraries(test_polygons PRIVATE ow_standalone_core ow_warnings)
+        add_test(NAME phase4_polygons COMMAND test_polygons)
+        set_tests_properties(phase4_polygons PROPERTIES SKIP_RETURN_CODE 77)
+        set_tests_properties(phase4_classic phase4_polygons PROPERTIES
+            ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
+        if(OW_TEST_GAME_DIR)
+            set_property(TEST phase4_classic phase4_polygons APPEND PROPERTY
+                ENVIRONMENT "OW_TEST_GAME_DIR=${OW_TEST_GAME_DIR}")
+        endif()
+
+        add_executable(test_picture_parts tests/phase4/test_picture_parts.c)
+        target_link_libraries(test_picture_parts PRIVATE ow_standalone_core ow_warnings)
+        add_test(NAME phase4_picture_parts COMMAND test_picture_parts)
+
+        add_executable(test_panel tests/phase4/test_panel.c)
+        target_link_libraries(test_panel PRIVATE ow_standalone_core ow_warnings)
+        add_test(NAME phase4_panel COMMAND test_panel)
+
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_anim.c")
             add_executable(test_anim
                 tests/phase4/test_anim.c
@@ -373,6 +412,18 @@ if(OW_ENABLE_STANDALONE AND NOT EMSCRIPTEN)
             )
             target_link_libraries(test_player PRIVATE ow_standalone_core ow_warnings)
             add_test(NAME phase4_player COMMAND test_player)
+        endif()
+
+        add_executable(test_campaign_play tests/phase4/test_campaign_play.c)
+        target_link_libraries(test_campaign_play PRIVATE ow_standalone_core ow_warnings)
+        add_test(NAME phase4_campaign_play COMMAND test_campaign_play)
+        add_test(NAME phase4_campaign_story COMMAND test_campaign_play --story "${CMAKE_CURRENT_BINARY_DIR}")
+        add_test(NAME phase4_campaign_cinema COMMAND test_campaign_play --cinema "${CMAKE_CURRENT_BINARY_DIR}")
+        set_tests_properties(phase4_campaign_play phase4_campaign_story phase4_campaign_cinema
+            PROPERTIES SKIP_RETURN_CODE 77)
+        if(OW_TEST_GAME_DIR)
+            set_tests_properties(phase4_campaign_play phase4_campaign_story phase4_campaign_cinema PROPERTIES
+                ENVIRONMENT "OW_TEST_GAME_DIR=${OW_TEST_GAME_DIR}")
         endif()
 
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/phase4/test_recordings.c")

@@ -1,4 +1,5 @@
 #include "audio/ow_audio.h"
+#include "audio/ow_peak_limiter.h"
 #include "audio/ow_side_filter.h"
 #include "audio/ow_wav_stream.h"
 
@@ -74,6 +75,8 @@ struct ow_audio_ctx {
     ow_side_filter   far_side[2]; /* to the left ear and to the right one */
     ow_2d_voice      voices_2d[OW_QMIX_MAX_2D_SLOTS];
     int32_t          active_voice_idx;
+    int              limit_mix;
+    ow_peak_limiter  limiter;
 };
 
 void ow_audio_config_defaults(ow_audio_config *cfg)
@@ -261,7 +264,14 @@ static void mix_frames_locked(ow_audio_ctx *ctx, float *out_stereo_f32, uint32_t
         }
     }
 
-    /* 5. Clamp master float32 stereo output to [-1.0, +1.0] */
+    /* 5. A voice, a score and several effects can clip even when each
+     * has safe peaks. Limit their sum before any hard clipping. Keep the
+     * original mixer and its zero latency unless explicitly enabled. */
+    if (ctx->limit_mix) {
+        for (f = 0; f < num_frames * 2u; ++f) out_stereo_f32[f] *= ctx->loud;
+        ow_peak_limiter_process(&ctx->limiter, out_stereo_f32, num_frames);
+        return;
+    }
     for (f = 0; f < num_frames * 2u; ++f) {
         out_stereo_f32[f] *= ctx->loud;
         if (out_stereo_f32[f] >  1.0f) out_stereo_f32[f] =  1.0f;
@@ -323,6 +333,8 @@ int ow_audio_create(ow_audio_ctx **out_ctx, const ow_audio_config *cfg)
     }
     ctx->vfs              = c->vfs;
     ctx->loud             = 1.0f;
+    ctx->limit_mix        = c->limit_mix;
+    if (ctx->limit_mix) ow_peak_limiter_init(&ctx->limiter);
     ctx->mix_rate         = (c->mix_rate > 0u) ? c->mix_rate : OW_AUDIO_MIX_RATE;
     ctx->active_voice_idx = -1;
     ow_qmix_pool_init(&ctx->pool);
@@ -364,6 +376,8 @@ int ow_audio_create(ow_audio_ctx **out_ctx, const ow_audio_config *cfg)
         free(ctx);
         return -1;
     }
+
+    ow_ogg_music_set_sound_pack(ctx->music, ctx->pack);
 
     if (c->open_device) {
         SDL_AudioSpec spec;
@@ -449,6 +463,7 @@ void ow_audio_set_vfs(ow_audio_ctx *ctx, const ow_vfs *vfs)
     ow_audio_voice_stop(ctx);
     SDL_LockMutex(ctx->lock);
     ow_ogg_music_set_vfs(ctx->music, vfs);
+    if (ctx->limit_mix) ow_peak_limiter_init(&ctx->limiter);
     ctx->vfs = vfs;
     SDL_UnlockMutex(ctx->lock);
 }
@@ -477,6 +492,7 @@ void ow_audio_set_loud(ow_audio_ctx *ctx, float loud)
     }
     SDL_LockMutex(ctx->lock);
     ctx->loud = loud < 0.0f ? 0.0f : loud > 1.0f ? 1.0f : loud;
+    if (ctx->limit_mix && ctx->loud == 0.0f) ow_peak_limiter_init(&ctx->limiter);
     SDL_UnlockMutex(ctx->lock);
 }
 
@@ -1048,9 +1064,14 @@ int ow_audio_file_play(ow_audio_ctx *ctx, ow_audio_file which, const char *rel_p
         return -1;
     }
     if (rel_path && ctx->vfs && ow_vfs_read_all(ctx->vfs, rel_path, &read, &size) == OW_VFS_OK) {
-        bytes = (uint8_t *)malloc(size > 0u ? size : 1u);
-        if (bytes && size > 0u) {
-            memcpy(bytes, read, size);
+        ow_pack_stream rep;
+        if (ow_sound_pack_stream_wav(ctx->pack, read, size, rel_path, &rep)) {
+            /* open takes ownership even when the device cannot convert this rate. */
+            (void)ow_wav_stream_open(&stream, rep.bytes, rep.size, ctx->mix_rate, loops);
+        }
+        if (!stream) {
+            bytes = (uint8_t *)malloc(size > 0u ? size : 1u);
+            if (bytes && size > 0u) memcpy(bytes, read, size);
         }
         ow_vfs_free(read);
     }

@@ -11,7 +11,7 @@
 extern "C" {
 #endif
 
-/* Resampled float32 audio buffer ready for the 48 kHz SDL3 mixer. */
+/* Resampled float32 audio buffer at the active mixer rate. */
 typedef struct ow_sound_buffer {
     uint32_t sample_rate; /* Target mixer rate (e.g. 48000) */
     uint16_t channels;    /* 1 (mono for 3D) or 2 (stereo for 2D/music) */
@@ -66,6 +66,32 @@ int ow_sound_pack_resolve(ow_sound_pack *pack,
                           const char *origin_label,
                           uint16_t target_channels,
                           ow_sound_buffer *out_buf);
+
+/* Optional stream replacement. On success (1) transfer bytes to the WAVE
+ * stream or free it when the CD decoder closes. pcm is a view into bytes.
+ * Missing/invalid replacements return 0 and leave the retail source alone.
+ * A stream must be PCM16 LE, matching the channel count and playing time
+ * of the original. Resolve on the control thread, never the mixer callback. */
+typedef struct ow_pack_stream {
+    uint8_t       *bytes;
+    size_t         size;
+    const uint8_t *pcm;
+    uint32_t       frames;
+    uint32_t       rate;
+    uint16_t       channels;
+} ow_pack_stream;
+
+int ow_sound_pack_enabled(const ow_sound_pack *pack);
+
+/* Same decoded PCM key as other WAVE and GRY sounds. */
+int ow_sound_pack_stream_wav(ow_sound_pack *pack, const uint8_t *wav, size_t size,
+                             const char *origin, ow_pack_stream *out);
+
+/* CD tracks use SHA-256 of the original OGG bytes. Decoder rounding differs
+ * across Vorbis implementations. No re-encoding or full PCM decode required. */
+int ow_sound_pack_stream_cd(ow_sound_pack *pack, const uint8_t *ogg, size_t size,
+                            uint32_t rate, uint16_t channels, uint64_t frames,
+                            ow_pack_stream *out);
 
 void ow_sound_pack_get_stats(const ow_sound_pack *pack,
                              ow_sound_pack_stats *out_stats);

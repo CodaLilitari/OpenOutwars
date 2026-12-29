@@ -5,6 +5,7 @@ Python 3 standard library only.
 
 Usage:
     python3 tools/replay_traces.py --exe <openoutwars> --game-dir <GOG>
+    python3 tools/replay_traces.py --exe <openoutwars> --game-dir <GOG> --continuous
     python3 tools/replay_traces.py --exe <openoutwars> --game-dir <GOG> --free-run
     python3 tools/replay_traces.py --validate-only [--traces-dir traces/original]
 
@@ -37,13 +38,16 @@ HEADER_RE = re.compile(
     r"[ \t]+tick_rate=(\d+)[ \t]+seed=(\d+)[ \t]+driver=(-?\d+)"
     # optional: the rand() state on either side of mission_load_entities
     r"(?:[ \t]+rng_at_load=(0x[0-9a-fA-F]{1,8}))?"
-    r"(?:[ \t]+rng_after_load=(0x[0-9a-fA-F]{1,8}))?$"
+    r"(?:[ \t]+rng_after_load=(0x[0-9a-fA-F]{1,8}))?"
+    r"(?:[ \t]+whole=(-?\d+),(-?\d+))?$"
 )
 INT_RE = re.compile(r"^-?[0-9]+$")
 HEX_RE = re.compile(r"^0x[0-9a-fA-F]{1,8}$")
+ACTION64_RE = re.compile(r"^0x[0-9a-fA-F]{1,16}$")
 RNG_RE = re.compile(r"^r=0x[0-9a-fA-F]{1,8}$")
 RNG_END_RE = re.compile(r"^e=0x[0-9a-fA-F]{1,8}$")
 RNG_PICTURE_RE = re.compile(r"^p=0x[0-9a-fA-F]{1,8}$")
+VIEW_RE = re.compile(r"v=(-?\d+),(-?\d+),(-?\d+)@(-?\d+),(-?\d+),(-?\d+)")
 FOOTER_RE = re.compile(
     r"^E[ \t]+ticks=(\d+)[ \t]+final_result=(-?\d+)"
     r"[ \t]+final_pos=(-?\d+),[ \t]*(-?\d+),[ \t]*(-?\d+)"
@@ -66,13 +70,15 @@ def _index(token: str, where: str) -> int:
     return _decimal(token, where)
 
 
-def validate_owtr_text(text: str, label: str = "<memory>") -> dict[str, Any]:
-    """Validate that an OWTR v1 trace is strictly well-formed and numeric-only."""
+def validate_owtr_text(text: str, label: str = "<memory>", *, emulated: bool = False) -> dict[str, Any]:
+    """Validate OWTR v1. Only dumps and explicit emulator input have frame diagnostics."""
     header: dict[str, Any] | None = None
     footer: dict[str, Any] | None = None
     prev_tick = -1
     tick_count = 0
     rng_ticks = 0
+    rng_boundaries = 0
+    first_rng = previous_rng = False
     clock_ticks = 0
     rng_end_ticks = 0
 
@@ -80,6 +86,8 @@ def validate_owtr_text(text: str, label: str = "<memory>") -> dict[str, Any]:
         raise ValueError(f"{label}: expected an ASCII trace without NULs")
     for lineno, raw in enumerate(re.split(r"\r\n?|\n", text), 1):
         line = raw.strip(" \t")
+        if emulated and line.startswith("# change "):
+            raise ValueError(f"{label}:{lineno}: use emulate_game.py compare for a modified mission")
         if not line or line.startswith("#"):
             continue
         where = f"{label}:{lineno}"
@@ -100,6 +108,10 @@ def validate_owtr_text(text: str, label: str = "<memory>") -> dict[str, Any]:
                 "rng_at_load": int(m.group(6), 16) if m.group(6) else None,
                 "rng_after_load": int(m.group(7), 16) if m.group(7) else None,
             }
+            if m.group(8) is not None:
+                if not emulated:
+                    raise ValueError(f"{where}: whole= needs --emulated")
+                header["whole"] = [_decimal(m.group(i), where) for i in (8, 9)]
             if header["tick_rate"] == 0:
                 raise ValueError(f"{where}: tick_rate must be positive")
             continue
@@ -127,31 +139,44 @@ def validate_owtr_text(text: str, label: str = "<memory>") -> dict[str, Any]:
         parts = line.split("|")
         if len(parts) not in (3, 4):
             raise ValueError(f"{where}: expected 3 or 4 pipe-separated sections")
+        has_rng = False
         if len(parts) == 4:
-            # Only a standalone dump records the generator's state at the end (e=) and after the picture (p=),
-            # and what is heard (s=, f=).
+            # The hook records r= and c= only. Dumps and the emulator also
+            # have update and picture states, the view and audio events.
+            extended = emulated or not header["original_sim"]
             toks = parts[3].split()
             if not toks:
                 raise ValueError(f"{where}: empty fourth section")
+            original_count = len(toks)
             if RNG_RE.match(toks[0]):
+                has_rng = True
                 rng_ticks += 1
                 toks = toks[1:]
             if toks and toks[0].startswith("c="):
                 _decimal(toks[0][2:], where)
                 clock_ticks += 1
                 toks = toks[1:]
-            if toks and not header["original_sim"] and RNG_END_RE.match(toks[0]):
+            if toks and extended and RNG_END_RE.match(toks[0]):
                 rng_end_ticks += 1
                 toks = toks[1:]
-            if toks and not header["original_sim"] and RNG_PICTURE_RE.match(toks[0]):
+            if toks and extended and RNG_PICTURE_RE.match(toks[0]):
                 toks = toks[1:]
-            for sounds in ("s=", "f="):  # what is heard, in the tick and in the frame after it
-                if toks and not header["original_sim"] and toks[0].startswith(sounds) and len(toks[0]) > 2:
+            if toks and extended and toks[0].startswith("v="):
+                view = VIEW_RE.fullmatch(toks[0])
+                if not view:
+                    raise ValueError(f"{where}: invalid view {toks[0]!r}")
+                for component in view.groups():
+                    _decimal(component, where)
+                toks = toks[1:]
+            if len(toks) == original_count:
+                raise ValueError(f"{where}: missing RNG, clock or view in fourth section")
+            for sounds in ("s=", "f=", "m="):
+                if toks and extended and toks[0].startswith(sounds) and len(toks[0]) > 2:
                     toks = toks[1:]
             if toks:
                 raise ValueError(
-                    f"{where}: expected optional r=0x..., c=..., e=0x..., p=0x..., s=..., f=... "
-                    f"(the last four in dumps only) in order, got {parts[3].strip()!r}"
+                    f"{where}: expected optional r=0x..., c=..., e=0x..., p=0x..., v=..., s=..., f=..., m=... "
+                    f"(the last six for dumps and --emulated only) in order, got {parts[3].strip()!r}"
                 )
 
         cols = parts[0].strip().split()
@@ -164,7 +189,10 @@ def validate_owtr_text(text: str, label: str = "<memory>") -> dict[str, Any]:
         tick = _index(cols[1], where)
         for idx in range(2, 23):
             tok = cols[idx]
-            if idx in (4, 21):
+            if idx == 4 and (emulated or not header["original_sim"]):
+                if not ACTION64_RE.match(tok):
+                    raise ValueError(f"{where}: actions not 64-bit hex: {tok!r}")
+            elif idx in (4, 21):
                 if not HEX_RE.match(tok):
                     raise ValueError(f"{where}: col {idx} not 32-bit hex: {tok!r}")
             else:
@@ -173,6 +201,11 @@ def validate_owtr_text(text: str, label: str = "<memory>") -> dict[str, Any]:
         if tick <= prev_tick:
             raise ValueError(f"{where}: non-monotonic tick {tick} after {prev_tick}")
         prev_tick = tick
+        if tick_count == 0:
+            first_rng = has_rng
+        if previous_rng and has_rng:
+            rng_boundaries += 1
+        previous_rng = has_rng
         tick_count += 1
 
         trig_sec = parts[1].strip()
@@ -213,14 +246,16 @@ def validate_owtr_text(text: str, label: str = "<memory>") -> dict[str, Any]:
         "header": header,
         "tick_count": tick_count,
         "rng_ticks": rng_ticks,
+        "first_rng": first_rng,
+        "rng_boundaries": rng_boundaries,
         "clock_ticks": clock_ticks,
         "rng_end_ticks": rng_end_ticks,
         "footer": footer,
     }
 
 
-def validate_owtr_file(path: Path) -> dict[str, Any]:
-    return validate_owtr_text(path.read_text(encoding="ascii"), label=path.name)
+def validate_owtr_file(path: Path, *, emulated: bool = False) -> dict[str, Any]:
+    return validate_owtr_text(path.read_text(encoding="ascii"), label=path.name, emulated=emulated)
 
 
 def discover_traces(traces_dir: Path) -> list[Path]:
@@ -251,6 +286,7 @@ def replay_one(
     stat_tol: int = 0,
     unit_tol: int = 0,
     no_vel: bool = False,
+    continuous: bool = False,
 ) -> dict[str, Any]:
     cmd = [
         str(exe),
@@ -263,6 +299,8 @@ def replay_one(
         str(trace_path),
         "--trace-json",
     ]
+    if continuous:
+        cmd.append("--trace-continuous")
     if pos_tol > 0:
         cmd.extend(["--trace-pos-tol", str(pos_tol)])
     if angle_tol > 0:
@@ -356,8 +394,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--stat-tol", type=int, default=0, help="HP/armour/fuel tolerance (default: 0)")
     ap.add_argument("--unit-tol", type=int, default=0, help="Unit pos tolerance (default: 0)")
     ap.add_argument("--no-vel", action="store_true", help="Ignore player velocity field")
-    ap.add_argument("--free-run", action="store_true",
-                    help="Leave out the recorded per-tick rand() states: the engine draws on its own stream")
+    stream = ap.add_mutually_exclusive_group()
+    stream.add_argument("--continuous", action="store_true",
+                        help="Use only the first update's recorded random seed and check later boundaries")
+    stream.add_argument("--free-run", action="store_true",
+                        help="Leave out all recorded per-tick rand() states, including the initial seed")
+    ap.add_argument("--emulated", action="store_true",
+                    help="Accept frame diagnostics from emulate_game.py record for unchanged missions")
     ap.add_argument("--validate-only", action="store_true", help="Validate OWTR files only (no game data needed)")
     ap.add_argument("--json", action="store_true", help="Print JSON array instead of table")
     args = ap.parse_args(argv)
@@ -370,7 +413,7 @@ def main(argv: list[str] | None = None) -> int:
     validated = []
     for tp in traces:
         try:
-            meta = validate_owtr_file(tp)
+            meta = validate_owtr_file(tp, emulated=args.emulated)
         except (OSError, ValueError) as exc:
             print(f"Invalid OWTR file: {exc}", file=sys.stderr)
             return 1
@@ -415,6 +458,7 @@ def _replay_all(args: argparse.Namespace, traces: list[Path], validated: list[di
                 stat_tol=args.stat_tol,
                 unit_tol=args.unit_tol,
                 no_vel=args.no_vel,
+                continuous=args.continuous,
             )
         except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
             print(f"Replay failed for {tp.name}: {exc}", file=sys.stderr)
@@ -431,6 +475,21 @@ def _replay_all(args: argparse.Namespace, traces: list[Path], validated: list[di
                 or res["matched"] != (res["first_div_tick"] == -1)):
             print(f"Incomplete or inconsistent replay report for {tp.name}", file=sys.stderr)
             return 1
+        if args.continuous or "frame_rng" in res:
+            frame = res.get("frame_rng")
+            starts = int(meta["first_rng"]) if args.continuous else meta["rng_ticks"]
+            pairs = meta["rng_boundaries"]
+            if args.free_run:
+                starts = pairs = 0
+            if (not isinstance(frame, dict) or frame.get("continuous") is not args.continuous
+                    or any(type(frame.get(k)) is not int
+                           for k in ("synchronized_ticks", "compared", "alike", "first_div"))
+                    or frame["synchronized_ticks"] != starts or frame["compared"] != pairs
+                    or not 0 <= frame["alike"] <= pairs
+                    or (frame["first_div"] != -2 if pairs == 0 else
+                        frame["first_div"] != -1 if frame["alike"] == pairs else frame["first_div"] < 0)):
+                print(f"Incomplete or inconsistent frame RNG report for {tp.name}", file=sys.stderr)
+                return 1
         results.append(res)
 
     if args.json:
@@ -460,6 +519,11 @@ def _replay_all(args: argparse.Namespace, traces: list[Path], validated: list[di
             if draws and draws.get("first_div", -2) != -2:
                 print(f"    draws: {draws.get('alike', 0)} tick end states match, "
                       f"first that does not: {draws.get('first_div', -1)}")
+            frame = r.get("frame_rng")
+            if frame:
+                print(f"    Frame RNG {frame['alike']}/{frame['compared']} matching boundaries, "
+                      f"{frame['synchronized_ticks']} synchronized starts, "
+                      f"first difference {frame['first_div']}")
             if detail:
                 print(f"    detail: {detail}")
     return 0

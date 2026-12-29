@@ -93,6 +93,12 @@ uint32_t ow_stage2_compiled_features_mask(void)
  * =========================================================================== */
 #if !defined(OW_STAGE2_HAVE_COMBAT) || !OW_STAGE2_HAVE_COMBAT
 
+int32_t ow_combat_mount_weapon(int suit, int mount, int32_t index)
+{
+    (void)suit; (void)mount; (void)index;
+    return -1;
+}
+
 const ow_weapon_spec *ow_weapon_get(int id)
 {
     (void)id;
@@ -213,6 +219,11 @@ void ow_combat_mp_rules_step(ow_sim *sim, uint32_t dt_ms)
 void ow_combat_respawn_player(ow_sim *sim, int player_slot)
 {
     (void)sim; (void)player_slot;
+}
+
+void ow_combat_respawn_at(ow_sim *sim, int player_slot, const int32_t spawn_pos[3])
+{
+    (void)sim; (void)player_slot; (void)spawn_pos;
 }
 
 const ow_combat_state *ow_combat_get_state(const ow_sim *sim)
@@ -370,9 +381,30 @@ void ow_ai_wings(ow_sim *sim)
     (void)sim;
 }
 
+void ow_ai_debris_step(ow_sim *sim)
+{
+    (void)sim;
+}
+
+void ow_ai_impacts_show(const ow_sim *sim, ow_scene *scene)
+{
+    (void)sim; (void)scene;
+}
+
+void ow_ai_pieces_show(const ow_sim *sim, ow_scene *scene)
+{
+    (void)sim; (void)scene;
+}
+
 void ow_ai_break(ow_sim *sim, uint32_t node, const int32_t pos[3], int32_t up, int32_t life)
 {
     (void)sim; (void)node; (void)pos; (void)up; (void)life;
+}
+
+ow_motion_pose *ow_ai_player_pose(ow_sim *sim)
+{
+    (void)sim;
+    return NULL;
 }
 
 const ow_col_joint *ow_ai_suit_joint(const ow_sim *sim, const ow_dpc_scene *model)
@@ -456,6 +488,12 @@ int32_t ow_ai_squad_wish(const ow_sim *sim, int *cease_fire)
     (void)sim;
     if (cease_fire != NULL) *cease_fire = 0;
     return OW_ORD_ESCORT;
+}
+
+int32_t ow_ai_actor_health(const ow_sim *sim, int32_t index, int32_t pos[3], int32_t *maximum)
+{
+    (void)sim; (void)index; (void)pos; (void)maximum;
+    return 0;
 }
 
 int ow_ai_actor_pos(const ow_sim *sim, int32_t index, int32_t out[3])
@@ -657,6 +695,13 @@ int ow_render_scene_load_mission(ow_render_scene *scene, const ow_sim *sim,
     return 0;
 }
 
+int ow_render_scene_draw_picture(ow_render_scene *scene, struct ow_classic *picture, ow_sim *sim,
+                                 ow_renderer *ren, const ow_camera *cam)
+{
+    (void)scene; (void)picture; (void)sim; (void)ren; (void)cam;
+    return 0;
+}
+
 int ow_render_scene_draw_frame(ow_render_scene *scene, const ow_sim *sim,
                                ow_renderer *ren, const ow_camera *cam,
                                uint32_t dt_ms)
@@ -763,10 +808,29 @@ ow_shell_screen ow_shell_get_screen(const ow_shell *shell)
     return OW_SHELL_IN_GAME;
 }
 
+int ow_shell_get_presentation(const ow_shell *shell, ow_shell_presentation *out)
+{
+    (void)shell;
+    if (out) memset(out, 0, sizeof *out);
+    return 0;
+}
+
+void ow_shell_sync_audio(ow_shell *shell, struct ow_audio_ctx *audio)
+{
+    (void)shell;
+    (void)audio;
+}
+
 int ow_shell_music(const ow_shell *shell)
 {
     (void)shell;
     return OW_MUSIC_NOT_YET;
+}
+
+int ow_shell_set_save_directory(ow_shell *shell, const char *directory)
+{
+    (void)shell; (void)directory;
+    return -1;
 }
 
 void ow_shell_set_screen(ow_shell *shell, ow_shell_screen screen)
@@ -858,6 +922,13 @@ void ow_hud_set_res_strings(ow_hud *hud, const ow_pe_string_table *tbl)
 void ow_hud_set_camera(ow_hud *hud, const struct ow_camera *cam)
 {
     (void)hud; (void)cam;
+}
+
+const uint16_t *ow_hud_software(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
+                                const struct ow_classic *software, int hidden)
+{
+    (void)hud; (void)sim; (void)shell; (void)software; (void)hidden;
+    return NULL;
 }
 
 int ow_hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,

@@ -19,6 +19,7 @@
 #include "standalone/ow_ai.h"
 #include "standalone/ow_camera.h"
 #include "standalone/ow_combat.h"
+#include "standalone/ow_classic.h"
 #include "standalone/ow_proj_core.h"
 
 #include <ctype.h>
@@ -37,10 +38,11 @@ struct ow_hud {
     int32_t   style;       /* ow_hud_style: auto / classic / enhanced */
     int32_t   visual_mode; /* OW_VMODE_CLASSIC_SW / CLASSIC_D3D / ENHANCED */
     const ow_pe_string_table *res_strings;
-    int32_t   radar_sweep_ang; /* 0..0x7FF, advances +0x80 per frame (0x4412D0) */
+    const ow_classic *software; /* borrowed only while composing the RGB565 picture */
     uint16_t *fb;
     int32_t   fb_w;
     int32_t   fb_h;
+    float     scale_x, scale_y; /* from HUD pixels to output pixels */
     ow_camera camera;     /* the picture's */
     int       has_camera; /* somebody has set it for the next one */
 };
@@ -151,7 +153,7 @@ static void hud_circle(uint16_t *fb, int32_t fw, int32_t fh,
     }
 }
 
-static void hud_draw_quad_alpha(ow_renderer *ren, float x, float y, float w, float h,
+static void hud_draw_quad_alpha(ow_hud *hud, ow_renderer *ren, float x, float y, float w, float h,
                                 const uint8_t rgba[4])
 {
     static const uint32_t idx[6] = { 0,1,2, 0,2,3 };
@@ -159,6 +161,28 @@ static void hud_draw_quad_alpha(ow_renderer *ren, float x, float y, float w, flo
     ow_draw_state st;
     int i;
 
+    if (hud->software != NULL) {
+        const int a = rgba[3], b = 255 - a;
+        int row, col;
+        for (row = (int)y; row < (int)(y + h); ++row) {
+            if (row < 0 || row >= hud->fb_h) continue;
+            for (col = (int)x; col < (int)(x + w); ++col) {
+                uint16_t c;
+                if (col < 0 || col >= hud->fb_w) continue;
+                c = hud->fb[row * hud->fb_w + col];
+                hud->fb[row * hud->fb_w + col] = (uint16_t)(
+                    (((c >> 11) * b + (rgba[0] >> 3) * a) / 255 << 11) |
+                    ((((c >> 5) & 63) * b + (rgba[1] >> 2) * a) / 255 << 5) |
+                    (((c & 31) * b + (rgba[2] >> 3) * a) / 255));
+            }
+        }
+        return;
+    }
+
+    x *= hud->scale_x;
+    y *= hud->scale_y;
+    w *= hud->scale_x;
+    h *= hud->scale_y;
     memset(v, 0, sizeof(v));
     v[0].x = x;     v[0].y = y;
     v[1].x = x + w; v[1].y = y;
@@ -458,6 +482,98 @@ static void hud_squad_menu(const ow_hud *hud, const ow_sim *sim, uint16_t col)
  * Tactical Radar (0x43F878 Heading-Up Scope)
  * --------------------------------------------------------------------------- */
 
+/* Follow the area list used by ow_panel_route. Some missions also have
+ * visible waypoints intended for other actors. */
+static const ow_mis_nav_point *hud_route_point(const ow_sim *sim, uint32_t i)
+{
+    const uint32_t n = sim->player_area_nav[i];
+    if (sim->player_area_done[i] || n >= sim->mission.nav_count || (sim->mission.nav_points[n].flags & 1u))
+        return NULL;
+    return &sim->mission.nav_points[n];
+}
+
+static const ow_mis_nav_point *hud_waypoint(const ow_sim *sim)
+{
+    const ow_mis_nav_point *best = NULL;
+    int32_t distance = 0;
+    uint32_t i;
+    for (i = 0; i < sim->player_area_count; i++) {
+        const ow_mis_nav_point *np = hud_route_point(sim, i);
+        if (np) {
+            const int32_t d = ow_proj_dist_approx(sim->picture.panel.at, np->world_pos);
+            if (!best || d < distance) {
+                best = np;
+                distance = d;
+            }
+        }
+    }
+    return best;
+}
+
+static void hud_waypoint_mark(const ow_hud *hud, const ow_mis_nav_point *np)
+{
+    const float at[3] = {(float)np->world_pos[0], (float)np->world_pos[1], (float)np->world_pos[2]};
+    int32_t x, y, r;
+    float d;
+    if (!hud_project_world(hud, at, &x, &y, &d) || y < 54 || y > hud->fb_h - 92) return;
+    for (r = 9; r >= 7; r--) {
+        const uint16_t c = r == 8 ? hud_rgb565(96, 226, 255) : hud_rgb565(8, 32, 48);
+        hud_line(hud->fb, hud->fb_w, hud->fb_h, x, y - r, x + r, y, c);
+        hud_line(hud->fb, hud->fb_w, hud->fb_h, x + r, y, x, y + r, c);
+        hud_line(hud->fb, hud->fb_w, hud->fb_h, x, y + r, x - r, y, c);
+        hud_line(hud->fb, hud->fb_w, hud->fb_h, x - r, y, x, y - r, c);
+    }
+}
+
+/* The simulation queues separate lines for a single transmission. Follow
+ * their expiry as the classic panel does. Wrap long lines before the radar. */
+static void hud_radio(ow_hud *hud, const ow_sim *sim, ow_renderer *ren, int32_t top)
+{
+    const uint8_t back[4] = {5u, 13u, 19u, 181u};
+    const int32_t safe = hud->fb_w - (hud->fb_w >= 1000 ? 192 : 156);
+    const int32_t cols = safe / 8;
+    char joined[3 * (OW_MIS_STR_CAP + 1)];
+    char *p = joined;
+    const char *rows[12], *text;
+    int32_t lens[12], count = 0, widest = 0, i;
+    uint32_t n;
+    if (cols < 1) return;
+    for (n = sim->text_gone; n < sim->text_log_count && n - sim->text_gone < 3u; n++) {
+        const char *src = sim->text_log[n];
+        size_t len = strlen(src);
+        if (len == 0u) continue;
+        /* Retail breaks a single sentence across several fixed-width slots.
+         * Keep separate calls on new lines when there is room. */
+        if (p > joined) {
+            int continuation = p[-1] != '.' && p[-1] != '!' && p[-1] != '?';
+            *p++ = continuation ? ' ' : '\n';
+        }
+        memcpy(p, src, len);
+        p += len;
+    }
+    *p = '\0';
+    text = joined;
+    while (*text && count < 12) {
+        int32_t len = 0, space = 0;
+        while (*text && isspace((unsigned char)*text)) text++;
+        if (!*text) break;
+        while (len < cols && text[len] && text[len] != '\n' && text[len] != '\r') {
+            if (text[len] == ' ') space = len;
+            len++;
+        }
+        if (len == cols && space && text[len] && !isspace((unsigned char)text[len])) len = space;
+        rows[count] = text;
+        lens[count++] = len;
+        if (len > widest) widest = len;
+        text += len;
+    }
+    if (!count) return;
+    hud_draw_quad_alpha(hud, ren, 8.0f, (float)top, (float)(widest * 8 + 18), (float)(count * 13 + 7), back);
+    hud_fill_rect(hud->fb, hud->fb_w, hud->fb_h, 8, top, 2, count * 13 + 7, hud_rgb565(252, 200, 80));
+    for (i = 0; i < count; i++)
+        hud_draw_text(hud, 17, top + 6 + i * 13, rows[i], hud_rgb565(255, 242, 206), lens[i]);
+}
+
 static void hud_render_radar(ow_hud *hud, const ow_sim *sim, ow_renderer *ren)
 {
     int32_t r  = (hud->fb_w >= 1000) ? 70 : 52;
@@ -478,7 +594,7 @@ static void hud_render_radar(ow_hud *hud, const ow_sim *sim, ow_renderer *ren)
     uint16_t c_gold   = hud_rgb565(255, 212, 72);
     uint32_t i;
 
-    hud_draw_quad_alpha(ren, (float)(cx - r - 4), (float)(cy - r - 4),
+    hud_draw_quad_alpha(hud, ren, (float)(cx - r - 4), (float)(cy - r - 4),
                         (float)(r * 2 + 8), (float)(r * 2 + 22), bg_rgba);
     hud_frame(hud->fb, hud->fb_w, hud->fb_h, cx - r - 4, cy - r - 4, r * 2 + 8, r * 2 + 22, c_outer, c_ring);
 
@@ -496,12 +612,12 @@ static void hud_render_radar(ow_hud *hud, const ow_sim *sim, ow_renderer *ren)
         hud_draw_text(hud, cx + (int32_t)nx - 4, cy + (int32_t)ny - 4, "N", hud_rgb565(255, 224, 96), 1);
     }
 
-    /* Nav objective beacons (clamped to radar edge if outside range) */
-    for (i = 0u; i < sim->mission.nav_count; i++) {
-        const ow_mis_nav_point *np = &sim->mission.nav_points[i];
+    /* Waypoints remaining on the player's route, clamped to the edge */
+    for (i = 0u; i < sim->player_area_count; i++) {
+        const ow_mis_nav_point *np = hud_route_point(sim, i);
         float dx, dy, lx, ly, sc;
         int32_t bx, by;
-        if ((np->flags & 1u) != 0u) continue;
+        if (!np) continue;
         dx = (float)((int64_t)np->world_pos[0] - (int64_t)sim->player.pos[0]);
         dy = (float)((int64_t)np->world_pos[1] - (int64_t)sim->player.pos[1]);
         lx = dx * cyaw - dy * syaw;
@@ -612,7 +728,7 @@ static void hud_render_mates(ow_hud *hud, const ow_sim *sim, ow_renderer *ren)
     int m = -1, n = 0;
     while (ow_ai_next_mate(sim, &ui, &m, &v)) n++;
     if (n == 0) return;
-    hud_draw_quad_alpha(ren, (float)x, (float)(y - 4), (float)w, (float)(n * 14 + 4), bg_rgba);
+    hud_draw_quad_alpha(hud, ren, (float)x, (float)(y - 4), (float)w, (float)(n * 14 + 4), bg_rgba);
     for (ui = -1, m = -1; ow_ai_next_mate(sim, &ui, &m, &v); y += 14) {
         int32_t bar;
         uint16_t col;
@@ -762,25 +878,12 @@ static const char *hud_resolve_weapon_caption(const ow_hud *hud, int32_t wid)
     return "---";
 }
 
-static void hud_submit_sprite_7c(ow_renderer *ren, const ow_dpc_hud_sprite *sp,
-                                 int32_t fb_w, int32_t fb_h,
-                                 int32_t x0_640, int32_t y0_480,
-                                 int32_t x1_640, int32_t y1_480)
+static void hud_sprite_rect(ow_renderer *ren, const ow_dpc_hud_sprite *sp,
+                            int32_t sx0, int32_t sy0, int32_t pw, int32_t ph)
 {
     uint8_t pkt[24];
-    int32_t sx0, sy0, sx1, sy1, pw, ph;
     uint32_t u1, v1;
-
-    if (ren == NULL || sp == NULL || !sp->valid || sp->tex_slot < 0) {
-        return;
-    }
-    sx0 = (x0_640 * fb_w) / 640;
-    sy0 = (y0_480 * fb_h) / 480;
-    sx1 = ((x1_640 + 1) * fb_w) / 640;
-    sy1 = ((y1_480 + 1) * fb_h) / 480;
-    pw  = sx1 - sx0;
-    ph  = sy1 - sy0;
-    if (pw <= 0 || ph <= 0) return;
+    if (!sp || !sp->valid || sp->tex_slot < 0 || pw <= 0 || ph <= 0) return;
 
     u1 = (uint32_t)sp->u0 + (uint32_t)sp->du;
     v1 = (uint32_t)sp->v0 + (uint32_t)sp->dv;
@@ -802,6 +905,15 @@ static void hud_submit_sprite_7c(ow_renderer *ren, const ow_dpc_hud_sprite *sp,
     pkt[19] = (uint8_t)v1;
     hud_wr_le32(pkt + 20u, (uint32_t)sp->tex_slot);
     (void)ow_renderer_submit_d3d_packet(ren, pkt, (uint32_t)sizeof(pkt));
+}
+
+static void hud_submit_sprite_7c(ow_renderer *ren, const ow_dpc_hud_sprite *sp,
+                                 int32_t fb_w, int32_t fb_h,
+                                 int32_t x0_640, int32_t y0_480,
+                                 int32_t x1_640, int32_t y1_480)
+{
+    const int32_t x = (x0_640 * fb_w) / 640, y = (y0_480 * fb_h) / 480;
+    hud_sprite_rect(ren, sp, x, y, ((x1_640 + 1) * fb_w) / 640 - x, ((y1_480 + 1) * fb_h) / 480 - y);
 }
 
 static void hud_submit_quad_28(ow_renderer *ren, int32_t x0, int32_t y0,
@@ -894,9 +1006,9 @@ static void hud_render_classic_radar(ow_hud *hud, const ow_sim *sim, ow_renderer
         int32_t pt_x[4], pt_y[4];
         static const uint8_t sweep_g[3] = { 0x50u, 0x82u, 0xB4u };
         int s;
-        hud->radar_sweep_ang = (hud->radar_sweep_ang + 0x40) & 0x7FF;
+        const int32_t angle = sim->picture.panel.sweep / 2;
         for (s = 0; s < 4; s++) {
-            float ang = (float)((hud->radar_sweep_ang + s * 0x80) & 0x7FF) * (2.0f * OW_PI_F / 2048.0f);
+            float ang = (float)((angle + s * 0x80) & 0x7FF) * (2.0f * OW_PI_F / 2048.0f);
             float rlen = (float)(rad - 2) * (0.65f + 0.10f * (float)s);
             pt_x[s] = cx + (int32_t)(sinf(ang) * rlen);
             pt_y[s] = cy - (int32_t)(cosf(ang) * rlen);
@@ -1011,81 +1123,85 @@ static void hud_render_classic(ow_hud *hud, const ow_sim *sim, const ow_shell *s
     uint32_t s, i;
     int32_t active_wid = 0;
 
-    /* 1. Original 8 HUD Cockpit Panels (DPC special 6000) */
-    if (sim->has_dpc && sim->dpc.hud_art.has_panels) {
-        for (i = 0u; i < OW_DPC_HUD_PANEL_COUNT; i++) {
-            hud_submit_sprite_7c(ren, &sim->dpc.hud_art.panels[i], fb_w, fb_h,
-                                 k_panel_rect[i][0], k_panel_rect[i][1],
-                                 k_panel_rect[i][2], k_panel_rect[i][3]);
+    /* In software, ow_classic_cockpit already drew these packets from
+     * front to back with the scene's own coverage and texture rules. */
+    if (hud->software == NULL) {
+        /* 1. Original 8 HUD Cockpit Panels (DPC special 6000) */
+        if (sim->has_dpc && sim->dpc.hud_art.has_panels) {
+            for (i = 0u; i < OW_DPC_HUD_PANEL_COUNT; i++) {
+                hud_submit_sprite_7c(ren, &sim->dpc.hud_art.panels[i], fb_w, fb_h,
+                                     k_panel_rect[i][0], k_panel_rect[i][1],
+                                     k_panel_rect[i][2], k_panel_rect[i][3]);
+            }
+        } else {
+            /* Fallback classic console silhouette when a synthetic test map lacks 6000 art */
+            hud_submit_quad_28(ren, 0, (404 * fb_h) / 480, fb_w - 1, fb_h - 1, 24u, 36u, 28u);
+            hud_submit_quad_28(ren, 0, (352 * fb_h) / 480, (198 * fb_w) / 640, (403 * fb_h) / 480, 20u, 30u, 24u);
+            hud_submit_quad_28(ren, (512 * fb_w) / 640, (352 * fb_h) / 480, fb_w - 1, (403 * fb_h) / 480, 20u, 30u, 24u);
         }
-    } else {
-        /* Fallback classic console silhouette when a synthetic test map lacks 6000 art */
-        hud_submit_quad_28(ren, 0, (404 * fb_h) / 480, fb_w - 1, fb_h - 1, 24u, 36u, 28u);
-        hud_submit_quad_28(ren, 0, (352 * fb_h) / 480, (198 * fb_w) / 640, (403 * fb_h) / 480, 20u, 30u, 24u);
-        hud_submit_quad_28(ren, (512 * fb_w) / 640, (352 * fb_h) / 480, fb_w - 1, (403 * fb_h) / 480, 20u, 30u, 24u);
-    }
 
-    /* 2. Original 5-State Battlesuit Damage Silhouette (DPC special 6020, 0x43E0EC) */
-    if (sim->has_dpc && sim->dpc.hud_art.has_damage) {
-        int32_t max_hp = (sim->player.max_hp > 0) ? sim->player.max_hp : 100;
-        int32_t hp = sim->player.hp;
-        int32_t q = max_hp / 4;
-        uint32_t dmg_idx;
-        if (hp <= 0)          dmg_idx = 4u;
-        else if (hp < q)      dmg_idx = 3u;
-        else if (hp < q * 2)  dmg_idx = 2u;
-        else if (hp < q * 3)  dmg_idx = 1u;
-        else                  dmg_idx = 0u;
-        hud_submit_sprite_7c(ren, &sim->dpc.hud_art.damage[dmg_idx], fb_w, fb_h,
-                             0x214, 0x188, 0x245, 0x1D7);
-    }
+        /* 2. Original 5-State Battlesuit Damage Silhouette (DPC special 6020, 0x43E0EC) */
+        if (sim->has_dpc && sim->dpc.hud_art.has_damage) {
+            int32_t max_hp = (sim->player.max_hp > 0) ? sim->player.max_hp : 100;
+            int32_t hp = sim->player.hp;
+            int32_t q = max_hp / 4;
+            uint32_t dmg_idx;
+            if (hp <= 0)          dmg_idx = 4u;
+            else if (hp < q)      dmg_idx = 3u;
+            else if (hp < q * 2)  dmg_idx = 2u;
+            else if (hp < q * 3)  dmg_idx = 1u;
+            else                  dmg_idx = 0u;
+            hud_submit_sprite_7c(ren, &sim->dpc.hud_art.damage[dmg_idx], fb_w, fb_h,
+                                 0x214, 0x188, 0x245, 0x1D7);
+        }
 
-    /* 3. Original 5 Vertical Status Bars (outwars.exe 0x440D21..0x440E2B) */
-    {
-        int32_t max_hp = (sim->player.max_hp > 0) ? sim->player.max_hp : 100;
-        int32_t max_ar = (sim->player.max_armor > 0) ? sim->player.max_armor : 100;
-        int32_t max_fuel = 1000;
-        const ow_suit_spec *ss = ow_suit_get(sim->player.combat.suit_class);
-        int32_t fuel_val = (!sim->player.jets_enabled || (sim->active_effects & OW_EFF_JETS_DISABLED))
-                         ? 0 : sim->player.jet_fuel;
-        int32_t sq_hp[2] = { 0, 0 };
-
-        if (ss != NULL && ss->max_fuel > 0) max_fuel = ss->max_fuel;
-        if (fuel_val > max_fuel) max_fuel = fuel_val;
-
-        /* 0x49F11F: the first squadmate's hit points, and the second's */
+        /* 3. Original 5 Vertical Status Bars (outwars.exe 0x440D21..0x440E2B) */
         {
-            ow_ai_member_view v;
-            int32_t ui = -1;
-            int m = -1;
-            while (ow_ai_next_mate(sim, &ui, &m, &v)) sq_hp[v.number != 0] = v.hp > 0 ? v.hp : 0;
-        }
-        /* HP bar (0x1624): (591,401)-(603,468) green */
-        hud_submit_classic_vbar(ren, fb_w, fb_h, 0x24F, 0x191, 0x25B, 0x1D4,
-                                sim->player.hp, 0, max_hp, 0x17u, 0x8Cu, 0x15u);
-        /* Armor bar (0x1654): (501,415)-(511,466) green */
-        hud_submit_classic_vbar(ren, fb_w, fb_h, 0x1F5, 0x19F, 0x1FF, 0x1D2,
-                                sim->player.armor, 0, max_ar, 0x17u, 0x8Cu, 0x15u);
-        /* Jetpack Fuel bar (0x15F4): (474,415)-(484,466) amber */
-        hud_submit_classic_vbar(ren, fb_w, fb_h, 0x1DA, 0x19F, 0x1E4, 0x1D2,
-                                fuel_val, 0, max_fuel, 0xE8u, 0x87u, 0x00u);
-        /* Left Squadmate/Gauge 1 (0x1684): (132,417)-(141,468) green */
-        hud_submit_classic_vbar(ren, fb_w, fb_h, 0x084, 0x1A1, 0x08D, 0x1D4,
-                                sq_hp[0], 0, 50, 0x17u, 0x8Cu, 0x15u);
-        /* Left Squadmate/Gauge 2 (0x16B4): (156,416)-(165,468) green */
-        hud_submit_classic_vbar(ren, fb_w, fb_h, 0x09C, 0x1A0, 0x0A5, 0x1D4,
-                                sq_hp[1], 0, 50, 0x17u, 0x8Cu, 0x15u);
-    }
+            int32_t max_hp = (sim->player.max_hp > 0) ? sim->player.max_hp : 100;
+            int32_t max_ar = (sim->player.max_armor > 0) ? sim->player.max_armor : 100;
+            int32_t max_fuel = 1000;
+            const ow_suit_spec *ss = ow_suit_get(sim->player.combat.suit_class);
+            int32_t fuel_val = (!sim->player.jets_enabled || (sim->active_effects & OW_EFF_JETS_DISABLED))
+                             ? 0 : sim->player.jet_fuel;
+            int32_t sq_hp[2] = { 0, 0 };
 
-    /* 4. Weapon Caption Bar Background (0x20A8 / 0x43DABC): (179,467)-(458,479) */
-    {
-        int32_t cx0 = (0x0B3 * fb_w) / 640;
-        int32_t cy0 = (0x1D3 * fb_h) / 480 - 1;
-        int32_t cx1 = (0x1CA * fb_w) / 640;
-        int32_t cy1 = (0x1DF * fb_h) / 480;
-        int32_t cy2 = ((0x1D3 + 3) * fb_h) / 480;
-        hud_submit_quad_28(ren, cx0, cy0, cx1, cy1, 0x00u, 0x29u, 0x00u);
-        hud_submit_quad_28(ren, cx0, cy0, cx1, cy2, 0x00u, 0x22u, 0x00u);
+            if (ss != NULL && ss->max_fuel > 0) max_fuel = ss->max_fuel;
+            if (fuel_val > max_fuel) max_fuel = fuel_val;
+
+            /* 0x49F11F: the first squadmate's hit points, and the second's */
+            {
+                ow_ai_member_view v;
+                int32_t ui = -1;
+                int m = -1;
+                while (ow_ai_next_mate(sim, &ui, &m, &v)) sq_hp[v.number != 0] = v.hp > 0 ? v.hp : 0;
+            }
+            /* HP bar (0x1624): (591,401)-(603,468) green */
+            hud_submit_classic_vbar(ren, fb_w, fb_h, 0x24F, 0x191, 0x25B, 0x1D4,
+                                    sim->player.hp, 0, max_hp, 0x17u, 0x8Cu, 0x15u);
+            /* Armor bar (0x1654): (501,415)-(511,466) green */
+            hud_submit_classic_vbar(ren, fb_w, fb_h, 0x1F5, 0x19F, 0x1FF, 0x1D2,
+                                    sim->player.armor, 0, max_ar, 0x17u, 0x8Cu, 0x15u);
+            /* Jetpack Fuel bar (0x15F4): (474,415)-(484,466) amber */
+            hud_submit_classic_vbar(ren, fb_w, fb_h, 0x1DA, 0x19F, 0x1E4, 0x1D2,
+                                    fuel_val, 0, max_fuel, 0xE8u, 0x87u, 0x00u);
+            /* Left Squadmate/Gauge 1 (0x1684): (132,417)-(141,468) green */
+            hud_submit_classic_vbar(ren, fb_w, fb_h, 0x084, 0x1A1, 0x08D, 0x1D4,
+                                    sq_hp[0], 0, 50, 0x17u, 0x8Cu, 0x15u);
+            /* Left Squadmate/Gauge 2 (0x16B4): (156,416)-(165,468) green */
+            hud_submit_classic_vbar(ren, fb_w, fb_h, 0x09C, 0x1A0, 0x0A5, 0x1D4,
+                                    sq_hp[1], 0, 50, 0x17u, 0x8Cu, 0x15u);
+        }
+
+        /* 4. Weapon Caption Bar Background (0x20A8 / 0x43DABC): (179,467)-(458,479) */
+        {
+            int32_t cx0 = (0x0B3 * fb_w) / 640;
+            int32_t cy0 = (0x1D3 * fb_h) / 480 - 1;
+            int32_t cx1 = (0x1CA * fb_w) / 640;
+            int32_t cy1 = (0x1DF * fb_h) / 480;
+            int32_t cy2 = ((0x1D3 + 3) * fb_h) / 480;
+            hud_submit_quad_28(ren, cx0, cy0, cx1, cy1, 0x00u, 0x29u, 0x00u);
+            hud_submit_quad_28(ren, cx0, cy0, cx1, cy2, 0x00u, 0x22u, 0x00u);
+        }
     }
 
     /* 5. Original 6 Weapon Slot Icons (DPC special 6010) & Ammo Readouts */
@@ -1113,16 +1229,18 @@ static void hud_render_classic(ow_hud *hud, const ow_sim *sim, const ow_shell *s
             active_wid = wid;
         }
 
-        if (sim->has_dpc && sim->dpc.hud_art.has_weapons) {
-            uint32_t sp_idx = (wid >= 0 && wid < 20)
-                            ? ((uint32_t)wid * 2u + (active ? 1u : 0u))
-                            : (40u + (active ? 1u : 0u));
-            hud_submit_sprite_7c(ren, &sim->dpc.hud_art.weapons[sp_idx], fb_w, fb_h,
-                                 k_wicon_rect[s][0], k_wicon_rect[s][1],
-                                 k_wicon_rect[s][2], k_wicon_rect[s][3]);
-        } else {
-            hud_frame(hud->fb, fb_w, fb_h, sx0, sy0, (sx1 - sx0) + 1, (sy1 - sy0) + 1,
-                      active ? c_yel : c_lo, active ? c_yel : c_hi);
+        if (hud->software == NULL) {
+            if (sim->has_dpc && sim->dpc.hud_art.has_weapons) {
+                uint32_t sp_idx = (wid >= 0 && wid < 20)
+                                ? ((uint32_t)wid * 2u + (active ? 1u : 0u))
+                                : (40u + (active ? 1u : 0u));
+                hud_submit_sprite_7c(ren, &sim->dpc.hud_art.weapons[sp_idx], fb_w, fb_h,
+                                     k_wicon_rect[s][0], k_wicon_rect[s][1],
+                                     k_wicon_rect[s][2], k_wicon_rect[s][3]);
+            } else {
+                hud_frame(hud->fb, fb_w, fb_h, sx0, sy0, (sx1 - sx0) + 1, (sy1 - sy0) + 1,
+                          active ? c_yel : c_lo, active ? c_yel : c_hi);
+            }
         }
 
         if (wid >= 0) {
@@ -1150,12 +1268,12 @@ static void hud_render_classic(ow_hud *hud, const ow_sim *sim, const ow_shell *s
     }
 
     /* 6. Original Bottom-Left Radar Scope (0x43F878) */
-    hud_render_classic_radar(hud, sim, ren);
+    if (hud->software == NULL) hud_render_classic_radar(hud, sim, ren);
 
     hud_mate_names(hud, sim);
 
-    /* 7. Center Crosshair & 3D Target / Nav Reticle Diamonds (0x4392F8 / 0x43EE14) */
-    {
+    /* 7. Center crosshair and target / nav diamonds for the other renderers. */
+    if (hud->software == NULL) {
         int32_t tx = 0, ty = 0;
         float tdist = 0.0f;
 
@@ -1226,7 +1344,7 @@ static void hud_render_classic(ow_hud *hud, const ow_sim *sim, const ow_shell *s
     }
     if (chat_open) {
         int32_t cy = (330 * fb_h) / 480;
-        hud_draw_quad_alpha(ren, 8.0f, (float)cy, 340.0f, 16.0f, panel_bg);
+        hud_draw_quad_alpha(hud, ren, 8.0f, (float)cy, 340.0f, 16.0f, panel_bg);
         snprintf(line, sizeof(line), "SAY: %.120s_", chat_draft);
         hud_draw_text(hud, 12, cy + 4, line, c_yel, 40);
     }
@@ -1236,7 +1354,7 @@ static void hud_render_classic(ow_hud *hud, const ow_sim *sim, const ow_shell *s
         int32_t sx = (fb_w - sw) / 2;
         int32_t sy = (fb_h - sh) / 2 - 20;
         int32_t row = 0;
-        hud_draw_quad_alpha(ren, (float)sx, (float)sy, (float)sw, (float)sh, panel_bg);
+        hud_draw_quad_alpha(hud, ren, (float)sx, (float)sy, (float)sw, (float)sh, panel_bg);
         hud_frame(hud->fb, fb_w, fb_h, sx, sy, sw, sh, c_yel, c_hi);
         snprintf(line, sizeof(line), "SCOREBOARD  BLUE:%d  RED:%d",
                  (int)sim->mp_team_scores[0], (int)sim->mp_team_scores[1]);
@@ -1254,11 +1372,11 @@ static void hud_render_classic(ow_hud *hud, const ow_sim *sim, const ow_shell *s
         }
     }
 
-    ow_renderer_upload_2d_rgb565(ren, hud->fb, fb_w, fb_h, fb_w * 2, 1);
+    if (ren != NULL) ow_renderer_upload_2d_rgb565(ren, hud->fb, fb_w, fb_h, fb_w * 2, 1);
 }
 
-int ow_hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
-                  ow_renderer *ren, int fb_w, int fb_h)
+static int hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
+                      ow_renderer *ren, int fb_w, int fb_h, int hidden)
 {
     uint8_t panel_bg[4] = { 8u, 18u, 22u, 176u };
     uint16_t c_hi   = hud_rgb565(76, 208, 152);
@@ -1273,12 +1391,27 @@ int ow_hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
     int scoreboard_open = 0;
     int chat_open = 0;
     char chat_draft[160];
+    const ow_mis_nav_point *nav;
 
-    if (hud == NULL || sim == NULL || ren == NULL ||
+    if (hud == NULL || sim == NULL || (ren == NULL && hud->software == NULL) ||
         fb_w <= 0 || fb_h <= 0 || fb_w > 8192 || fb_h > 8192) {
         return 0;
     }
 
+    hud->scale_x = hud->scale_y = 1.0f;
+    if (hud->software == NULL && ow_hud_effective_style(hud) == OW_HUD_STYLE_ENHANCED) {
+        const float scale = ow_camera_hud_scale(fb_w, fb_h);
+        const int width = fb_w < 640 ? 640 : (int)lroundf((float)fb_w / scale);
+        const int height = fb_h < 400 ? 400 : (int)lroundf((float)fb_h / scale);
+        hud->scale_x = (float)fb_w / (float)width;
+        hud->scale_y = (float)fb_h / (float)height;
+        fb_w = width;
+        fb_h = height;
+        if (hud->has_camera) {
+            hud->camera.width = width;
+            hud->camera.height = height;
+        }
+    }
     if (hud->fb == NULL || hud->fb_w != fb_w || hud->fb_h != fb_h) {
         free(hud->fb);
         hud->fb = (uint16_t *)calloc((size_t)fb_w * (size_t)fb_h, sizeof(uint16_t));
@@ -1288,7 +1421,14 @@ int ow_hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
     } else {
         memset(hud->fb, 0, (size_t)fb_w * (size_t)fb_h * sizeof(uint16_t));
     }
+    if (hud->software != NULL) {
+        const int rows = !hidden && ow_hud_effective_style(hud) == OW_HUD_STYLE_CLASSIC
+                       ? OW_PANEL_HEIGHT : OW_SCENE_HEIGHT;
+        memcpy(hud->fb + (fb_h - rows) / 2 * fb_w, hud->software->picture,
+               (size_t)OW_SCENE_WIDTH * (size_t)rows * sizeof *hud->fb);
+    }
     hud_take_camera(hud, sim);
+    if (hidden) return 1;
 
     chat_draft[0] = '\0';
     if (shell != NULL) {
@@ -1318,56 +1458,39 @@ int ow_hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
         return 1;
     }
 
-    /* 1. Top-Left Mission & Active Objective Bar */
+    nav = hud_waypoint(sim);
+    /* Mission, next waypoint and time. Keep the clock visible on timed routes. */
     {
-        int32_t bw = (fb_w >= 900) ? 430 : (fb_w - 154);
-        if (bw < 220) bw = 220;
-        hud_draw_quad_alpha(ren, 8.0f, 8.0f, (float)bw, 38.0f, panel_bg);
-        hud_frame(hud->fb, fb_w, fb_h, 8, 8, bw, 38, c_hi, c_lo);
-
-        {
-            int hdg = 0;
-            if (isfinite(sim->player.yaw_deg)) {
-                float ym = fmodf(sim->player.yaw_deg, 360.0f);
-                if (ym < 0.0f) ym += 360.0f;
-                hdg = ((int)ym) % 360;
-            }
-            snprintf(line, sizeof(line), "%s  T:%lu  HDG:%03d",
-                     sim->mission_name[0] ? sim->mission_name : "MISSION",
-                     (unsigned long)sim->tick,
-                     hdg);
+        const int32_t bw = fb_w >= 800 ? 326 : 276;
+        const int32_t cols = (bw - 16) / 8;
+        const char *title = ow_shell_mission_label(sim->mission_name);
+        const long sec = sim->countdown_active ? (long)(sim->countdown_remaining_us / 1000000)
+                                               : (long)(sim->mission_timer.accum_us / 1000000u);
+        int hdg = 0;
+        if (isfinite(sim->player.yaw_deg)) {
+            float ym = fmodf(sim->player.yaw_deg, 360.0f);
+            if (ym < 0.0f) ym += 360.0f;
+            hdg = ((int)ym) % 360;
         }
-        hud_draw_text(hud, 14, 14, line, c_txt, (bw - 12) / 8);
-
-        /* Nearest visible Nav objective */
-        {
-            uint32_t i;
-            int found_nav = 0;
-            for (i = 0u; i < sim->mission.nav_count; i++) {
-                const ow_mis_nav_point *np = &sim->mission.nav_points[i];
-                if ((np->flags & 1u) != 0u) continue;
-                {
-                    float dx = (float)((int64_t)np->world_pos[0] - (int64_t)sim->player.pos[0]);
-                    float dy = (float)((int64_t)np->world_pos[1] - (int64_t)sim->player.pos[1]);
-                    float dist_f = sqrtf(dx * dx + dy * dy) / 32.0f;
-                    int dist_m = (isfinite(dist_f) && dist_f >= 0.0f && dist_f < 1e7f)
-                               ? (int)dist_f : 0;
-                    snprintf(line, sizeof(line), "OBJ: %s (%dm)",
-                             np->label[0] ? np->label : "NAV", dist_m);
-                    found_nav = 1;
-                    break;
-                }
-            }
-            if (!found_nav) {
-                if (sim->countdown_active) {
-                    long sec = (long)(sim->countdown_remaining_us / 1000000);
-                    snprintf(line, sizeof(line), "COUNTDOWN: %02ld:%02ld", sec / 60, sec % 60);
-                } else {
-                    snprintf(line, sizeof(line), "POS (%d,%d,%d)",
-                             (int)sim->player.pos[0], (int)sim->player.pos[1], (int)sim->player.pos[2]);
-                }
-            }
-            hud_draw_text(hud, 14, 29, line, c_gold, (bw - 12) / 8);
+        hud_draw_quad_alpha(hud, ren, 8.0f, 8.0f, (float)bw, 38.0f, panel_bg);
+        hud_frame(hud->fb, fb_w, fb_h, 8, 8, bw, 38, c_hi, c_lo);
+        if (!title) {
+            title = sim->mission.title;
+            if (!title[0] || strlen(title) > (size_t)(cols - 8)) title = sim->mission_name;
+        }
+        hud_draw_text(hud, 16, 15, title[0] ? title : "MISSION", c_txt, cols - 8);
+        snprintf(line, sizeof line, "%02ld:%02ld", sec / 60, sec % 60);
+        hud_draw_text(hud, bw - (int32_t)strlen(line) * 8, 15, line,
+                      sim->countdown_active ? (sec < 30 ? c_red : c_gold) : c_hi, 9);
+        snprintf(line, sizeof line, "HDG %03d", hdg);
+        hud_draw_text(hud, bw - 56, 29, line, c_hi, 7);
+        if (nav) {
+            const int32_t dist = ow_proj_dist_approx(sim->player.pos, nav->world_pos) / 32;
+            snprintf(line, sizeof line, "%.*s  %dm", cols - 18, nav->label[0] ? nav->label : "NAV", (int)dist);
+            hud_draw_text(hud, 16, 29, line, hud_rgb565(96, 226, 255), cols - 8);
+            hud_waypoint_mark(hud, nav);
+        } else {
+            hud_draw_text(hud, 16, 29, sim->countdown_active ? "COUNTDOWN" : "MISSION TIME", c_hi, cols - 8);
         }
     }
 
@@ -1398,7 +1521,7 @@ int ow_hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
         if (jp_w < 0) jp_w = 0;
         if (jp_w > 116) jp_w = 116;
 
-        hud_draw_quad_alpha(ren, (float)px, (float)py, (float)pw, (float)ph, panel_bg);
+        hud_draw_quad_alpha(hud, ren, (float)px, (float)py, (float)pw, (float)ph, panel_bg);
         hud_frame(hud->fb, fb_w, fb_h, px, py, pw, ph, c_hi, c_lo);
 
         snprintf(line, sizeof(line), "SUIT: %s", k_hud_suit_short[suit]);
@@ -1460,14 +1583,13 @@ int ow_hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
         }
     }
 
-    /* 4. Bottom-Right / Center 6-Slot Weapon Bar */
+    /* The selected weapon gets the whole caption row. Its six slots retain the
+     * mission's DPC 6010 icons, backed by text on maps without panel art. */
     {
-        int32_t slot_w = (fb_w >= 900) ? 78 : 66;
-        int32_t bar_w  = slot_w * (int32_t)OW_SIM_MAX_WEAPON_SLOTS + 12;
-        int32_t bx     = fb_w - bar_w - 8;
-        int32_t by     = fb_h - 56;
+        const int32_t slot_w = fb_w < 660 ? (fb_w - 252) / 6 : 68;
+        const int32_t bar_w = slot_w * (int32_t)OW_SIM_MAX_WEAPON_SLOTS + 12;
+        const int32_t bx = fb_w - bar_w - 8, by = fb_h - 86;
         uint32_t s;
-
         int use_legacy_slots = 1;
         for (s = 0u; s < OW_SIM_MAX_WEAPON_SLOTS; s++) {
             if (sim->player.combat.weapon_ids[s] != 0 || sim->player.combat.weapon_ammo[s] != 0) {
@@ -1475,53 +1597,51 @@ int ow_hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
                 break;
             }
         }
-
-        if (bx < 230) bx = 230;
-        hud_draw_quad_alpha(ren, (float)bx, (float)by, (float)bar_w, 48.0f, panel_bg);
-        hud_frame(hud->fb, fb_w, fb_h, bx, by, bar_w, 48, c_hi, c_lo);
-
+        hud_draw_quad_alpha(hud, ren, (float)bx, (float)by, (float)bar_w, 78.0f, panel_bg);
+        hud_frame(hud->fb, fb_w, fb_h, bx, by, bar_w, 78, c_hi, c_lo);
         for (s = 0u; s < OW_SIM_MAX_WEAPON_SLOTS; s++) {
-            int32_t sx = bx + 6 + (int32_t)s * slot_w;
-            int32_t sy = by + 5;
-            int active = ((int32_t)s == sim->player.combat.active_weapon_slot);
+            const int32_t sx = bx + 8 + (int32_t)s * slot_w, sy = by + 19;
+            const int32_t width = slot_w - 4;
+            const int active = ((int32_t)s == sim->player.combat.active_weapon_slot);
+            const int32_t cd = sim->player.combat.weapon_cd_ticks[s];
             int32_t wid = sim->player.combat.weapon_ids[s];
             int32_t ammo = sim->player.combat.weapon_ammo[s];
-            int32_t cd   = sim->player.combat.weapon_cd_ticks[s];
-            const char *wlabel = NULL;
-
+            uint32_t index;
+            const ow_dpc_hud_sprite *icon;
+            const char *caption;
             if (use_legacy_slots) {
-                /* Populate readable legacy defaults only when combat slots are completely uninitialized */
                 static const int32_t k_def_ids[6] = { 0, 1, 2, 5, 7, 17 };
-                wid  = k_def_ids[s];
+                wid = k_def_ids[s];
                 ammo = (s < 4u) ? sim->player.ammo[s] : 0;
             }
+            caption = wid < 0 ? "---" : hud_resolve_weapon_caption(hud, wid);
+            index = (wid >= 0 && wid < 20 ? (uint32_t)wid : 20u) * 2u + (active ? 1u : 0u);
+            icon = &sim->dpc.hud_art.weapons[index];
+            if (active) hud_draw_text(hud, bx + 9, by + 6, caption, c_gold, (bar_w - 18) / 8);
+            hud_frame(hud->fb, fb_w, fb_h, sx, sy, width, 53,
+                      active ? c_gold : c_lo, active ? c_gold : c_lo);
             if (wid < 0) {
-                wlabel = "---";
+                hud_draw_text(hud, sx + (width - 8) / 2, sy + 23, "-", c_lo, 1);
+            } else if (ren && sim->has_dpc && sim->dpc.hud_art.has_weapons && icon->valid && icon->tex_slot >= 0) {
+                hud_sprite_rect(ren, icon, (int32_t)lroundf((float)(sx + (width - 38) / 2) * hud->scale_x),
+                                (int32_t)lroundf((float)(sy + 2) * hud->scale_y),
+                                (int32_t)lroundf(38.0f * hud->scale_x), (int32_t)lroundf(35.0f * hud->scale_y));
             } else {
-                wlabel = hud_resolve_weapon_caption(hud, wid);
+                hud_draw_text(hud, sx + 4, sy + 19, caption, active ? c_gold : c_txt, (width - 8) / 8);
             }
-
-            hud_frame(hud->fb, fb_w, fb_h, sx, sy, slot_w - 4, 38,
-                      active ? c_gold : c_lo, active ? c_gold : c_hi);
-            snprintf(line, sizeof(line), "%u:%s", (unsigned)(s + 1u), wlabel);
-            hud_draw_text(hud, sx + 3, sy + 4, line, active ? c_gold : c_txt, (slot_w - 10) / 8);
-
-            if (wid < 0) {
-                snprintf(line, sizeof(line), "---");
-                hud_draw_text(hud, sx + 3, sy + 18, line, c_lo, (slot_w - 10) / 8);
-            } else {
-                snprintf(line, sizeof(line), "A:%d", (int)ammo);
-                hud_draw_text(hud, sx + 3, sy + 18, line, (ammo > 0) ? c_txt : c_red, (slot_w - 10) / 8);
-            }
-
-            /* Cooldown / pulse regen bar */
-            {
-                int32_t bar_max = slot_w - 10;
-                int32_t fill = (cd > 0) ? (bar_max - (cd * bar_max) / 120) : bar_max;
-                if (fill < 2) fill = 2;
-                if (fill > bar_max) fill = bar_max;
-                hud_fill_rect(hud->fb, fb_w, fb_h, sx + 3, sy + 30, fill, 4,
-                              (cd > 0) ? c_jet : c_hi);
+            snprintf(line, sizeof line, "%u", (unsigned)(s + 1u));
+            hud_draw_text(hud, sx + 3, sy + 4, line, active ? c_gold : c_hi, 1);
+            if (wid >= 0) {
+                const int32_t meter = width - 6;
+                snprintf(line, sizeof line, "%d", (int)ammo);
+                hud_draw_text(hud, sx + (width - (int32_t)strlen(line) * 8) / 2, sy + 39, line,
+                              (ammo > 0) ? c_txt : c_red, (width - 4) / 8);
+                if (cd > 0) {
+                    const int32_t fill = cd >= 120 ? 1 : meter - (cd * meter) / 120;
+                    hud_fill_rect(hud->fb, fb_w, fb_h, sx + 3, sy + 49, fill, 2, c_jet);
+                } else if (active) {
+                    hud_fill_rect(hud->fb, fb_w, fb_h, sx + 3, sy + 49, meter, 2, c_gold);
+                }
             }
         }
     }
@@ -1569,7 +1689,7 @@ int ow_hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
         }
     }
     if (sim->squad_menu) {
-        hud_draw_quad_alpha(ren, 28.0f * (float)fb_w / 640.0f, 50.0f * (float)fb_h / 480.0f, 200.0f,
+        hud_draw_quad_alpha(hud, ren, 28.0f * (float)fb_w / 640.0f, 50.0f * (float)fb_h / 480.0f, 200.0f,
                             126.0f * (float)fb_h / 480.0f, panel_bg);
         hud_squad_menu(hud, sim, c_gold);
     }
@@ -1577,24 +1697,22 @@ int ow_hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
     /* 6. Mission Radio Log & MP Chat Overlay */
     {
         int32_t y_msg = fb_h - 110;
-        if (sim->text_log_count > sim->text_gone) {
-            const char *msg = sim->text_log[sim->text_log_count - 1u];
-            hud_draw_quad_alpha(ren, 8.0f, (float)y_msg, (float)(fb_w - 16), 18.0f, panel_bg);
-            hud_draw_text(hud, 14, y_msg + 5, msg, c_gold, (fb_w - 28) / 8);
-            y_msg -= 22;
-        }
+        int32_t top = sim->mission_result == OW_MISSION_VICTORY || sim->mission_result == OW_MISSION_FAILED ||
+                      sim->mission_result == OW_MISSION_PLAYER_DEAD ? 82 : 52;
         if (shell != NULL) {
             ow_shell_chat_line lines[4];
             uint32_t n = ow_shell_get_chat(shell, lines, 4u);
             uint32_t i;
+            top += (int32_t)n * 13;
             for (i = 0u; i < n; i++) {
                 int32_t cy = 54 + (int32_t)i * 13;
                 snprintf(line, sizeof(line), "%.32s: %.110s", lines[i].sender, lines[i].text);
                 hud_draw_text(hud, 12, cy, line, lines[i].is_system ? c_gold : c_txt, 48);
             }
         }
+        hud_radio(hud, sim, ren, sim->squad_menu ? fb_h - 186 : top);
         if (chat_open) {
-            hud_draw_quad_alpha(ren, 8.0f, (float)y_msg, 360.0f, 18.0f, panel_bg);
+            hud_draw_quad_alpha(hud, ren, 8.0f, (float)y_msg, 360.0f, 18.0f, panel_bg);
             hud_frame(hud->fb, fb_w, fb_h, 8, y_msg, 360, 18, c_gold, c_hi);
             snprintf(line, sizeof(line), "SAY: %.140s_", chat_draft);
             hud_draw_text(hud, 14, y_msg + 5, line, c_gold, 42);
@@ -1604,12 +1722,12 @@ int ow_hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
     /* 7. Mission Complete / Failed Banner */
     if (sim->mission_result == OW_MISSION_VICTORY) {
         int32_t bx = fb_w / 2 - 110;
-        hud_draw_quad_alpha(ren, (float)bx, 50.0f, 220.0f, 26.0f, panel_bg);
+        hud_draw_quad_alpha(hud, ren, (float)bx, 50.0f, 220.0f, 26.0f, panel_bg);
         hud_frame(hud->fb, fb_w, fb_h, bx, 50, 220, 26, c_gold, c_hi);
         hud_draw_text(hud, bx + 28, 59, "MISSION ACCOMPLISHED", c_gold, 22);
     } else if (sim->mission_result == OW_MISSION_FAILED || sim->mission_result == OW_MISSION_PLAYER_DEAD) {
         int32_t bx = fb_w / 2 - 96;
-        hud_draw_quad_alpha(ren, (float)bx, 50.0f, 192.0f, 26.0f, panel_bg);
+        hud_draw_quad_alpha(hud, ren, (float)bx, 50.0f, 192.0f, 26.0f, panel_bg);
         hud_frame(hud->fb, fb_w, fb_h, bx, 50, 192, 26, c_red, c_lo);
         hud_draw_text(hud, bx + 36, 59, "MISSION FAILED", c_red, 16);
     }
@@ -1623,7 +1741,7 @@ int ow_hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
         uint32_t i;
         int32_t row = 0;
 
-        hud_draw_quad_alpha(ren, (float)sx, (float)sy, (float)sw, (float)sh, panel_bg);
+        hud_draw_quad_alpha(hud, ren, (float)sx, (float)sy, (float)sw, (float)sh, panel_bg);
         hud_frame(hud->fb, fb_w, fb_h, sx, sy, sw, sh, c_gold, c_hi);
         snprintf(line, sizeof(line), "SCOREBOARD // BLUE:%d  RED:%d",
                  (int)sim->mp_team_scores[0], (int)sim->mp_team_scores[1]);
@@ -1646,6 +1764,23 @@ int ow_hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
         }
     }
 
-    ow_renderer_upload_2d_rgb565(ren, hud->fb, fb_w, fb_h, fb_w * 2, 1);
+    if (ren != NULL) ow_renderer_upload_2d_rgb565(ren, hud->fb, fb_w, fb_h, fb_w * 2, 1);
     return 1;
+}
+
+int ow_hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
+                  ow_renderer *ren, int fb_w, int fb_h)
+{
+    return hud_render(hud, sim, shell, ren, fb_w, fb_h, 0);
+}
+
+const uint16_t *ow_hud_software(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
+                                const ow_classic *software, int hidden)
+{
+    int ok;
+    if (hud == NULL || software == NULL || software->picture == NULL) return NULL;
+    hud->software = software;
+    ok = hud_render(hud, sim, shell, NULL, OW_SCENE_WIDTH, 480, hidden);
+    hud->software = NULL;
+    return ok ? hud->fb : NULL;
 }

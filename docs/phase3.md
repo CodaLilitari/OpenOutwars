@@ -19,7 +19,7 @@ All Phase 3 core code lives in collision-free directories (`src/vfs/`, `src/plat
 | `src/audio/` | 3C | SDL3 3D software mixer reproducing exact `outwars.exe` QMixer math (`1/2400` position scale, `1/4096` basis, `300.0` min distance, dual rolloff, 20 logical channels + 50-slot voice queue) and what `QMIXER.DLL` does to a sound from beside or behind (`ow_side_filter.c`, [How loud, and from where](reverse-engineering.md#how-loud-and-from-where)), `.gry` & MS-ADPCM/PCM WAV decoder, OGG Vorbis CD music streaming, WAV files that go round and round beside the sounds (`ow_wav_stream.c`), and `<sha256>.wav` sound pack dump/replacement (`ow_sound_pack.c`). |
 | `src/net/` | 3D | Layered `ow_net_transport` vtable: `none`, `loopback` (in-process star topology), `dplay` (DirectPlay GUID/session bridge), and `webrtc` (`libdatachannel` DTLS+SCTP reliable/unreliable DataChannels, LAN UDP beacon + direct-IP HTTP signaling, ICE/STUN/TURN, and HTTP custom `.mis` download with SHA-256 checksum checks). A module that has started `webrtc` stays loaded until the process ends, because libdatachannel's last thread outlives its cleanup. |
 | `cmake/Module3{B,C,D,E}.cmake` | 3B–3E | Modular CMake subsystem definitions and shared/static library packaging (`ow_phase3_static`, `ow_phase3`). |
-| `tests/phase3/` | 3A–3E | 13 CTest suites (`test_vfs`, `test_bridge_abi`, `test_tex_pack`, `test_renderer_gl3`, `test_mik01_scene`, `test_renderer_sdl3gpu`, `test_input`, `test_audio_qmixer`, `test_audio_mixer`, `test_audio_packs_ogg`, `test_audio_wav_stream`, `test_net_transports`, `test_phase3_e2e`). |
+| `tests/phase3/` | 3A–3E | 14 CTest suites (`test_vfs`, `test_bridge_abi`, `test_tex_pack`, `test_movies`, `test_renderer_gl3`, `test_mik01_scene`, `test_renderer_sdl3gpu`, `test_input`, `test_audio_qmixer`, `test_audio_mixer`, `test_audio_packs_ogg`, `test_audio_wav_stream`, `test_net_transports`, `test_phase3_e2e`). |
 
 ---
 
@@ -76,7 +76,7 @@ All defaults are `legacy` (disabled) so unmodified Phase 2 runs keep identical b
 | `OW_CAPTURE_DIR` | Optional diagnostic PNG frame capture output directory (kept outside git tree). |
 | `OW_INPUT_CONFIG` | Path to runtime key/mouse/gamepad rebinding `.ini` file. |
 | `OW_SFX_DUMP_DIR` | Dumps original `.gry`/`.wav` sounds as `<sha256>.wav`. |
-| `OW_SFX_PACK_DIR` | Loads arbitrary sample-rate `<sha256>.wav` HD sound replacements with fallback. |
+| `OW_SFX_PACK_DIR` | Loads `<sha256>.wav` HD sound replacements with fallback. See [format and stream requirements](enhanced.md#inventory-and-playback). |
 | `OW_MUSIC_DIR` | Directory containing `Track02.ogg`..`TrackNN.ogg` CD audio replacements. |
 | `OW_NET_SIGNAL` | Direct-IP signaling address (`host:port`) or signaling URL for `webrtc`. |
 | `OW_ICE_SERVERS` | Comma-separated STUN/TURN URIs for `webrtc` NAT traversal. |

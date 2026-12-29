@@ -121,6 +121,30 @@ class ReplayTracesTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 rt.validate_owtr_text("\n".join(original[:2] + [original[2] + f" | r=0x1 c=2 {more}"] + original[3:]))
 
+    def test_extended_dump_and_opt_in_emulated_recording(self):
+        extra = 'r=0x1 c=2 e=0x3 p=0x4 v=1,0,-2@2147483647,3,-2147483648 s=/12 f=15 m=c*30583;c6-1d010206'
+        lines = SAMPLE_OWTR.splitlines()
+
+        def frame(more):
+            return "\n".join(lines[:2] + [lines[2] + f" | {more}"] + lines[3:])
+
+        native = frame(extra).replace("original_sim=1", "original_sim=0")
+        self.assertEqual(rt.validate_owtr_text(native)["rng_end_ticks"], 1)
+        with self.assertRaises(ValueError):
+            rt.validate_owtr_text(frame(extra))
+        self.assertEqual(rt.validate_owtr_text(frame(extra), emulated=True)["rng_ticks"], 1)
+        lines[1] += " whole=12,-2"
+        self.assertEqual(rt.validate_owtr_text(frame(extra), emulated=True)["header"]["whole"], [12, -2])
+        with self.assertRaises(ValueError):
+            rt.validate_owtr_text(frame("r=0x1"))
+        for suffix in ("v=0,0,1", "v=0@0,0,0,0,0", "v=1,2,3@4,5,2147483648",
+                       "v=1,2,3@4,5,6,7", "m=", "m=c m=c", "m=c s=a", "s=a v=0,0,0@0,0,0",
+                       "v=0,0,0@0,0,0 v=0,0,0@0,0,0", "m=c unknown=x"):
+            with self.assertRaises(ValueError, msg=suffix):
+                rt.validate_owtr_text(frame("r=0x1 " + suffix), emulated=True)
+        with self.assertRaisesRegex(ValueError, "mission"):
+            rt.validate_owtr_text("# change 0:ff\n" + frame(extra), emulated=True)
+
     def test_footer_is_optional_but_must_be_last_and_count_frames(self):
         lines = SAMPLE_OWTR.splitlines()
         self.assertIsNone(rt.validate_owtr_text("\n".join(lines[:-1]))["footer"])
@@ -148,6 +172,20 @@ class ReplayTracesTests(unittest.TestCase):
                     "-0,0,0,0,0,0x0", units + ";64,1,2,3,4,0xf"):
             with self.assertRaises(ValueError, msg=bad):
                 validate(units=bad)
+
+    def test_action_width_is_specific_to_the_writer(self):
+        def action(bits):
+            return SAMPLE_OWTR.replace("33333 0x0", "33333 " + bits, 1)
+
+        light = action(hex(1 << 54))
+        self.assertEqual(rt.validate_owtr_text(light, emulated=True)["tick_count"], 2)
+        self.assertEqual(rt.validate_owtr_text(light.replace("original_sim=1", "original_sim=0"))["tick_count"], 2)
+        with self.assertRaises(ValueError):
+            rt.validate_owtr_text(light)  # the DLL recorder still writes a uint32_t
+        for bad in (action("0x10000000000000000"), light.replace(",50,0xf", ",50,0x100000000"),
+                    light.replace(" 1 0x0 0 |", " 1 0x100000000 0 |")):
+            with self.assertRaises(ValueError):
+                rt.validate_owtr_text(bad, emulated=True)
 
     def test_integer_fields_fit_the_c_replayer(self):
         for old, bad in (("tick_rate=60", "tick_rate=0"), ("seed=0", "seed=4294967296"),
@@ -224,6 +262,37 @@ class ReplayTracesTests(unittest.TestCase):
                     self.assertEqual(rt.main(args), 1)
                     self.assertIn("test.owtr", err.getvalue())
                     self.assertEqual(out.getvalue(), "")
+
+    def test_continuous_preserves_boundaries_and_requires_confirmation(self):
+        lines = SAMPLE_OWTR.splitlines()
+        lines[2] += " | r=0x12"
+        lines[3] += " | r=0x34"
+        text = "\n".join(lines) + "\n"
+        report = dict(mission="Mik01", original_sim=1, ticks_compared=2, matched=True, first_div_tick=-1,
+                      max_pos_err=0.0, max_pos_err_tick=-1)
+        with tempfile.TemporaryDirectory() as d:
+            trace = Path(d) / "test.owtr"
+            trace.write_text(text, encoding="ascii")
+            args = ["--exe", "fake", "--game-dir", d, "--traces-dir", d, "--continuous"]
+            with mock.patch("subprocess.run") as run, mock.patch("sys.stdout", new_callable=io.StringIO) as out, \
+                 mock.patch("sys.stderr", new_callable=io.StringIO):
+                run.return_value = mock.Mock(returncode=0, stderr="", stdout=json.dumps(report))
+                self.assertEqual(rt.main(args), 1)  # a binary ignoring the request cannot establish continuity
+                report["frame_rng"] = dict(continuous=True, synchronized_ticks=1, compared=1, alike=1, first_div=-1)
+                run.return_value.stdout = json.dumps(report)
+                self.assertEqual(rt.main(args), 0)
+                self.assertIn("--trace-continuous", run.call_args.args[0])
+                self.assertIn(str(trace), run.call_args.args[0])
+                self.assertIn("1/1", out.getvalue())
+                del report["frame_rng"]["alike"]
+                run.return_value.stdout = json.dumps(report)
+                self.assertEqual(rt.main(args), 1)
+                report["frame_rng"]["alike"] = 1
+                report["frame_rng"]["synchronized_ticks"] = 2
+                run.return_value.stdout = json.dumps(report)
+                self.assertEqual(rt.main(args), 1)
+                with self.assertRaises(SystemExit):
+                    rt.main(args + ["--free-run"])
 
     def test_free_run_leaves_out_only_the_tick_states(self):
         lines = SAMPLE_OWTR.replace("driver=1", "driver=1 rng_at_load=0x5").splitlines()

@@ -18,6 +18,7 @@ struct ow_wav_stream {
     size_t           piece;   /* the bytes that are decoded at a time */
     uint32_t         frames;  /* how many frames it has, */
     uint32_t         left;    /* and how many of them are still to come */
+    int              direct_pcm;
     int              loops;
     int              over;    /* there is nothing more to put in */
     SDL_AudioStream *turns;   /* into the other rate and two sides */
@@ -62,7 +63,11 @@ int ow_wav_stream_open(ow_wav_stream **out, uint8_t *bytes, size_t size, uint32_
     s->left  = s->frames;
     s->piece = (size_t)((STREAM_FRAMES + in_block - 1u) / in_block) * s->format.block_align;
     memset(&from, 0, sizeof from);
-    from.format   = SDL_AUDIO_S16;
+    /* HD streams are already interleaved PCM16. Feeding them directly
+     * avoids a decode allocation in each 1024-frame mixer callback. */
+    s->direct_pcm = s->format.format_tag == 1u && s->format.bits_per_sample == 16u &&
+                    s->format.block_align == s->format.channels * 2u;
+    from.format   = s->direct_pcm ? SDL_AUDIO_S16LE : SDL_AUDIO_S16;
     from.channels = (int)s->format.channels;
     from.freq     = (int)s->format.sample_rate;
     to          = from;
@@ -92,6 +97,15 @@ static int stream_goes_on(ow_wav_stream *s)
         s->left = s->frames;
     }
     n = s->size - s->at < s->piece ? s->size - s->at : s->piece;
+    if (s->direct_pcm) {
+        uint32_t frames = (uint32_t)(n / s->format.block_align);
+        if (frames > s->left) frames = s->left;
+        if (!frames || !SDL_PutAudioStreamData(s->turns, s->data + s->at,
+                                               (int)(frames * s->format.block_align))) return 0;
+        s->at += n;
+        s->left -= frames;
+        return 1;
+    }
     memset(&pcm, 0, sizeof pcm);
     if (ow_wave_decode_raw_pcm16(&s->format, s->data + s->at, n, &pcm) != 0) return 0;
     if (pcm.frame_count > s->left) pcm.frame_count = s->left;

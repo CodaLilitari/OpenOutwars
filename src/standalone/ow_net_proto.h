@@ -116,7 +116,8 @@ typedef struct ow_msg_player_snap {
     int16_t armor;
     int16_t jet_fuel;
     uint8_t active_weapon;
-    uint8_t state_bits;    /* bit0=grounded, bit1=glider, bit2=cloak, bit3=shield */
+    uint8_t state_bits;    /* bits 0..3 grounded, glider, cloak, shield. High nibble:
+                            * 0 unknown, 1..14 motion 0..13, 15 motion 11 with jets. */
     int16_t score;
     int16_t kills;
     int16_t deaths;

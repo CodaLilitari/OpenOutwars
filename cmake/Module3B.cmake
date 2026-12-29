@@ -8,13 +8,34 @@ if(OW_ENABLE_RENDERER)
     endif()
 
     # Optional FFmpeg dev libraries for IV50 Indeo 5 AVI movie decoding.
+    set(OW_FFMPEG_ROOT "" CACHE PATH "FFmpeg SDK prefix with include/ and lib/ (optional)")
     set(OW_HAVE_FFMPEG 0)
-    find_package(PkgConfig QUIET)
-    if(PkgConfig_FOUND)
-        pkg_check_modules(OW_FFMPEG QUIET IMPORTED_TARGET
-            libavformat libavcodec libavutil libswscale)
-        if(TARGET PkgConfig::OW_FFMPEG)
-            set(OW_HAVE_FFMPEG 1)
+    if(OW_FFMPEG_ROOT)
+        # Support native SDKs without pkg-config. Do not silently mix headers
+        # or import libraries from a second installation.
+        add_library(ow_ffmpeg INTERFACE)
+        target_include_directories(ow_ffmpeg SYSTEM INTERFACE "${OW_FFMPEG_ROOT}/include")
+        foreach(component IN ITEMS avformat avcodec swscale avutil)
+            if(NOT EXISTS "${OW_FFMPEG_ROOT}/include/lib${component}/${component}.h")
+                message(FATAL_ERROR "Missing ${component} headers under OW_FFMPEG_ROOT")
+            endif()
+            unset(_ow_ffmpeg_lib CACHE)
+            find_library(_ow_ffmpeg_lib NAMES ${component}
+                PATHS "${OW_FFMPEG_ROOT}/lib" NO_DEFAULT_PATH REQUIRED)
+            target_link_libraries(ow_ffmpeg INTERFACE "${_ow_ffmpeg_lib}")
+        endforeach()
+        unset(_ow_ffmpeg_lib CACHE)
+        set(OW_FFMPEG_TARGET ow_ffmpeg)
+        set(OW_HAVE_FFMPEG 1)
+    else()
+        find_package(PkgConfig QUIET)
+        if(PkgConfig_FOUND)
+            pkg_check_modules(OW_FFMPEG QUIET IMPORTED_TARGET
+                libavformat libavcodec libavutil libswscale)
+            if(TARGET PkgConfig::OW_FFMPEG)
+                set(OW_FFMPEG_TARGET PkgConfig::OW_FFMPEG)
+                set(OW_HAVE_FFMPEG 1)
+            endif()
         endif()
     endif()
 
@@ -213,7 +234,7 @@ if(OW_ENABLE_RENDERER)
     endif()
     if(OW_HAVE_FFMPEG)
         target_compile_definitions(ow_renderer PUBLIC OW_HAVE_FFMPEG=1)
-        target_link_libraries(ow_renderer PRIVATE PkgConfig::OW_FFMPEG)
+        target_link_libraries(ow_renderer PRIVATE ${OW_FFMPEG_TARGET})
     else()
         target_compile_definitions(ow_renderer PUBLIC OW_HAVE_FFMPEG=0)
     endif()
@@ -224,6 +245,11 @@ if(OW_ENABLE_RENDERER)
         )
         target_link_libraries(test_tex_pack PRIVATE ow_renderer ow_warnings)
         add_test(NAME phase3_tex_pack COMMAND test_tex_pack)
+
+        add_executable(test_movies tests/phase3/test_movies.c)
+        target_link_libraries(test_movies PRIVATE ow_renderer ow_warnings)
+        add_test(NAME phase3_movies COMMAND test_movies)
+        set_tests_properties(phase3_movies PROPERTIES SKIP_RETURN_CODE 77)
 
         add_executable(test_renderer_gl3
             tests/phase3/test_renderer_gl3.c
@@ -270,6 +296,7 @@ if(OW_ENABLE_RENDERER)
 
         set_tests_properties(
             phase3_renderer_gl3
+            phase3_movies
             phase3_mik01_scene
             phase3_renderer_sdl3gpu
             PROPERTIES ENVIRONMENT "${_ow_3b_env}"

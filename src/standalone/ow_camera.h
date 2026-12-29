@@ -88,6 +88,16 @@ static inline void ow_camera_lens(ow_camera *cam, int32_t width, int32_t height,
     cam->height = height;
 }
 
+/* Preserve 800 by 480 logical pixels when growing the instruments.
+ * Use 1.5x at 720p and integer multiples once 2x fits. */
+static inline float ow_camera_hud_scale(int32_t width, int32_t height)
+{
+    const int by_width = width / 800, by_height = height / 480;
+    const int scale = by_width < by_height ? by_width : by_height;
+    if (scale >= 2) return (float)scale;
+    return width >= 1200 && height >= 720 ? 1.5f : 1.0f;
+}
+
 /* Where a point is on the screen, in pixels. Returns how far ahead of the
  * camera it is. One behind it, with less than 0, is where it would be as far
  * ahead (hud_reticle, 0x4ADB58). */

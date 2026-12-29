@@ -81,31 +81,15 @@ static inline double ow_detail_range_scale(uint32_t detail_level)
     return 1.0;
 }
 
-/* Exact 0x4CDF84 nearest-ties-to-even rounding used by 0x46D7A8/0x46D844
- * (src/hook/world.c:559-571) before storing clip_range via 0x4D4DEC. */
-static inline int32_t ow_detail_iround_even(float f)
+/* 0x46D82C and 0x46D8C2 call 0x4CDF84. It selects chop for FRNDINT
+ * and restores the control word before the integer store. Keep the scaled
+ * value in double until the conversion, as for FILD followed by FMUL. */
+static inline int32_t ow_detail_truncate(double value)
 {
-    double d = (double)f;
-    int64_t whole;
-    /* The ranges come from a .MIS file: keep the casts below defined. */
-    if (!isfinite(d)) {
-        return 0;
-    }
-    if (d >= 2147483647.0) {
-        return INT32_MAX;
-    }
-    if (d <= -2147483648.0) {
-        return INT32_MIN;
-    }
-    whole = (int64_t)d;
-    double fl = (d < 0.0 && (double)whole != d) ? (double)(whole - 1) : (double)whole;
-    double frac = d - fl;
-    if (frac > 0.5) {
-        fl += 1.0;
-    } else if (frac == 0.5 && (((int64_t)fl) & 1) != 0) {
-        fl += 1.0;
-    }
-    return (int32_t)fl;
+    if (!isfinite(value)) return 0;
+    if (value >= 2147483647.0) return INT32_MAX;
+    if (value <= -2147483648.0) return INT32_MIN;
+    return (int32_t)value;
 }
 
 /* Populate ow_p3_atmosphere from .MIS atmosphere fields using the exact
@@ -165,7 +149,7 @@ static inline void ow_atmosphere_build(ow_p3_atmosphere *out,
                     ? (float)((double)raw_fog_range * scale)
                     : raw_fog_range;
     out->clip_range = (detail_level < (uint32_t)OW_DETAIL_HIGH)
-                    ? (float)ow_detail_iround_even((float)((double)raw_clip_range * scale))
+                    ? (float)ow_detail_truncate((double)raw_clip_range * scale)
                     : raw_clip_range;
     if (out->clip_range < 1.0f) {
         out->clip_range = 1.0f;
@@ -184,7 +168,7 @@ static inline void ow_atmosphere_build(ow_p3_atmosphere *out,
 /* Build ow_p3_atmosphere directly from .MIS integer file units (matching
  * 0x46D7A8/0x46D844/0x46D8D8 in src/hook/world.c:714-728):
  *   1. Scale integer fog_range and clip_range in file units by 0.5 / 0.75 / 1.0
- *   2. Round scaled clip_range to integer via 0x4CDF84 ties-to-even (0x4D4DEC)
+ *   2. Truncate scaled clip_range in file units via 0x4CDF84, then set it via 0x4D4DEC
  *   3. Shift into root world units (* 2^root_shift, i.e. * 32 for shift-5 worlds) */
 static inline void ow_atmosphere_build_mis(ow_p3_atmosphere *out,
                                            uint32_t mis_fog_on,
@@ -231,7 +215,7 @@ static inline void ow_atmosphere_build_mis(ow_p3_atmosphere *out,
 
     if (detail_level < (uint32_t)OW_DETAIL_HIGH) {
         fog_file  = (float)((double)raw_fog_range_file * scale);
-        clip_file = (float)ow_detail_iround_even((float)((double)raw_clip_range_file * scale));
+        clip_file = (float)ow_detail_truncate((double)raw_clip_range_file * scale);
     } else {
         fog_file  = (float)raw_fog_range_file;
         clip_file = (float)raw_clip_range_file;

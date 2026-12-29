@@ -94,6 +94,7 @@ static void test_shaders_gl33_and_es30(void)
                 pipe = popen(cmd, "w");
                 OW_ASSERT(pipe != NULL);
                 fputs(OW_GLSL_PREAMBLE_GL33, pipe);
+                if (stages[si].body == OW_GLSL_SCENE_FRAG_BODY) fputs(OW_GLSL_FOOTPRINT, pipe);
                 fputs(stages[si].body, pipe);
                 rc = pclose(pipe);
                 OW_ASSERT_EQ_INT(rc, 0);

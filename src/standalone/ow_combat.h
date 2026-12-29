@@ -32,7 +32,7 @@ extern "C" {
 
 #define OW_COMBAT_WEAPON_COUNT       40u
 #define OW_COMBAT_PLAYER_WEAPONS     20u
-#define OW_COMBAT_SUIT_COUNT         5u
+#define OW_COMBAT_SUIT_COUNT         OW_SIM_SUIT_CLASSES
 #define OW_COMBAT_MAX_NAPALM         16u    /* 0x64A60C */
 
 #define OW_COMBAT_TICKS_PER_SEC      60u
@@ -179,6 +179,7 @@ typedef struct ow_napalm_pool {
     int32_t pos[3];
     int32_t radius;
     float   time;       /* left to burn, in 60ths of a second */
+    int32_t flames;     /* +0x18: the cloud that shows it and one more (ow_effects.h), or 0 */
 } ow_napalm_pool;
 
 typedef struct ow_combat_state {
@@ -200,6 +201,9 @@ typedef struct ow_combat_state {
 
 /* Lookup static specs (clamped / NULL if out of range). */
 const ow_weapon_spec *ow_weapon_get(int id);
+/* Translate one .MIS weapon mount and its local index to the installed weapon.
+ * The two shoulders are 0/1, hips 2/3, rifle 4. -1 for absent or invalid. */
+int32_t ow_combat_mount_weapon(int suit, int mount, int32_t index);
 /* Three selectable escort slots, in order of preference (0x412BAB). */
 void ow_combat_escort_loadout(int suit, const int32_t weapons[5], int32_t slots[3]);
 const ow_suit_spec   *ow_suit_get(int cls);
@@ -273,6 +277,9 @@ void ow_combat_mp_rules_step(ow_sim *sim, uint32_t dt_ms);
 
 /* Force respawn of a dead player slot at a valid spawn point. */
 void ow_combat_respawn_player(ow_sim *sim, int player_slot);
+
+/* Same reset with an authoritative spawn point, including on a client. */
+void ow_combat_respawn_at(ow_sim *sim, int player_slot, const int32_t spawn_pos[3]);
 
 /* Whether somebody at pos stands in a fire (burn_zone_check, 0x433A14), and
  * who threw it. Every update costs him a point: a player at the end of his own

@@ -691,7 +691,13 @@ static void test_squad_ends(void)
     }
 }
 
-static int32_t g_events;
+static int32_t g_events, g_last_target;
+
+static void on_target(void *user, int32_t index)
+{
+    (void)user;
+    g_last_target = index;
+}
 
 static void on_hit(void *user, int32_t lost)
 {
@@ -711,7 +717,7 @@ static void test_squad_hits(void)
     int i;
     for (r = 0; r < sizeof k_hits / sizeof k_hits[0]; r++) {
         ow_ua_squad *sq = &g_ua.squads[0];
-        const ow_ua_witness told = {on_hit, on_death, sq};
+        const ow_ua_witness told = {on_hit, on_death, sq, NULL};
         const int32_t armor = ow_units_core_stats_get((uint16_t)k_hits[r].type).armor;
         uint32_t seed = 99u, from = 0u;
         CHECK(ow_ua_member_hits(k_hits[r].type), "its members are hit one by one");
@@ -732,12 +738,18 @@ static void test_squad_hits(void)
     for (r = 0; r < 3u; r++) {
         static const int32_t type[3] = {1030, 1060, 100}, lift[3] = {160, 0, 0};
         const ow_ua_squad *sq = &g_ua.squads[0];
-        const ow_ua_witness told = {on_hit, on_death, &g_ua.squads[0]};
+        const ow_ua_witness told = {on_hit, on_death, &g_ua.squads[0], on_target};
         uint32_t seed = 1u;
         squad_in_sight(type[r], 1, 0);
+        g_last_target = -1;
         g_events = 0;
         CHECK(ow_ua_member_damage(&g_ua, 0, 0, 21, 1, 1, 1, &seed, &told) == 0 && g_events == 0 && sq->living == 1 &&
               (sq->m[0].hy.pos[2] - k_home[2]) / 160 * 160 == lift[r], "invulnerable");
+        CHECK(g_last_target == sq->first_actor && g_last_target >= 0, "the HUD sees a hit before immunity");
+        g_ua.squads[0].escort = 1;
+        g_last_target = -1;
+        (void)ow_ua_member_damage(&g_ua, 0, 0, 21, 1, 1, 1, &seed, &told);
+        CHECK(g_last_target == -1, "escort hits do not add a target bar");
     }
 }
 
@@ -1276,6 +1288,65 @@ static void test_ground_member_floor(void)
         (void)ow_ua_tick(&g_ua, 0, NULL, NULL, SCALE, &w, &seed, result, NULL);
         CHECK(!w.hp_lost, "the death is counted only once");
     }
+}
+
+/* Who dies in a fire has had his marker on the radar before (0x453E0F, 0x453E16) */
+typedef struct burn_log {
+    int32_t what[8]; /* the member for a marker, 10 more for the fire */
+    int32_t signature;
+    int count;
+} burn_log;
+
+static void burn_marker(ow_hy_world *w, const int32_t pos[3], int32_t signature, int32_t side)
+{
+    burn_log *log = (burn_log *)w->event_user;
+    (void)pos;
+    (void)side;
+    log->what[log->count++] = w->member;
+    log->signature = signature;
+}
+
+static int32_t burn_second(ow_hy_world *w)
+{
+    burn_log *log = (burn_log *)w->event_user;
+    ow_ua_member *mb = &g_ua.squads[0].m[w->member];
+    const int32_t hp = mb->lab.hp;
+    log->what[log->count++] = 10 + w->member;
+    if (w->member != 1) return 0;
+    w->die(w->die_user);
+    return hp;
+}
+
+static void test_who_burns(void)
+{
+    static ow_mis_mission mis;
+    static const int32_t pos[3] = {400, 500, 96};
+    static const int16_t angles[3] = {0};
+    const ow_ua_member *other = &g_ua.squads[0].m[1];
+    burn_log log = {{0}, 0, 0};
+    ow_hy_world w = {0};
+    uint32_t seed = 12;
+    mis.unit_count = 1;
+    mis.units[0].squad_size = 2;
+    mis.units[0].side = 1;
+    mis.units[0].flags = 1;
+    mis.units[0].type_id = 1020;
+    (void)ow_ua_build(&g_ua, &mis, 0, &seed);
+    CHECK(ow_ua_materialize(&g_ua, 0, pos, angles), "attach both laborers");
+    w.order.command = OW_ORD_HOLD;
+    w.order.target = 5;
+    w.dt_ticks = 2;
+    w.event_user = &log;
+    w.radar = burn_marker;
+    w.burns = burn_second;
+    CHECK(ow_ua_tick(&g_ua, 0, NULL, NULL, SCALE, &w, &seed, NULL, NULL), "one of them is left");
+    CHECK(log.count == 4 && log.what[0] == 0 && log.what[1] == 10 && log.what[2] == 1 && log.what[3] == 11,
+          "each has his marker, and then the fire");
+    CHECK(log.signature >= 200 && !other->alive && !other->signature && !w.hp_lost,
+          "the second was seen when he died, and what it cost has been told");
+    log.count = 0;
+    (void)ow_ua_tick(&g_ua, 0, NULL, NULL, SCALE, &w, &seed, NULL, NULL);
+    CHECK(log.count == 2 && log.what[0] == 0 && log.what[1] == 10, "a dead one has none");
 }
 
 static void test_missile_hold(void)
@@ -2043,6 +2114,7 @@ int main(void)
     test_route_members();
     test_flight_steering();
     test_glider_pursuit();
+    test_who_burns();
     test_missile_hold();
     test_lod_select();
     test_traces_lod();

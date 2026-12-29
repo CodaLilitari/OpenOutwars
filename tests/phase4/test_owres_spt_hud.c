@@ -1027,14 +1027,28 @@ static void test_real_gog_classic_spt_navigation(void)
     OW_ASSERT(strstr(jbuf, "\"spt_active\":true") != NULL);
     OW_ASSERT(strstr(jbuf, "\"spt_script\":\"shelldb/solo.spt\"") != NULL);
 
-    /* Enter on solo.spt default focus (100) -> BRIEFING (BRIEFING.SPT) */
+    /* Solo button 100 now resumes a saved pilot. A fresh pilot enters
+     * training without a briefing. Visit New Game without writing a slot,
+     * then use Instant Action for a guaranteed briefing and armory. */
+    send_key(sh, game, OW_DIK_DOWN);
+    send_key(sh, game, OW_DIK_RETURN);
+    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_ENLIST);
+    send_key(sh, game, OW_DIK_ESCAPE);
+    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_CAMPAIGN);
+    send_key(sh, game, OW_DIK_ESCAPE);
+    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_MAIN_MENU);
+    send_key(sh, game, OW_DIK_DOWN);
+    send_key(sh, game, OW_DIK_RETURN);
+    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_SKIRMISH);
     send_key(sh, game, OW_DIK_RETURN);
     OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_BRIEFING);
     OW_ASSERT(ow_shell_serialize_state_json(sh, jbuf, sizeof(jbuf)) > 0);
     OW_ASSERT(strstr(jbuf, "\"spt_active\":true") != NULL);
     OW_ASSERT(strstr(jbuf, "\"spt_script\":\"shelldb/BRIEFING.SPT\"") != NULL);
 
-    /* Enter on BRIEFING.SPT default focus (100) -> launches mission into IN_GAME */
+    /* BRIEFING.SPT button 100 offers the kit before deployment. */
+    send_key(sh, game, OW_DIK_RETURN);
+    OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_LOADOUT);
     send_key(sh, game, OW_DIK_RETURN);
     OW_ASSERT_EQ_INT((int)ow_shell_get_screen(sh), (int)OW_SHELL_IN_GAME);
     OW_ASSERT_EQ_INT(ow_game_sim_const(game)->loaded, 1);
@@ -1068,7 +1082,7 @@ static void test_real_gog_classic_spt_navigation(void)
     OW_ASSERT(strstr(jbuf, "\"spt_active\":true") != NULL);
 
     ow_game_destroy(game);
-    printf("  PASS GOG classic .SPT menu navigation (MAIN -> solo -> BRIEFING -> IN_GAME, OPTIONS, Enhanced toggle)\n");
+    printf("  PASS GOG classic .SPT menu navigation (MAIN, solo, IA -> BRIEFING -> LOADOUT -> IN_GAME, OPTIONS, Enhanced toggle)\n");
 }
 
 /* ---------------------------------------------------------------------------

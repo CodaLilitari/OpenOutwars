@@ -1069,6 +1069,12 @@ static void test_campaign_cmp_saves_and_briefings(void)
     wr_le32(cmp_buf + 0x0D4u, 0u); /* params[4] tech = 0 */
     wr_le32(cmp_buf + 0x0D8u, 0u); /* params[5] wingmen = 0 */
     memcpy(cmp_buf + 0x0DCu, "mikhal01.avi", 12u);
+    cmp_buf[0x11Cu] = 7u;
+    memset(cmp_buf + 0x11Du, 'b', 64u);
+    cmp_buf[0x15Du] = 8u;
+    memcpy(cmp_buf + 0x15Eu, "other.avi", 9u);
+    cmp_buf[0x19Eu] = 9u;
+    cmp_buf[0x19Fu] = 123u;
 
     /* Record 1: oasis1 (disc 1, tech 1, wingmen 0) */
     memcpy(cmp_buf + OW_CMP_RECORD_BYTES + 0x000u, "oasis1", 6u);
@@ -1087,6 +1093,17 @@ static void test_campaign_cmp_saves_and_briefings(void)
     OW_ASSERT_EQ_U32(cmp.count, 3u);
     OW_ASSERT_STREQ(cmp.records[0].mission_name, "mik01");
     OW_ASSERT_STREQ(cmp.records[0].movies[0], "mikhal01.avi");
+    OW_ASSERT_EQ_INT(cmp.records[0].movies[0][64], 7);
+    OW_ASSERT_EQ_INT((int)strlen(cmp.records[0].movies[1]), 63);
+    OW_ASSERT_EQ_INT(cmp.records[0].movies[1][64], 8);
+    OW_ASSERT_STREQ(cmp.records[0].movies[2], "other.avi");
+    OW_ASSERT_EQ_INT(cmp.records[0].movies[2][64], 9);
+    OW_ASSERT_EQ_INT(cmp.records[0].pad_byte, 123);
+    OW_ASSERT_EQ_INT(ow_cmp_movie_stage(&cmp.records[0], 1), OW_CMP_LOSS);
+    OW_ASSERT_EQ_INT(ow_cmp_movie_stage(&cmp.records[0], 3), OW_CMP_NO_MOVIE);
+    OW_ASSERT_EQ_INT(ow_cmp_movie_stage(NULL, 0), OW_CMP_NO_MOVIE);
+    cmp.records[0].movies[0][64] = 99;
+    OW_ASSERT_EQ_INT(ow_cmp_movie_stage(&cmp.records[0], 0), OW_CMP_NO_MOVIE);
     OW_ASSERT_EQ_INT(cmp.records[2].params[4], 2);
     OW_ASSERT_EQ_INT(cmp.records[2].params[5], 2);
 
@@ -1113,12 +1130,15 @@ static void test_campaign_cmp_saves_and_briefings(void)
     OW_ASSERT_EQ_U32(s1.completed_mask, 1u);
     OW_ASSERT_EQ_INT(s1.mission_scores[0], 1500);
 
+    s1.custom_loadout = 1;
     OW_ASSERT_EQ_INT(ow_campaign_advance_on_victory(&s1, &cmp, 1u, 2250), 2);
+    OW_ASSERT_EQ_INT(s1.custom_loadout, 0);
     OW_ASSERT_EQ_U32(s1.current_mission, 2u);
     OW_ASSERT_EQ_U32(s1.unlocked_tech, 2u);
     OW_ASSERT_EQ_U32(s1.completed_mask, 3u);
     s1.suit_class = 3;
     s1.gender     = 1;
+    s1.custom_loadout = 1;
     s1.weapons[0] = 0; s1.weapons[1] = 17; s1.weapons[2] = 3; s1.weapons[3] = 2; s1.weapons[4] = 9;
     s1.squadmates[0] = 2; s1.squadmates[1] = 4; s1.squadmates[2] = -1;
     s1.difficulty = 2;
@@ -1133,6 +1153,7 @@ static void test_campaign_cmp_saves_and_briefings(void)
     OW_ASSERT_EQ_U32(s2.unlocked_tech, 2u);
     OW_ASSERT_EQ_INT(s2.suit_class, 3);
     OW_ASSERT_EQ_INT(s2.gender, 1);
+    OW_ASSERT_EQ_INT(s2.custom_loadout, 1);
     OW_ASSERT_EQ_INT(s2.weapons[1], 17);
     OW_ASSERT_EQ_INT(s2.squadmates[1], 4);
     OW_ASSERT_EQ_INT(s2.difficulty, 2);
@@ -1973,12 +1994,15 @@ static void verify_one_real_mission(ow_game *game, const char *name,
         OW_ASSERT(sim->player.vel[2] > -1500.0f);
 
         if (sim->mission.mission_start == 2) {
-            /* He comes in on his wings (0x482FA4, 0x42EB52, 0x42EDAC). In ANUB03 and
-             * DEAD03 he is still in the air now. Elsewhere he comes to the ground, and
-             * lands, or glances off and flies on, as his squadmates have pushed him. */
-            OW_ASSERT(sim->player.combat.glider_active || sim->player.grounded);
-            if (str_eq_ci(name, "ANUB03") || str_eq_ci(name, "DEAD03"))
+            /* Glider start (0x482FA4, 0x42EB52, 0x42EDAC). At seed 42 only
+             * three of the six glider starts are still in flight at 900. */
+            if (str_eq_ci(name, "ANUB03") || str_eq_ci(name, "DEAD03") || str_eq_ci(name, "rag05")) {
                 OW_ASSERT_EQ_INT(sim->player.combat.glider_active, 1);
+                OW_ASSERT_EQ_INT(sim->player.grounded, 0);
+            } else {
+                OW_ASSERT_EQ_INT(sim->player.combat.glider_active, 0);
+                OW_ASSERT_EQ_INT(sim->player.grounded, 1);
+            }
             OW_ASSERT(sim->player.hp > 0);
             OW_ASSERT_EQ_INT(sim->mission_result, OW_MISSION_RUNNING);
         } else if (str_eq_ci(name, "Dead04")) {
@@ -1989,12 +2013,11 @@ static void verify_one_real_mission(ow_game *game, const char *name,
             /* "3 npc free-for-all": three marines who shoot at whomever they
              * see, and a player who stands still does not last. */
             OW_ASSERT(sim->player.hp <= 0);
-            OW_ASSERT(sim->mission_result != OW_MISSION_RUNNING);
+            OW_ASSERT_EQ_INT(sim->player.grounded, 1);
+            OW_ASSERT_EQ_INT(sim->mission_result, OW_MISSION_PLAYER_DEAD);
         } else {
-            /* All other 33 retail missions (including Jug01, oasis6, rag02, ANUB05 —
-             * verified alive & running at 900f against real outwars.exe Item 4 traces —
-             * plus Dead01, Dead02, JUG02, jug03, OASIS2, oasis7, RAG04, rag05, Rag06,
-             * and all 11 MP maps) must be grounded, alive, and running at frame 900! */
+            /* The remaining retail starts, including Jug01, oasis6, rag02
+             * and ANUB05, must be grounded, alive and still running. */
             OW_ASSERT_EQ_INT(sim->player.grounded, 1);
             OW_ASSERT(sim->player.hp > 0);
             OW_ASSERT_EQ_INT(sim->mission_result, OW_MISSION_RUNNING);
@@ -2051,6 +2074,35 @@ static void test_real_gog_campaign_and_all_40_missions(void)
     OW_ASSERT_STREQ(cmp.records[21].movies[1], "jug03_b.avi");
     OW_ASSERT_STREQ(cmp.records[25].mission_name, "dead04");
     OW_ASSERT_EQ_INT(cmp.records[25].params[4], 4);
+    {
+        /* Scene stage is the final byte of each movie slot. Unused slots
+         * and the last record byte do not schedule any movie. */
+        static const uint8_t stages[26][3] = {
+            {7}, {2}, {0}, {0}, {5}, {0}, {0}, {7},
+            {2}, {0}, {0}, {0}, {7}, {5}, {0}, {0}, {0}, {0}, {7},
+            {5}, {0}, {7, 8}, {2, 8}, {0}, {0}, {6, 8}
+        };
+        for (i = 0u; i < cmp.count; i++) {
+            static const uint8_t mates[26] = {
+                0,0,0,0,1,1,1,0,1,2,1,1,0,0,1,2,0,1,0,0,1,1,0,0,0,0
+            };
+            const ow_cmp_record *rec = &cmp.records[i];
+            ow_cmp_armory armory = ow_cmp_armory_limits(rec);
+            OW_ASSERT_EQ_INT(armory.wingmen, mates[i]);
+            OW_ASSERT_EQ_INT(rec->params[2] != 0, i != 0 && i != 14 && i != 21 && i != 25);
+            if (rec->params[2]) {
+                OW_ASSERT_EQ_INT(armory.top_suit, i < 13 ? 2 : i < 19 ? 3 : 4);
+                OW_ASSERT_EQ_INT(armory.shoulders, i < 8 ? 3 : i < 13 ? 4 : i < 19 ? 6 : 7);
+                OW_ASSERT_EQ_INT(armory.mines, i < 13 ? 2 : 3);
+                OW_ASSERT_EQ_INT(armory.rifles, i < 8 ? 1 : i < 13 ? 2 : i < 19 ? 3 : 4);
+            }
+            for (uint32_t m = 0u; m < OW_CMP_MOVIE_SLOTS; ++m) {
+                OW_ASSERT_EQ_INT(rec->movies[m][64], stages[i][m]);
+                OW_ASSERT_EQ_INT(ow_cmp_movie_stage(rec, m), stages[i][m]);
+                OW_ASSERT_EQ_INT(rec->movies[m][0] != 0, stages[i][m] != 0);
+            }
+        }
+    }
 
     /* Load undef*.txt reference strings to ensure every SP mission loads authentic text */
     OW_ASSERT_EQ_INT(ow_campaign_load_briefing(vfs, "undef", OW_BRIEF_MISSION, undef_txt[0], sizeof(undef_txt[0])), 0);
@@ -2066,6 +2118,11 @@ static void test_real_gog_campaign_and_all_40_missions(void)
             OW_ASSERT_EQ_INT(ow_campaign_load_briefing(vfs, stem, kind, btxt, sizeof(btxt)), 0);
             OW_ASSERT(strlen(btxt) > 10u);
             OW_ASSERT(strcmp(btxt, undef_txt[kind]) != 0);
+        }
+        for (kind = OW_BRIEF_WON_OBJECTIVES; kind <= OW_BRIEF_LOST_OBJECTIVES; ++kind) {
+            char report[4096];
+            OW_ASSERT_EQ_INT(ow_campaign_load_briefing(vfs, stem, kind, report, sizeof report), 0);
+            OW_ASSERT(report[0] != 0);
         }
     }
     ow_vfs_unmount(vfs);

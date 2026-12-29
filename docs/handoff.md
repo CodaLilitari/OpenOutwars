@@ -5,6 +5,46 @@ what does not work yet, what to pick up next, and how to get set up. Read
 [AGENTS.md](../AGENTS.md) first for contribution rules, address conventions,
 and the no-game-files policy.
 
+**29 December 2026** · Coda's work of 26 and 27 December, checked on Linux and
+brought together for `main` (`red/coda-1227`, by Red).
+
+- **What is new** beside [the entry below](#handoff). The solo campaign goes from
+  the menus to its end, with saved pilots, both armories, title cards, briefings that
+  talk and, with FFmpeg, the original's movies ([campaign.md](campaign.md)). Keys and
+  the mouse alone win all 27 missions. Enhanced draws the same scene as Classic:
+  Software in its own way, and a pack can replace every sound
+  ([enhanced.md](enhanced.md)).
+- **How it was checked.** All 54 test programs pass with GCC, with and without FFmpeg
+  6.1, but for the one of SDL's GPU interface, which that build does not have. The
+  port still does the same as the original in every recording there is, and now that
+  counts the random numbers of whole frames too ([Current
+  measurements](traces.md#current-measurements)). `emulate_game.py compare` does this.
+- **What has been corrected.** Who dies in a fire is on the radar in that frame.
+  Android's list of sources had no `ow_cockpit.c`, so it could not have been linked.
+  Dead03's comets, the one sound that had been left out of the comparison, are in it.
+- **Next** is what the entry below calls "Resume here".
+
+**26 December 2026** · Classic Software and replay checks on `codex/review-red-1226`, based on Red's `red/picture` at `7ab42fc` ([draft #53](https://github.com/CodaLilitari/OpenOutwars/pull/53)).
+
+- **Play and capture.** Red's scene is now visible at 640 × 480 with the mission camera in Classic Software. The CPU path adds the instrument panel, sights, target health, radar and text. Use `--visual-mode classic_sw` after at least one update. [Engine controls](phase4.md#drive-the-simulation) include L for the lantern and detail selection in MCP and JSON. A screenshot includes text. The reference checks use the RGB565 surface before Windows text.
+- **Replay.** All eight unchanged original recordings match at high detail for 6,882 updates, including 900 on Jug01. All eight load states and all 6,874 next-start RNG comparisons agree both with per-tick synchronization and with the first gameplay seed only. From the load state alone, three plays match. The original reseeds from the clock at spawn (`0x42EB0B`). See [measurements and commands](traces.md#current-measurements). The 900-frame [idle check](../tools/idle_sweep.py) covers all 38 installed maps.
+- **Picture tests.** The 169 checked-in emulated plays cover 94,065 updates and 182 high-detail samples, each checked as a scene and again with the full cockpit. A separate repeat of [Red's polygon survey](renderer.md#checking-the-ordered-polygons) covers 54 plays, 12,263 updates and 43,873 ordered polygons in 183 frames. These are different input schedules. Red reported 1,119 recordings and 731,344 updates in her wider survey. This checkpoint does not repeat that whole corpus. Her `red/picture-programs` investigation stays separate.
+- **Where to look.** `ow_picture_step` advances smoke, lighting, lightning and the panel once per update. Drawing from that scene again must preserve the random stream. See [the two queens](renderer.md#the-two-queens), [network pilots](renderer.md#network-pilots) and [cockpit coverage](renderer.md#drawing-the-cockpit). Host and client tests cover common pilot motions, remote death and respawn. Live latency, precise remote poses and stock DirectPlay interoperability are still open.
+
+To repeat the picture checks, point `OW_TEST_GAME_DIR` at a GOG 1.0 installation and run these programs from the native build directory. Keep builds, references and captures outside the source tree.
+
+```sh
+OW_RECORDINGS_CONTINUOUS=1 ./test_recordings
+./test_polygons
+./test_classic
+./test_picture_parts
+./test_panel
+```
+
+**Resume here.** Finish the reduced-detail reference sweep before adding new golden checks. The measurement stopped with 186 of 364 scene and cockpit pairs saved. The next missing view is the low-detail cockpit for `oasis7_fight6`. Run `tools/emulate_picture.py GAME_DIR --pair --detail low` or use `medium`. Add `--only NAME` for a single input. Compare every intermediate update at that detail. The GOG medium-detail Jug01 play consumes 31 draws at tick 820 where high uses 32. Unit 4's position first differs at tick 839. Both plays match their own retail run for 900 updates when started with the same gameplay seed.
+
+Classic Direct3D still uses the existing general renderer. For the hardware path start with the first Anub01 frame, the previous visibility flag at `0x42B670`, and the two polygons from the player's shadow. Then verify clipped UVs, fog alpha and the reverse bucket walk at `0x4D7950` and `0x4F1564`. The hardware packet experiment is local. Exact device output and Windows text remain unverified.
+
 **23 December 2026** · The keys and the mouse are the original's, and so is how
 long a frame lasts (#52, by Red).
 

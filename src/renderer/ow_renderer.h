@@ -30,6 +30,12 @@ typedef enum ow_primitive_type {
     OW_PRIM_LINES     = 1
 } ow_primitive_type;
 
+/* In a collected picture XYZ are the floating point camera coordinates,
+ * W is the polygon's order in [0,1], and view_dist is the fraction of the
+ * local fog range. The projection preserves Z as clip W for correct UVs. */
+#define OW_SPACE_PICTURE 2u
+#define OW_TEX_KEY_INDEX_255 2u
+
 /* Unified vertex submitted to both OpenGL 3.3 Core (3B) and SDL3 GPU (3E). */
 typedef struct ow_gpu_vertex {
     float   x, y, z, w;   /* world XYZ1 (is_screen_space==0) or screen XY, Z, RHW */
@@ -42,11 +48,14 @@ typedef struct ow_draw_state {
     int32_t  texture_slot;    /* -1 = untextured, else 0..511 */
     uint32_t blend_mode;      /* ow_blend_mode */
     uint32_t fog_enabled;     /* 1 = obey atmosphere fog, 0 = bypass fog */
-    uint32_t is_screen_space; /* 1 = pixels [0..w,0..h], 0 = world MVP transform */
+    uint32_t is_screen_space; /* 0 = world, 1 = pixels, 2 = OW_SPACE_PICTURE */
     uint32_t primitive;       /* ow_primitive_type */
     uint32_t wrap_uv;         /* 1 = GL_REPEAT, 0 = GL_CLAMP_TO_EDGE */
     uint32_t depth_test;      /* 1 = enable depth test, 0 = disable (2D/HUD) */
     uint32_t depth_write;     /* 1 = write depth buffer */
+    float    lamp[3];         /* picture space origin */
+    float    lamp_inverse_reach;
+    float    lamp_strength;   /* bright / 4096 */
 } ow_draw_state;
 
 typedef struct ow_renderer_config {

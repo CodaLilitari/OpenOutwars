@@ -1,7 +1,7 @@
 /* test_player_body.c - what stops a player's body, and how (0x4EAFF0:
  * ow_col_part_collide_world and ow_col_collide_crowd in ow_collide.c), and
  * where a suit's motion puts what is solid of it (0x41580C:
- * ow_body_motion_joint in ow_body_core.c), against outwars.exe
+ * ow_body_motion_pose in ow_body_core.c), against outwars.exe
  *
  * tools/emulate_player_body.py puts a player among the models of the suits and
  * the units, and in the levels of all missions, plays the suits' motions, and
@@ -230,18 +230,19 @@ static void in_motion(ow_game *game)
             for (i = 0; i < 4; i++) {
                 const int32_t period = (frames * 2 - 1) * 8 / rates[i];
                 for (time = -9; time < period + 4; time++) {
-                    ow_col_joint joint;
+                    ow_motion_pose pose;
                     int32_t now;
-                    for (k = 0; k < 3; k++) joint.angles[k] = (int16_t)span(700);
-                    for (k = 0; k < 3; k++) joint.pos[k] = (int16_t)span(700);
-                    now = ow_body_motion_joint(&joint, motion, clip, time, rates[i]);
+                    memset(&pose, 0, sizeof pose);
+                    for (k = 0; k < 3; k++) pose.turned[0][k] = (int16_t)span(700);
+                    for (k = 0; k < 3; k++) pose.pos[k] = (int16_t)span(700);
+                    now = ow_body_motion_pose(&pose, motion, clip, time, rates[i]);
                     if (now > 0 && now % 2 && now / (16 / rates[i]) >= frames - 1 && period > 4)
                         for (k = 0; k < 3; k++)
                             if ((motion->frames[0].root_pos[k] - motion->frames[frames - 1].root_pos[k]) % (period - 2) == 0)
-                                joint.pos[k] = 0;
+                                pose.pos[k] = 0;
                     if (g_rows) printf("motions %d", n++);
-                    for (k = 0; k < 3; k++) put(joint.angles[k]);
-                    for (k = 0; k < 3; k++) put(joint.pos[k]);
+                    for (k = 0; k < 3; k++) put(pose.turned[0][k]);
+                    for (k = 0; k < 3; k++) put(pose.pos[k]);
                     put(now);
                     if (g_rows) putchar('\n');
                 }

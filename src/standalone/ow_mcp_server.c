@@ -9,6 +9,7 @@
 
 #include "standalone/ow_mcp_server.h"
 #include "standalone/ow_trace_replay.h"
+#include "renderer/ow_visual_mode.h"
 
 #include "platform/ow_dik_map.h"
 
@@ -464,6 +465,7 @@ static const struct {
     {"jump", OW_SIM_ACT_JUMP},
     {"crouch", OW_SIM_ACT_CROUCH},
     {"glider", OW_SIM_ACT_GLIDER},
+    {"light", OW_SIM_ACT_LIGHT},
     {"fire", OW_SIM_ACT_FIRE_PRIMARY},
     {"fire_primary", OW_SIM_ACT_FIRE_PRIMARY},
     {"CTRL", OW_SIM_ACT_FIRE_PRIMARY},
@@ -547,6 +549,8 @@ static const char *const k_mcp_tools_prefix =
     "\"game_dir\":{\"type\":\"string\",\"description\":\"Read-only path to Outwars installation directory\"},"
     "\"mission_name\":{\"type\":\"string\",\"description\":\"Mission stem or relative path (e.g. Mik01, Rag01, Anub03, abyss)\"},"
     "\"mission_file\":{\"type\":\"string\",\"description\":\"Optional explicit path to an external/fan-made .mis file\"},"
+    "\"detail\":{\"type\":\"string\",\"enum\":[\"low\",\"medium\",\"high\"],"
+    "\"default\":\"high\",\"description\":\"Select before stepping. Detail changes picture RNG consumption.\"},"
     "\"seed\":{\"type\":\"integer\",\"default\":1,\"description\":\"Deterministic PRNG seed\"},"
     "\"headless\":{\"type\":\"boolean\",\"default\":true,\"description\":\"Run without interactive window/audio\"}"
     "},\"required\":[\"mission_name\"]}},"
@@ -566,17 +570,20 @@ static const char *const k_mcp_tools_prefix =
     "\"keys\":{\"type\":\"array\",\"items\":{\"type\":[\"string\",\"integer\"]},\"description\":\"Held keys (e.g. ['W','SPACE'] or DIK scancodes)\"},"
     "\"mouse_dx\":{\"type\":\"number\",\"default\":0,\"description\":\"Counts of the mouse to the right in the next frame. On foot 5.7 of them turn the player one degree\"},"
     "\"mouse_dy\":{\"type\":\"number\",\"default\":0,\"description\":\"Counts towards the player. On foot 11.4 of them aim one degree lower; with the wings out they raise the nose\"},"
-    "\"actions\":{\"type\":[\"integer\",\"array\"],\"description\":\"Action bitmask or list of action names (forward, back, strafe_left, strafe_right, turn_left, turn_right, quick_turn, jump, crouch (he walks); aim_up, aim_down, aim_left, aim_right, aim_center, aim_only, aim_toggle; fire, fire_weapon_1 to fire_weapon_6, weapon_1 to weapon_6, weapon_next, weapon_prev, remote_det, lock_target, unlock_target; glider, nose_up, nose_down, bank_left, bank_right, roll_left, roll_right; camera (the next view), suit_next, and for the squad squad_attack (his target), squad_hunt, squad_rejoin, squad_hold, squad_withdraw, squad_fire (cease fire, then fire at will), squad_menu)\"}"
+    "\"actions\":{\"type\":[\"integer\",\"array\"],\"description\":\"Action bitmask or list of action names (forward, back, strafe_left, strafe_right, turn_left, turn_right, quick_turn, jump, crouch (he walks); aim_up, aim_down, aim_left, aim_right, aim_center, aim_only, aim_toggle; fire, fire_weapon_1 to fire_weapon_6, weapon_1 to weapon_6, weapon_next, weapon_prev, remote_det, lock_target, unlock_target; glider, light, nose_up, nose_down, bank_left, bank_right, roll_left, roll_right; camera (the next view), suit_next, and for the squad squad_attack (his target), squad_hunt, squad_rejoin, squad_hold, squad_withdraw, squad_fire (cease fire, then fire at will), squad_menu)\"}"
     "}}},"
 
     "{\"name\":\"read_state\","
-    "\"description\":\"Read tick, seed, current RNG state, player, his target and squad, result, unit types, order indices, materialization, flags, counters, triggers and state hash.\","
-    "\"inputSchema\":{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"type\":\"object\",\"properties\":{}}},"
+    "\"description\":\"Read tick, seed, current RNG state, player, lantern, target and squad, result, unit types, order indices, materialization, flags, counters, triggers and state hash.\","
+    "\"inputSchema\":{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"type\":\"object\",\"properties\":{}}},";
 
+static const char *const k_replay_and_capture =
     "{\"name\":\"run_replay\","
     "\"description\":\"Execute a deterministic CSV input replay script (inline CSV text or .csv file path) and return state hash, trajectory, and victory status.\","
     "\"inputSchema\":{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"type\":\"object\","
     "\"properties\":{"
+    "\"detail\":{\"type\":\"string\",\"enum\":[\"low\",\"medium\",\"high\"],"
+    "\"description\":\"Default to the active detail setting, initially high.\"},"
     "\"replay_csv\":{\"type\":\"string\",\"description\":\"CSV replay text or path to a .csv replay file\"},"
     "\"is_path\":{\"type\":\"boolean\",\"default\":false},"
     "\"game_dir\":{\"type\":\"string\"},"
@@ -588,7 +595,7 @@ static const char *const k_mcp_tools_prefix =
     "},\"required\":[\"replay_csv\"]}},"
 
     "{\"name\":\"capture_frame\","
-    "\"description\":\"Render current simulation frame offscreen via OpenGL 3.3 Core / ES 3.0 to PNG and return SHA-256 receipt.\","
+    "\"description\":\"Save a PNG and return its SHA-256. Use classic_sw at 640 by 480 after stepping for the CPU scene and cockpit.\","
     "\"inputSchema\":{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"type\":\"object\","
     "\"properties\":{"
     "\"out_png\":{\"type\":\"string\",\"description\":\"Destination PNG path (must stay outside git tree)\"},"
@@ -604,7 +611,10 @@ static const char *const k_trace_tool_and_end =
     "\"description\":\"Compare an OWTR recording in a separate headless simulation. Returns the CLI report, synchronized tick count and RNG comparison coverage. A mismatch is a successful comparison.\","
     "\"inputSchema\":{\"$schema\":\"https://json-schema.org/draft/2020-12/schema\",\"type\":\"object\","
     "\"properties\":{\"game_dir\":{\"type\":\"string\",\"minLength\":1,\"description\":\"Read-only game directory\"},"
-    "\"trace_path\":{\"type\":\"string\",\"minLength\":1,\"description\":\"Local OWTR file. The header selects the mission.\"}},"
+    "\"trace_path\":{\"type\":\"string\",\"minLength\":1,\"description\":\"Local OWTR file. The header selects the mission.\"},"
+    "\"detail\":{\"type\":\"string\",\"enum\":[\"low\",\"medium\",\"high\"],"
+    "\"default\":\"high\",\"description\":\"Use the recording's detail setting in an isolated game.\"},"
+    "\"continuous\":{\"type\":\"boolean\",\"default\":false,\"description\":\"Use only the first tick's random state. Always compare subsequent starts.\"}},"
     "\"required\":[\"game_dir\",\"trace_path\"]}}]}";
 
 /* ---------------------------------------------------------------------------
@@ -1034,7 +1044,7 @@ static int validate_capture_png_path(const char *out_png, const char *game_dir,
 
 /* Reuse the zero-tolerance CLI comparator. Never reset or advance the
  * server's game, consume its queued input, or write a trace dump. */
-static int compare_trace(const char *args, jbuf *out, int *is_err)
+static int compare_trace(const char *args, int32_t detail, jbuf *out, int *is_err)
 {
     char dir[OW_PHASE3_PATH_CAP], path[OW_PHASE3_PATH_CAP];
     char report[4096], counts[192];
@@ -1044,12 +1054,23 @@ static int compare_trace(const char *args, jbuf *out, int *is_err)
     ow_game_config cfg;
     ow_game *game = NULL;
     const char *error = NULL;
-    uint32_t i, synced = 0, ends = 0, next = 0;
+    uint32_t i, ends = 0, next = 0;
+    int continuous = 0;
 
     if (!json_obj_get_string(args, "game_dir", dir, sizeof dir) || !dir[0] ||
         !json_obj_get_string(args, "trace_path", path, sizeof path) || !path[0]) {
         error = "game_dir and trace_path are required";
         goto done;
+    }
+    {
+        const char *value = json_obj_find(args, "continuous");
+        if (value != NULL) {
+            if (strncmp(value, "true", 4u) == 0 && is_json_delim(value[4])) continuous = 1;
+            else if (strncmp(value, "false", 5u) != 0 || !is_json_delim(value[5])) {
+                error = "continuous must be a boolean";
+                goto done;
+            }
+        }
     }
     if (!path_is_regular_file_nonblock(path) || ow_trace_load_file(path, &tf) != 0) {
         error = "cannot read a valid OWTR recording";
@@ -1057,6 +1078,7 @@ static int compare_trace(const char *args, jbuf *out, int *is_err)
     }
     ow_game_config_defaults(&cfg);
     cfg.game_dir = dir;
+    cfg.detail_level = detail;
     cfg.headless = 1;
     cfg.enable_audio = 0;
     cfg.enable_input = 0;
@@ -1067,6 +1089,7 @@ static int compare_trace(const char *args, jbuf *out, int *is_err)
         goto done;
     }
     ow_trace_diff_opts_defaults(&opts);
+    opts.continuous = continuous;
     if (ow_trace_replay_diff(ow_game_sim(game), &tf, &opts, &result) != 0 ||
         ow_trace_format_report_json(&tf, &result, report, sizeof report) < 0) {
         error = "trace comparison failed";
@@ -1075,13 +1098,13 @@ static int compare_trace(const char *args, jbuf *out, int *is_err)
     /* The comparator prefers an explicit e= over the following r=. */
     for (i = 0; i < result.ticks_compared; ++i) {
         const ow_trace_frame *fr = &tf.frames[i];
-        if (fr->has_rng) ++synced;
         if (fr->has_rng_end) ++ends;
         else if (fr->has_rng && i + 1u < tf.frame_count && tf.frames[i + 1u].has_rng) ++next;
     }
     snprintf(counts, sizeof counts,
-             "{\"rng_coverage\":{\"synchronized_ticks\":%u,\"recorded_ends\":%u,"
-             "\"next_starts\":%u},\"report\":", (unsigned)synced, (unsigned)ends, (unsigned)next);
+             "{\"detail\":\"%s\",\"rng_coverage\":{\"synchronized_ticks\":%u,\"recorded_ends\":%u,"
+             "\"next_starts\":%u},\"report\":", ow_detail_level_name(detail),
+             (unsigned)result.synchronized_ticks, (unsigned)ends, (unsigned)next);
     jb_puts(out, counts);
     jb_puts(out, report);
     jb_puts(out, "}");
@@ -1101,14 +1124,32 @@ static int exec_tool(ow_mcp_server *srv, const char *tool_name,
                      const char *args_json, jbuf *out_payload, int *out_is_err)
 {
     char tmp[512];
+    int32_t detail = (int32_t)OW_DETAIL_HIGH;
     *out_is_err = 0;
 
     if (args_json == NULL || *skip_ws(args_json) != '{') {
         args_json = "{}";
     }
 
+    /* Detail affects the simulation's draw order before it affects pixels.
+     * Select it at the start of a play, never as a capture-only override. */
+    if (strcmp(tool_name, "load_mission") == 0 || strcmp(tool_name, "run_replay") == 0 ||
+        strcmp(tool_name, "compare_trace") == 0) {
+        if (json_obj_find(args_json, "detail") != NULL) {
+            char name[16];
+            if (!json_obj_get_string(args_json, "detail", name, sizeof name) ||
+                ow_parse_detail_level_str(name, &detail) != 0 ||
+                strcmp(name, ow_detail_level_name(detail)) != 0) {
+                *out_is_err = 1;
+                jb_puts(out_payload, "{\"error\":\"detail must be low, medium or high\"}");
+                return 0;
+            }
+        } else if (strcmp(tool_name, "run_replay") == 0 && srv->game != NULL) {
+            detail = ow_game_get_detail_level(srv->game);
+        }
+    }
     if (strcmp(tool_name, "compare_trace") == 0)
-        return compare_trace(args_json, out_payload, out_is_err);
+        return compare_trace(args_json, detail, out_payload, out_is_err);
 
     if (strcmp(tool_name, "load_mission") == 0) {
         char game_dir[OW_PHASE3_PATH_CAP] = "";
@@ -1168,6 +1209,7 @@ static int exec_tool(ow_mcp_server *srv, const char *tool_name,
             return 0;
         }
 
+        (void)ow_game_set_detail_level(srv->game, detail);
         {
             const ow_sim *sim = ow_game_sim_const(srv->game);
             char hash[OW_SHA256_HEX_SIZE];
@@ -1177,10 +1219,10 @@ static int exec_tool(ow_mcp_server *srv, const char *tool_name,
             jb_puts(out_payload, ",\"environment\":");
             jb_put_json_str(out_payload, sim->mission.environment_file);
             snprintf(tmp, sizeof(tmp),
-                     ",\"seed\":%u,\"headless\":%s,\"units\":%u,\"nav_points\":%u,"
+                     ",\"detail\":\"%s\",\"seed\":%u,\"headless\":%s,\"units\":%u,\"nav_points\":%u,"
                      "\"triggers\":%u,\"actions\":%u,\"heightfields\":%u,\"dpc_tris\":%u,"
                      "\"player_pos\":[%d,%d,%d],\"state_hash\":\"%s\"}",
-                     (unsigned)sim->seed,
+                     ow_detail_level_name(detail), (unsigned)sim->seed,
                      headless ? "true" : "false",
                      (unsigned)sim->unit_count,
                      (unsigned)sim->mission.nav_count,
@@ -1444,6 +1486,7 @@ static int exec_tool(ow_mcp_server *srv, const char *tool_name,
             return 0;
         }
 
+        (void)ow_game_set_detail_level(srv->game, detail);
         if (ow_replay_run(ow_game_sim(srv->game), &script, (uint32_t)dt_i, stop_on_end, &res) != 0) {
             ow_replay_free(&script);
             *out_is_err = 1;
@@ -1453,9 +1496,9 @@ static int exec_tool(ow_mcp_server *srv, const char *tool_name,
         ow_replay_free(&script);
 
         snprintf(tmp, sizeof(tmp),
-                 "{\"ok\":true,\"frames_executed\":%" PRIu64 ",\"mission_result\":%d,\"victory\":%s,"
+                 "{\"ok\":true,\"detail\":\"%s\",\"frames_executed\":%" PRIu64 ",\"mission_result\":%d,\"victory\":%s,"
                  "\"fired_trigger_count\":%u,\"final_pos\":[%d,%d,%d],\"state_hash\":\"%s\",\"trajectory\":[",
-                 res.frames_executed,
+                 ow_detail_level_name(detail), res.frames_executed,
                  (int)res.mission_result,
                  res.victory ? "true" : "false",
                  (unsigned)res.fired_trigger_count,
@@ -1528,14 +1571,19 @@ static int exec_tool(ow_mcp_server *srv, const char *tool_name,
         }
         jb_puts(out_payload, "{\"ok\":true,\"out_png\":");
         jb_put_json_str(out_payload, rec.out_png);
+        jb_puts(out_payload, ",\"backend\":");
+        jb_put_json_str(out_payload, rec.backend);
+        jb_puts(out_payload, ",\"driver\":");
+        jb_put_json_str(out_payload, rec.driver);
         snprintf(tmp, sizeof(tmp),
                  ",\"sha256\":\"%s\",\"width\":%d,\"height\":%d,\"visual_mode\":\"%s\","
-                 "\"non_black_pct\":%.2f,\"mean_rgb\":[%.2f,%.2f,%.2f]}",
+                 "\"detail\":\"%s\",\"non_black_pct\":%.2f,\"mean_rgb\":[%.2f,%.2f,%.2f],\"collected_faces\":%u}",
                  rec.sha256_hex,
                  (int)rec.width, (int)rec.height,
                  ow_visual_mode_name(rec.visual_mode),
+                 ow_detail_level_name(ow_game_get_detail_level(srv->game)),
                  (double)rec.non_black_pct,
-                 rec.mean_rgb[0], rec.mean_rgb[1], rec.mean_rgb[2]);
+                 rec.mean_rgb[0], rec.mean_rgb[1], rec.mean_rgb[2], (unsigned)rec.collected_faces);
         jb_puts(out_payload, tmp);
         return 0;
     }
@@ -1636,6 +1684,7 @@ int ow_mcp_server_handle_message(ow_mcp_server *srv, const char *req_json,
         jb_puts(&resp, id_raw);
         jb_puts(&resp, ",\"result\":");
         jb_puts(&resp, k_mcp_tools_prefix);
+        jb_puts(&resp, k_replay_and_capture);
         jb_puts(&resp, k_trace_tool_and_end);
         jb_puts(&resp, "}");
     } else if (strcmp(method, "tools/call") == 0) {

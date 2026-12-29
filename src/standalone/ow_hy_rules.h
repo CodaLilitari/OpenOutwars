@@ -86,6 +86,8 @@ typedef enum ow_hy_voice {
     OW_HY_LEAVES /* he has filled in what he wants, and then does not ask (ow_sound_left) */
 } ow_hy_voice;
 
+struct ow_effects;
+
 /* What the rules read of the squad and the world. */
 typedef struct ow_hy_world ow_hy_world;
 /* 0x4E4B08 reserves one of four slots for eight groups of fragments. */
@@ -153,6 +155,8 @@ typedef struct ow_hy_queens {
     int32_t wait;                /* updates until the next cry while she is open */
     int32_t cry;                 /* which of three that will be */
     int32_t sunk;                /* how far that part is from its place, up */
+    uint16_t turned;             /* the parts whose model matrices have been written */
+    int16_t angles[9][3];        /* local angles by part, shared by the class */
 } ow_hy_queens;
 
 struct ow_hy_world {
@@ -255,6 +259,7 @@ struct ow_hy_world {
      * this unless the caller has. */
     void    (*puff)(void *user, const int32_t pos[3], int32_t size, int32_t light);
     void     *puff_user;
+    struct ow_effects *effects; /* what smokes and glows (ow_effects.h), or NULL. ow_ua_tick sets this too. */
     /* the actor has fallen out of the world and dies (actor_die, 0x453EA0);
      * ow_ua_tick sets this. NULL, for isolated updates: he only disappears. */
     void    (*die)(void *user);
@@ -268,6 +273,10 @@ struct ow_hy_world {
     /* where the squad's member of that number is; 0 past as many as live.
      * ow_ua_tick sets this. NULL: he is alone. */
     int     (*fellow)(void *user, int32_t number, int32_t out[3]);
+    /* 0x453D5B, before the fires: how clearly he shows now, and with that the
+     * radar's marker, which he has even if this update is his last.
+     * ow_ua_tick sets this. NULL: nobody looks. */
+    void    (*shows)(void *user);
     void     *die_user;
     /* nobody of the squad is left after such a fall: its end is told at once
      * (event 1, the unit, 3), as post_event's events are. NULL: nobody hears. */
@@ -275,6 +284,8 @@ struct ow_hy_world {
     /* The fires (0x453E16): what the one in which the member stands costs him,
      * which is told already. NULL: nothing burns. */
     int32_t (*burns)(ow_hy_world *w);
+    /* 0x453E0F, when this member has worked out how clearly he shows */
+    void    (*radar)(ow_hy_world *w, const int32_t pos[3], int32_t signature, int32_t side);
     int32_t   member;             /* whose update it is; the squad's tick sets this */
     int32_t   burnt;              /* what burns has said since he began */
     int32_t   left;               /* what his update leaves on the stack, where a marine can find it
@@ -327,6 +338,7 @@ typedef struct ow_hy_queen {
     uint8_t aimed;                /* +0x1D4: the gun has once pointed at the target since it opened */
     int32_t open_frames;          /* +0x1A8 */
     int16_t gun[3];               /* +0x1BC: where it points, by her own angles */
+    uint8_t joint;                /* +0x198 points to part 3, 8 or 6. Zero until selected. */
     int32_t muzzle[3];            /* +0x1C8: from her place */
     int32_t stage;                /* what the model shows: 0 whole, 1 and 2 burning, 3 burst */
 } ow_hy_queen;
@@ -455,7 +467,8 @@ struct ow_hy_rule_ctx {
 
 /* shatter_spawn (0x4E4B08): what stands there breaks into eight pieces, which
  * fly up and apart for so many updates. That takes one of the four places and
- * twelve random numbers. Without a free place it returns 0 and does nothing. */
+ * twelve random numbers. Returns the number of the place and one more, or 0
+ * without a free one, and then it does nothing. */
 int  ow_hy_break(ow_hy_shatter pool[OW_HY_SHATTERS], const int32_t pos[3], int32_t up, int32_t life, uint32_t *seed);
 
 /* The flyers (ow_hy_flyer_rules.c): 1040, 1060, 1200, 1300, 5012 and 5028.

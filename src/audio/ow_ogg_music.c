@@ -1,4 +1,5 @@
 #include "audio/ow_ogg_music.h"
+#include "audio/ow_sound_pack.h"
 
 #include <SDL3/SDL_audio.h>
 #include <stdio.h>
@@ -34,6 +35,8 @@ struct ow_ogg_music {
     int              ends;       /* it does not play to the track's end, */
     uint64_t         left;       /* but for so many more of its frames */
 
+    ow_sound_pack   *pack;
+    const uint8_t   *pcm;   /* when non-NULL: view in mem.data, size/pos refer to PCM bytes */
     ow_mem_cursor    mem;
     int              decoder_open;
 #if defined(OW_HAVE_VORBISFILE)
@@ -106,7 +109,7 @@ static void close_current_stream(ow_ogg_music *m)
         SDL_DestroyAudioStream(m->resample_stream);
         m->resample_stream = NULL;
     }
-    if (m->decoder_open) {
+    if (m->decoder_open && !m->pcm) {
 #if defined(OW_HAVE_VORBISFILE)
         ov_clear(&m->vf);
 #elif defined(OW_HAVE_STB_VORBIS)
@@ -115,8 +118,9 @@ static void close_current_stream(ow_ogg_music *m)
             m->stb = NULL;
         }
 #endif
-        m->decoder_open = 0;
     }
+    m->decoder_open = 0;
+    m->pcm = NULL;
     free(m->mem.data);
     m->mem.data = NULL;
     m->mem.size = 0u;
@@ -296,7 +300,28 @@ static int open_track_decoder(ow_ogg_music *m, int32_t track_num)
     return -1;
 #endif
 
-    src_spec.format   = SDL_AUDIO_F32;
+    /* Ask the native decoder for the duration before accepting an optional
+     * replacement. Keep the open decoder on a miss, including a bad duration. */
+    if (ow_sound_pack_enabled(m->pack)) {
+        ow_pack_stream rep;
+        uint64_t frames = 0u;
+#if defined(OW_HAVE_VORBISFILE)
+        ogg_int64_t total = ov_pcm_total(&m->vf, -1);
+        if (total > 0) frames = (uint64_t)total;
+#elif defined(OW_HAVE_STB_VORBIS)
+        frames = stb_vorbis_stream_length_in_samples(m->stb);
+#endif
+        if (ow_sound_pack_stream_cd(m->pack, data, size, m->src_rate, m->src_channels, frames, &rep)) {
+            close_current_stream(m);
+            m->mem.data = rep.bytes;
+            m->mem.size = (size_t)rep.frames * rep.channels * 2u;
+            m->pcm = rep.pcm;
+            m->src_rate = rep.rate;
+            m->src_channels = rep.channels;
+            m->decoder_open = 1;
+        }
+    }
+    src_spec.format   = m->pcm ? SDL_AUDIO_S16LE : SDL_AUDIO_F32;
     src_spec.channels = (int)m->src_channels;
     src_spec.freq     = (int)m->src_rate;
 
@@ -314,17 +339,21 @@ static int open_track_decoder(ow_ogg_music *m, int32_t track_num)
     return 0;
 }
 
-static void rewind_decoder(ow_ogg_music *m)
+static void rewind_decoder(ow_ogg_music *m, int discard_pending)
 {
     if (!m || !m->decoder_open) {
         return;
     }
+    if (m->pcm) {
+        m->mem.pos = 0u;
+    } else {
 #if defined(OW_HAVE_VORBISFILE)
-    (void)ov_pcm_seek(&m->vf, 0);
+        (void)ov_pcm_seek(&m->vf, 0);
 #elif defined(OW_HAVE_STB_VORBIS)
-    stb_vorbis_seek_start(m->stb);
+        stb_vorbis_seek_start(m->stb);
 #endif
-    if (m->resample_stream) {
+    }
+    if (discard_pending && m->resample_stream) {
         SDL_ClearAudioStream(m->resample_stream);
     }
 }
@@ -379,6 +408,14 @@ void ow_ogg_music_set_vfs(ow_ogg_music *m, const ow_vfs *vfs)
     m->status  = OW_CD_STATUS_CLOSED;
 }
 
+void ow_ogg_music_set_sound_pack(ow_ogg_music *m, ow_sound_pack *pack)
+{
+    if (m && m->pack != pack) {
+        ow_ogg_music_set_vfs(m, m->vfs);
+        m->pack = pack;
+    }
+}
+
 int ow_ogg_music_open(ow_ogg_music *m)
 {
     int32_t t;
@@ -416,7 +453,7 @@ int ow_ogg_music_play_track(ow_ogg_music *m, int32_t track_num, int loop)
             return -1;
         }
     } else {
-        rewind_decoder(m);
+        rewind_decoder(m, 1);
     }
     m->loop   = (loop != 0);
     m->ends   = 0;
@@ -431,13 +468,16 @@ int ow_ogg_music_play_from(ow_ogg_music *m, int32_t track_num, uint32_t from, ui
     }
     if (from > 0u) {
         const uint64_t at = (uint64_t)from * m->src_rate / 75u;
+        if (m->pcm) {
+            const size_t stride = (size_t)m->src_channels * 2u;
+            m->mem.pos = at >= m->mem.size / stride ? m->mem.size : (size_t)at * stride;
+        } else {
 #if defined(OW_HAVE_VORBISFILE)
-        (void)ov_pcm_seek(&m->vf, (ogg_int64_t)at);
+            (void)ov_pcm_seek(&m->vf, (ogg_int64_t)at);
 #elif defined(OW_HAVE_STB_VORBIS)
-        (void)stb_vorbis_seek(m->stb, at > UINT32_MAX ? UINT32_MAX : (unsigned int)at);
-#else
-        (void)at;
+            (void)stb_vorbis_seek(m->stb, at > UINT32_MAX ? UINT32_MAX : (unsigned int)at);
 #endif
+        }
     }
     m->ends = frames > 0u;
     m->left = (uint64_t)frames * m->src_rate / 75u;
@@ -463,7 +503,7 @@ void ow_ogg_music_stop(ow_ogg_music *m)
     if (!m || !m->is_open) {
         return;
     }
-    rewind_decoder(m);
+    rewind_decoder(m, 1);
     m->status = OW_CD_STATUS_STOPPED;
 }
 
@@ -542,7 +582,7 @@ int32_t ow_ogg_music_command(ow_ogg_music *m, uint32_t cmd, int32_t arg)
         if (arg >= OW_CD_FIRST_TRACK && arg <= OW_CD_LAST_TRACK) {
             return (int32_t)open_track_decoder(m, arg);
         }
-        rewind_decoder(m);
+        rewind_decoder(m, 1);
         return 0;
     case OW_CD_CMD_UNMUTE:
         m->muted = 0;
@@ -572,6 +612,19 @@ static int feed_decoded_chunk(ow_ogg_music *m)
 
     if (!m || !m->decoder_open || !m->resample_stream || (m->ends && m->left == 0u)) {
         return 0;
+    }
+
+    if (m->pcm) {
+        const size_t stride = (size_t)m->src_channels * 2u;
+        size_t count = (m->mem.size - m->mem.pos) / stride;
+        if (count > 1024u) count = 1024u;
+        if (m->ends && count > m->left) count = (size_t)m->left;
+        if (!count) return 0;
+        if (!SDL_PutAudioStreamData(m->resample_stream, m->pcm + m->mem.pos, (int)(count * stride)))
+            return -1;
+        m->mem.pos += count * stride;
+        if (m->ends) m->left -= count;
+        return (int)count;
     }
 
 #if defined(OW_HAVE_VORBISFILE)
@@ -645,7 +698,8 @@ uint32_t ow_ogg_music_read_f32_stereo(ow_ogg_music *m,
             int fed = feed_decoded_chunk(m);
             if (fed == 0) {
                 if (m->loop) {
-                    rewind_decoder(m);
+                    /* At a loop the queued tail still belongs to the sound. */
+                    rewind_decoder(m, 0);
                     fed = feed_decoded_chunk(m);
                     if (fed <= 0) {
                         m->status = OW_CD_STATUS_STOPPED;
@@ -666,9 +720,12 @@ uint32_t ow_ogg_music_read_f32_stereo(ow_ogg_music *m,
         }
 
         avail = SDL_GetAudioStreamAvailable(m->resample_stream);
-        if (avail <= 0) {
+        if (avail < 0) {
+            m->status = OW_CD_STATUS_STOPPED;
             break;
         }
+        /* A short final piece can still be in the resampler's lookahead. */
+        if (!avail) continue;
         {
             int to_get = (avail < want_bytes) ? avail : want_bytes;
             int got = SDL_GetAudioStreamData(m->resample_stream,

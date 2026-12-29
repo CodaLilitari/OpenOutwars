@@ -162,6 +162,7 @@ add_library(ow_android_core STATIC
     "${OW_REPO_ROOT}/src/audio/ow_sound_pack.c"
     "${OW_REPO_ROOT}/src/audio/ow_ogg_music.c"
     "${OW_REPO_ROOT}/src/audio/ow_wav_stream.c"
+    "${OW_REPO_ROOT}/src/audio/ow_peak_limiter.c"
     "${OW_REPO_ROOT}/src/audio/ow_sdl3_audio.c"
 
     # Networking Transports (OWP2 + Dropzone HTTP lobby; WebRTC compiled off on NDK)
@@ -182,6 +183,15 @@ add_library(ow_android_core STATIC
     "${OW_REPO_ROOT}/src/standalone/ow_dpc_walk.c"
     "${OW_REPO_ROOT}/src/standalone/ow_anim.c"
     "${OW_REPO_ROOT}/src/standalone/ow_picture.c"
+    "${OW_REPO_ROOT}/src/standalone/ow_panel.c"
+    "${OW_REPO_ROOT}/src/standalone/ow_scene.c"
+    "${OW_REPO_ROOT}/src/standalone/ow_effects.c"
+    "${OW_REPO_ROOT}/src/standalone/ow_looks.c"
+    "${OW_REPO_ROOT}/src/standalone/ow_classic.c"
+    "${OW_REPO_ROOT}/src/standalone/ow_cockpit.c"
+    "${OW_REPO_ROOT}/src/standalone/ow_mesh.c"
+    "${OW_REPO_ROOT}/src/standalone/ow_tiles.c"
+    "${OW_REPO_ROOT}/src/standalone/ow_textures.c"
     "${OW_REPO_ROOT}/src/standalone/ow_script_fx.c"
     "${OW_REPO_ROOT}/src/standalone/ow_music.c"
     "${OW_REPO_ROOT}/src/standalone/ow_sounds.c"

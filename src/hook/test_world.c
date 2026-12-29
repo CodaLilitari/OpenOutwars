@@ -438,12 +438,13 @@ static void fog_cases(void)
     expect_str("fog d3d log", fog_log,
                "r:4f9974,1,0,0;r:4f0ce8,777,0,0;r:4f9984,50,0,0;"
                "cb4:50.5;");
-    /* ties-to-even through the software sink */
+    /* 0x4E7EC6 goes through the same chop helper as the clip ranges. */
     fog_setup();
     ow_fog_set_range(2.5f, &FG, &fog_ops);
     ow_fog_set_range(3.5f, &FG, &fog_ops);
-    expect_str("fog round ties", fog_log,
-               "r:4f9984,2,0,0;r:4f9984,4,0,0;");
+    ow_fog_set_range(750.75f, &FG, &fog_ops);
+    expect_str("fog truncates", fog_log,
+               "r:4f9984,2,0,0;r:4f9984,3,0,0;r:4f9984,750,0,0;");
 }
 
 /* ---- settings fakes + cases ---- */
@@ -524,7 +525,7 @@ static const ow_settings_ops set_ops = {
 
 static void settings_cases(void)
 {
-    int32_t range_i = 1000, clip_i = 800;
+    int32_t range_i = 1000, clip_i = 801;
     memset(set_world, 0, sizeof set_world);
     set_world[0x3BAA] = 1; /* world fog byte */
     memcpy(set_world + 0x3BB0, &range_i, 4);

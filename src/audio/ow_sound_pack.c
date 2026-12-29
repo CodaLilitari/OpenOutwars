@@ -383,6 +383,102 @@ int ow_sound_pack_resolve(ow_sound_pack *pack,
     }
 }
 
+int ow_sound_pack_enabled(const ow_sound_pack *pack)
+{
+    return pack && pack->pack_dir[0] != '\0';
+}
+
+static uint32_t pack_u32le(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static int read_matching_stream(ow_sound_pack *pack, const char *hash, uint32_t rate,
+                                uint16_t channels, uint64_t frames, ow_pack_stream *out)
+{
+    char path[640];
+    FILE *fp;
+    long len;
+    ow_wave_format fmt;
+    uint8_t *bytes = NULL;
+    const uint8_t *pcm;
+    size_t size, pcm_size;
+    uint32_t count;
+    uint64_t want;
+
+    if (!ow_sound_pack_enabled(pack)) return 0;
+    snprintf(path, sizeof path, "%s/%s.wav", pack->pack_dir, hash);
+    fp = fopen(path, "rb");
+    if (!fp || fseek(fp, 0L, SEEK_END) != 0) goto fallback;
+    len = ftell(fp);
+    if (len < 44L || len > 128L * 1024L * 1024L || fseek(fp, 0L, SEEK_SET) != 0) goto fallback;
+    size = (size_t)len;
+    bytes = (uint8_t *)malloc(size);
+    if (!bytes || fread(bytes, 1u, size, fp) != size) goto fallback;
+    fclose(fp);
+    fp = NULL;
+
+    /* The retail reader tolerates cropped RIFF chunks. A replacement with
+     * a truncated payload must never shorten a loop or a CD cue. */
+    if (pack_u32le(bytes + 4) != size - 8u ||
+        ow_wav_parse(bytes, size, &fmt, &pcm, &pcm_size) != 0 ||
+        !pcm || pcm < bytes + 8 || !pcm_size || pack_u32le(pcm - 4) != pcm_size ||
+        fmt.format_tag != 1u || fmt.bits_per_sample != 16u ||
+        (channels != 1u && channels != 2u) || fmt.channels != channels ||
+        fmt.sample_rate < 8000u || fmt.sample_rate > 192000u ||
+        fmt.block_align != 2u * channels || pcm_size % fmt.block_align != 0u ||
+        !rate || !frames || frames > UINT32_MAX) goto fallback;
+    count = (uint32_t)(pcm_size / fmt.block_align);
+    want = (frames * fmt.sample_rate + rate / 2u) / rate;
+    if (count + 1u < want || count > want + 1u ||
+        (fmt.fact_samples && fmt.fact_samples != count)) goto fallback;
+
+    out->bytes = bytes;
+    out->size = size;
+    out->pcm = pcm;
+    out->rate = fmt.sample_rate;
+    out->channels = channels;
+    out->frames = count;
+    pack->stats.replaced_count++;
+    return 1;
+
+fallback:
+    if (fp) fclose(fp);
+    free(bytes);
+    pack->stats.fallback_count++;
+    return 0;
+}
+
+int ow_sound_pack_stream_wav(ow_sound_pack *pack, const uint8_t *wav, size_t size,
+                             const char *origin, ow_pack_stream *out)
+{
+    char hash[OW_SHA256_HEX_SIZE];
+    ow_pcm16 pcm;
+    int found;
+    if (!out) return 0;
+    memset(out, 0, sizeof *out);
+    if (!pack || (!ow_sound_pack_enabled(pack) && !pack->dump_dir[0]) ||
+        ow_wav_decode_memory_pcm16(wav, size, &pcm) != 0) return 0;
+    ow_pcm16_sha256_hex(&pcm, hash);
+    maybe_dump_sound(pack, &pcm, hash, origin);
+    found = read_matching_stream(pack, hash, pcm.sample_rate, pcm.channels, pcm.frame_count, out);
+    ow_pcm16_free(&pcm);
+    return found;
+}
+
+int ow_sound_pack_stream_cd(ow_sound_pack *pack, const uint8_t *ogg, size_t size,
+                            uint32_t rate, uint16_t channels, uint64_t frames,
+                            ow_pack_stream *out)
+{
+    char hash[OW_SHA256_HEX_SIZE];
+    if (!out) return 0;
+    memset(out, 0, sizeof *out);
+    if (!ogg || !size || !ow_sound_pack_enabled(pack)) return 0;
+    ow_sha256_hex(ogg, size, hash);
+    return read_matching_stream(pack, hash, rate, channels, frames, out);
+}
+
 void ow_sound_pack_get_stats(const ow_sound_pack *pack,
                              ow_sound_pack_stats *out_stats)
 {

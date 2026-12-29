@@ -28,6 +28,7 @@ typedef struct ow_game ow_game;
 struct ow_shell;
 struct ow_net_session;
 struct ow_audio_bridge;
+struct ow_audio_ctx;
 struct ow_render_scene;
 struct ow_updater;
 struct ow_input_ctx;
@@ -82,6 +83,7 @@ typedef struct ow_game_config {
     int         enable_update_check; /* 1 = non-blocking background GitHub Release check */
     int         update_channel;      /* 0 = stable, 1 = prerelease */
     int         offline;             /* 1 = offline mode (disables update check) */
+    int         limit_mix;          /* opt-in peak control on the final stereo mix */
 } ow_game_config;
 
 typedef struct ow_capture_receipt {
@@ -92,6 +94,9 @@ typedef struct ow_capture_receipt {
     int32_t  visual_mode;
     float    non_black_pct;
     double   mean_rgb[3];
+    uint32_t collected_faces; /* GPU faces from the current tick, 0 on other paths */
+    char     backend[24];     /* actual backend, or "software" for the direct rasterizer */
+    char     driver[64];      /* active SDL GPU driver, otherwise empty */
 } ow_capture_receipt;
 
 void ow_game_config_defaults(ow_game_config *cfg);
@@ -114,6 +119,12 @@ int  ow_game_mount_iso_memory(ow_game *game, const uint8_t *data, size_t size,
  * structs .dpc/.tpc/.gpc/.rpc from game_dir via VFS). */
 int  ow_game_load_mission(ow_game *game, const char *mission_name,
                           const char *extra_mis_path, uint32_t seed);
+
+/* Apply a selected kit while constructing the player, before starting
+ * effects (including a deployed glider) or choosing player model files. */
+struct ow_campaign_save;
+int ow_game_load_sortie(ow_game *game, const char *mission_name, uint32_t seed,
+                        const struct ow_campaign_save *loadout);
 
 /* Single non-blocking frame tick (shared by desktop loop, headless CLI, MCP, and WASM). */
 int  ow_game_step(ow_game *game, uint32_t dt_ms);
@@ -212,10 +223,20 @@ const uint8_t           *ow_game_font_8x8(const ow_game *game, int *out_has_font
 struct ow_shell         *ow_game_shell(ow_game *game);
 struct ow_net_session   *ow_game_net_session(ow_game *game);
 struct ow_audio_bridge  *ow_game_audio_bridge(ow_game *game);
+/* Borrowed mixer, or NULL without audio. Offscreen games have no device
+ * callback and can drain it deterministically with ow_audio_mix_frames. */
+struct ow_audio_ctx     *ow_game_audio(ow_game *game);
 struct ow_render_scene  *ow_game_render_scene(ow_game *game);
 struct ow_updater       *ow_game_updater(ow_game *game);
 
-/* Offscreen/active frame capture to PNG + SHA-256 receipt.
+/* The current RGB565 software view, without a graphics device. A scene
+ * is 640 x 404, or 640 x 480 with the cockpit (before the text layer).
+ * water_time_us controls the animated waves. The returned storage belongs
+ * to the game until another draw, load or destroy. NULL before the first
+ * picture or if the view is unavailable. */
+const uint16_t *ow_game_software_view(ow_game *game, uint64_t water_time_us, int cockpit);
+
+/* Offscreen/active frame capture to opaque PNG + SHA-256 receipt.
  * If visual_mode < 0, keeps the current visual mode.
  * If width/height <= 0, uses the visual mode's default resolution. */
 int  ow_game_capture_frame(ow_game *game, const char *out_png,

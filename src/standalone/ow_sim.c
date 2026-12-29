@@ -453,7 +453,7 @@ static const sim_key KEYS[] = {
     {OW_DIK_BACK, OW_SIM_ACT_UNLOCK},             {OW_DIK_MULTIPLY, OW_SIM_ACT_UNLOCK},
     {OW_DIK_E, OW_SIM_ACT_AIM_CENTER},            {OW_DIK_TAB, OW_SIM_ACT_AIM_ONLY},
     {OW_DIK_CAPITAL, OW_SIM_ACT_AIM_TOGGLE},      {OW_DIK_C, OW_SIM_ACT_SQUAD_MENU},
-    {OW_DIK_X, OW_SIM_ACT_REMOTE_DET} /* which is ours */
+    {OW_DIK_L, OW_SIM_ACT_LIGHT},                 {OW_DIK_X, OW_SIM_ACT_REMOTE_DET} /* which is ours */
 };
 
 /* W, A, S and D are the original's to aim. With a mouse nobody needs them for that, and he walks
@@ -643,6 +643,7 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
     ow_mission_timer_reset(&sim->mission_timer);
     sim->has_clock_target       = 0;
     sim->clock_target_us        = 0;
+    sim->mp_client              = 0u;
     sim->mp_mode                = (uint8_t)((sim->mission.multiplayer &&
                                              sim->mission.game_type >= 0 &&
                                              sim->mission.game_type <= 5)
@@ -681,6 +682,8 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
         ow_dpc_restore_raw(&sim->dpc);
     }
     ow_picture_reset(sim);
+    ow_effects_open(&sim->effects, sim->has_dpc ? &sim->dpc : NULL);
+    ow_looks_reset(sim);
     memset(&sim->script_fx, 0, sizeof sim->script_fx);
     memset(&sim->ramp_query, 0, sizeof sim->ramp_query);
     ow_doors_level_setup(sim);
@@ -1161,6 +1164,7 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
     /* Advance deterministic mission clock */
     sim->tick++;
     sim->sim_time_us += advance_us;
+    ow_panel_begin(&sim->picture.panel);
     sim_squad_letters(sim);
     acts = ow_sim_resolve_actions(&sim->input);
 
@@ -1181,6 +1185,7 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
 
         /* Phase A: Pre-player world objects & projectiles (0x4A9888) */
         combat_handled = ow_combat_step_world_pre(sim, dt_ms);
+        ow_panel_health_step(sim);
         ow_doors_step(sim);
         ow_struct_mover_step(sim);
 
@@ -1428,13 +1433,13 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
 
     ow_sounds_update(sim);
     ow_music_update(sim);
+    memcpy(sim->picture.above, sim->camera.pos, sizeof sim->picture.above);
     ow_body_camera_step(&sim->camera, sim->player.pos, &sim->player.combat.body, sim->has_dpc ? &sim->dpc : NULL,
                         &sim->clock);
     /* The rest of the frame in mission_run (0x47916C): the picture, and what is heard */
     sim->rng_updated = sim->rng_state;
     sim->sounds.updated = sim->audio_event_count;
     ow_picture_step(sim);
-    sim->rng_pictured = sim->rng_state;
     ow_sounds_frame(sim);
 }
 
@@ -1871,7 +1876,7 @@ int ow_sim_serialize_state_json(const ow_sim *sim, char *out_buf, size_t out_cap
              "\"angles\":[%.2f,%.2f,%.2f],\"hp\":%d,\"armor\":%d,\"grounded\":%s,"
              "\"jets_enabled\":%s,\"view\":\"%s\",\"last_hf_hit\":%s,\"last_hf_depth\":%d,"
              "\"last_hf_push\":[%d,%d,%d],\"last_ground_z\":%d,"
-             "\"suit_class\":%d,\"active_weapon_slot\":%d,\"jet_fuel\":%d,\"glider_active\":%s},",
+             "\"suit_class\":%d,\"active_weapon_slot\":%d,\"jet_fuel\":%d,\"glider_active\":%s,",
              (int)sim->player.unit_index,
              (int)sim->player.pos[0], (int)sim->player.pos[1], (int)sim->player.pos[2],
              (double)sim->player.vel[0], (double)sim->player.vel[1], (double)sim->player.vel[2],
@@ -1889,6 +1894,9 @@ int ow_sim_serialize_state_json(const ow_sim *sim, char *out_buf, size_t out_cap
              (int)sim->player.jet_fuel,
              sim->player.combat.glider_active ? "true" : "false");
     jw_raw(&w, tmp);
+    jw_raw(&w, "\"lantern_on\":");
+    jw_raw(&w, sim->effects.lantern < 0 ? "null" : sim->effects.lantern_off ? "false" : "true");
+    jw_raw(&w, "},");
     jw_target_and_squad(&w, sim);
 
     /* Flags */

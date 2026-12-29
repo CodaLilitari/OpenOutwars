@@ -14,7 +14,9 @@
 #include "renderer/ow_sha256.h"
 #include "standalone/ow_body_core.h"
 #include "standalone/ow_doors.h"
+#include "standalone/ow_effects.h"
 #include "standalone/ow_formats.h"
+#include "standalone/ow_looks.h"
 #include "standalone/ow_mission_core.h"
 #include "standalone/ow_picture.h"
 #include "standalone/ow_proj_core.h"
@@ -38,6 +40,7 @@ extern "C" {
 
 /* Stage 2 additive capacity constants */
 #define OW_SIM_MAX_PLAYERS        8u
+#define OW_SIM_SUIT_CLASSES       5u
 #define OW_SIM_PLAYER_AREAS       24u /* 0xA026A2 list cap in player_spawn_finalize (0x482940) */
 #define OW_SIM_MAX_WEAPON_SLOTS   6u
 #define OW_SIM_MAX_CTF_FLAGS      2u
@@ -105,6 +108,7 @@ enum {
  * fires it whatever he has there (0x3A to 0x3F) */
 #define OW_SIM_ACT_WEAPON(slot)     OW_SIM_ACT(42 + (slot))
 #define OW_SIM_ACT_FIRE_WEAPON(slot) OW_SIM_ACT(48 + (slot))
+#define OW_SIM_ACT_LIGHT            OW_SIM_ACT(54) /* 0x56: his lantern, in the two missions that give him one */
 
 /* What a stick does, and W, S, A and D: he walks and steps aside, and on his wings he dives, pulls
  * up and banks */
@@ -183,6 +187,7 @@ typedef struct ow_player_combat_ext {
     int32_t jet_recharge_tick;   /* modulo 2 grounded / modulo 8 airborne */
     int32_t radar_sig;           /* +0x12: how clearly he shows on the scanners */
     int32_t fired;               /* +0x4608: he has shot since that was last worked out */
+    int32_t flash;               /* +0x4609: his gun has flashed in this update */
     int32_t sensor_shield_ticks; /* item 2640 (0x2A30 = 10800t) */
     int32_t cloak_ticks;         /* item 2630 (0x1C20 = 7200t) */
     int32_t anti_jump_burn_ticks;/* disruptor disable timer (0x3C = 60t) */
@@ -405,6 +410,14 @@ typedef struct ow_sim_projectile {
     float   pos_frac[3];
 } ow_sim_projectile;
 
+/* Two players may use the very same suit file at different moments
+ * in a motion. Only the skeleton, never the on-disk model, is per slot. */
+typedef struct ow_pilot_picture {
+    const ow_dpc_scene *suit;
+    ow_motion_pose      pose;
+    int32_t             clip, time;
+} ow_pilot_picture;
+
 typedef struct ow_sim {
     int            loaded;
     char           mission_name[OW_MIS_LABEL_CAP];
@@ -477,10 +490,13 @@ typedef struct ow_sim {
     ow_doors       doors;      /* the level's doors, lift and key */
     ow_script_fx   script_fx;  /* what the mission's script has set going */
     ow_picture     picture;    /* what moves by itself, as the last picture has left it */
+    ow_effects     effects;    /* what smokes, burns and glows */
+    ow_looks       looks;      /* and what the shots look like */
 
     /* Stage 2 additive simulation state (zero breaking changes to Phase 4 fields above) */
     int32_t              physics_mode; /* ow_sim_physics_mode */
     uint8_t              mp_mode;      /* ow_mp_mode (0..5) */
+    uint8_t              mp_client;    /* host supplies remote motion and respawns */
     int32_t              local_player_slot; /* 0..7 (default 0) */
     int32_t              mp_score_limit;
     int32_t              mp_team_scores[2];
@@ -513,6 +529,11 @@ typedef struct ow_sim {
     void                *ai_ctx;       /* owned by ow_ai */
     void                *net_ctx;      /* optional back-pointer to ow_net_session */
     const ow_pe_string_table *res_strings; /* optional non-owning owres.dll string table */
+
+    /* The network roster can change suit and gender during a mission.
+     * Borrow the models from the game, as for the campaign's suit. */
+    const ow_dpc_scene *mp_suits[OW_SIM_SUIT_CLASSES][2];
+    ow_pilot_picture    pilot_picture[OW_SIM_MAX_PLAYERS];
 } ow_sim;
 
 /* Lifecycle */

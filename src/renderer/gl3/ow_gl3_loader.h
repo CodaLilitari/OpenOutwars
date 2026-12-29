@@ -48,6 +48,7 @@ typedef ptrdiff_t      OWGLsizeiptr;
 #define OW_GL_CULL_FACE                  0x0B44u
 #define OW_GL_DEPTH_TEST                 0x0B71u
 #define OW_GL_BLEND                      0x0BE2u
+#define OW_GL_SAMPLE_ALPHA_TO_COVERAGE   0x809Eu
 #define OW_GL_SCISSOR_TEST               0x0C11u
 #define OW_GL_UNPACK_ALIGNMENT           0x0CF5u
 #define OW_GL_PACK_ALIGNMENT             0x0D05u

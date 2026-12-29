@@ -511,6 +511,20 @@ static int next_picture(ow_sim *sim)
     return n;
 }
 
+/* The model has already been visited at rng_pictured. On this empty
+ * stage ow_panel_finish then draws once for each of five nonempty gauges
+ * and three times for the radar ring, even when the jitter mask is zero.
+ * Check both boundaries. An extra draw cannot hide in the cockpit count. */
+static void check_suit_draws(ow_sim *sim, int draws)
+{
+    uint32_t expected = sim->rng_state;
+    int total = next_picture(sim);
+    int i;
+    for (i = 0; i < draws; ++i) expected = expected * 0x41C64E6Du + 0x3039u;
+    OW_ASSERT_EQ_U32(sim->rng_pictured, expected);
+    OW_ASSERT_EQ_INT(total, draws + 5 + 3);
+}
+
 static void test_his_own_figure(void)
 {
     stage *s = stage_new();
@@ -525,7 +539,7 @@ static void test_his_own_figure(void)
     ow_picture_reset(sim);
     sim->camera.view = OW_VIEW_NEAR;
     b->jet_active = 0u;
-    for (i = 0; i < 3; i++) OW_ASSERT_EQ_INT(next_picture(sim), 0);
+    for (i = 0; i < 3; i++) check_suit_draws(sim, 0);
     seen = ow_picture_model(sim, &suit->scene);
     OW_ASSERT(seen != NULL && seen->raw != suit->scene.raw_data);
     now = seen->raw[suit->goes_on + 0x0Cu];
@@ -560,7 +574,7 @@ static void test_his_own_figure(void)
         b->glider_anim_cnt = open ? 5 : 0;
         sim->player.max_hp = 50;
         sim->player.hp = hurt ? 24 : 25;
-        OW_ASSERT_EQ_INT(next_picture(sim), jets); /* the flame is any of its pictures */
+        check_suit_draws(sim, jets); /* the flame is any of its pictures */
         OW_ASSERT_EQ_INT(seen->raw[suit->jets + 7u], jets);
         OW_ASSERT_EQ_INT(seen->raw[suit->wings + 7u], open);
         OW_ASSERT_EQ_INT(seen->raw[suit->unfolds + 7u], open ? 5 : 0);

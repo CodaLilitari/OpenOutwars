@@ -28,6 +28,7 @@ typedef struct ow_audio_config {
     uint32_t      mix_rate;      /* 44,100 frames a second, or 22,050 or another multiple of that */
     int           open_device;   /* 1 = open SDL3 playback stream, 0 = offline mixer only */
     int           start_paused;  /* 1 = keep SDL3 device stream paused (for deterministic tests) */
+    int           limit_mix;      /* 1 = stereo lookahead, 135 output frames of latency */
 } ow_audio_config;
 
 typedef struct ow_audio_ctx ow_audio_ctx;

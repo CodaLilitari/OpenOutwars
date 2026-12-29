@@ -22,15 +22,12 @@ if str(_TOOLS_DIR) not in sys.path:
 
 import mis_tool  # noqa: E402
 
-# Missions with verified non-trivial 900-frame idle outcomes matching
-# tests/phase4/test_ai_campaign_all_missions.c and real outwars.exe traces:
-# - anub03, dead03, anub3m: mission_start == 2 ("Glider Wing": 0x482FA4/0x42EB52/0x42EDAC)
-#   high-altitude canyon drops gliding inside canyon at frame 900 (anub3m MP respawns
-#   into glider drop after crashing and hitting the canyon killplane).
-# - dead04: grounded on Level-1 op8 floor (~188441); exposed to nearby L1BaddieA fire.
-# Note: Jug01, oasis6, rag02, and ANUB05 all stay grounded, alive, and running (result=0)
-# at 900 frames, matching the real outwars.exe Item 4 traces!
-_GLIDER_HIGH_DROP_MISSIONS = frozenset({"anub03", "dead03", "anub3m"})
+# Check starts against the mission file. A landing can be a bounce
+# when another suit is in the way. The seed-42 sweep at 900 frames
+# includes drops still in progress as well as gliders that landed.
+_GLIDER_STARTS = frozenset({"anub03", "dead03", "anub3m", "jug02", "jug03", "rag05"})
+_AIRBORNE_AT_900 = frozenset({"anub03", "dead03", "rag05"})
+_PLAYER_DEAD = 1  # OW_MISSION_PLAYER_DEAD, a distinct result from script failure
 _GROUNDED_COMBAT_DEATH_FLOORS = {
     "dead04": (188000, 189000),
 }
@@ -84,6 +81,7 @@ def check_mission_outcome(
     mis_path: Path,
     state: dict,
     frames: int,
+    seed: int = 42,
 ) -> list[str]:
     """Validate grounded/alive/bounds/outcome rules (matching test_ai_campaign_all_missions.c)."""
     errs: list[str] = []
@@ -108,15 +106,28 @@ def check_mission_outcome(
     if z_top > z_bot and not (z_bot - 256 <= z <= z_top + 512):
         errs.append(f"{name}: z={z} outside .MIS Z bounds [{z_bot - 256}, {z_top + 512}]")
 
-    if key in _GLIDER_HIGH_DROP_MISSIONS:
+    if key in _GLIDER_STARTS:
         if mission_start != 2:
             errs.append(f"{name}: expected mission_start==2, got {mission_start}")
+        if seed == 42 and frames == 900:
+            if key in _AIRBORNE_AT_900:
+                if not glider or grounded:
+                    errs.append(f"{name}: expected active glider in flight at frame 900")
+            elif not grounded or glider:
+                errs.append(f"{name}: expected a landing by frame 900")
         if not grounded and not glider:
             errs.append(f"{name}: ungrounded without glider at z={z} vz={vz:.0f}")
         if hp <= 0:
             errs.append(f"{name}: expected alive during glider drop, got hp={hp}")
         if result != 0:
             errs.append(f"{name}: expected result=0, got {result}")
+    elif key == "oasis3" and seed == 42 and frames == 900:
+        # The three marines fire in this free-for-all. Standing
+        # still ends in a grounded combat death in GOG 1.0.
+        if not grounded:
+            errs.append(f"{name}: ungrounded at z={z} vz={vz:.0f}")
+        if hp > 0 or result != _PLAYER_DEAD:
+            errs.append(f"{name}: expected a combat death (hp={hp}, result={result})")
     elif key in _GROUNDED_COMBAT_DEATH_FLOORS:
         z_lo, z_hi = _GROUNDED_COMBAT_DEATH_FLOORS[key]
         if not grounded:
@@ -166,7 +177,7 @@ def main(argv: list[str]) -> int:
             + (" glider" if glider else "")
         )
         if args.check:
-            failures.extend(check_mission_outcome(name, mis_path, b, args.frames))
+            failures.extend(check_mission_outcome(name, mis_path, b, args.frames, args.seed))
 
     if args.check and failures:
         print(f"\nFAIL ({len(failures)}/{len(missions)}):", file=sys.stderr)

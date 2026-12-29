@@ -1079,6 +1079,22 @@ static int alloc_slot_for_peer(ow_net_session *sess, ow_sim *sim, uint32_t peer_
     return -1;
 }
 
+/* 0x46773D changes motion independently of the pilot's movement.
+ * The upper half of the OWP2 state byte was unused. A zero keeps
+ * the velocity fallback for peers that do not send a motion. */
+static uint8_t snapshot_player_state(const ow_sim_remote_player *rp)
+{
+    const ow_body_state *body = &rp->combat.body;
+    uint32_t motion = 0;
+    if (body->posture_rate > 0 && body->posture < 14u)
+        motion = body->posture == 11u && body->jet_active ? 15u : (uint32_t)body->posture + 1u;
+    return (uint8_t)((rp->grounded ? 1u : 0u) |
+                     (rp->combat.glider_active ? 2u : 0u) |
+                     (rp->combat.cloak_ticks > 0 ? 4u : 0u) |
+                     (rp->combat.sensor_shield_ticks > 0 ? 8u : 0u) |
+                     (motion << 4));
+}
+
 static void cache_players_from_sim(ow_net_session *sess, const ow_sim *sim)
 {
     uint32_t i;
@@ -1112,10 +1128,7 @@ static void cache_players_from_sim(ow_net_session *sess, const ow_sim *sim)
         dst->active_weapon = (uint8_t)((rp->combat.active_weapon_slot >= 0 &&
                                         rp->combat.active_weapon_slot < (int32_t)OW_SIM_MAX_WEAPON_SLOTS)
                                        ? rp->combat.active_weapon_slot : 0);
-        dst->state_bits    = (uint8_t)((rp->grounded ? 1u : 0u) |
-                                       (rp->combat.glider_active ? 2u : 0u) |
-                                       (rp->combat.cloak_ticks > 0 ? 4u : 0u) |
-                                       (rp->combat.sensor_shield_ticks > 0 ? 8u : 0u));
+        dst->state_bits    = snapshot_player_state(rp);
         dst->score         = clamp_i16(rp->combat.score);
         dst->kills         = clamp_i16(rp->combat.kills);
         dst->deaths        = clamp_i16(rp->combat.deaths);
@@ -1171,10 +1184,7 @@ static void build_snapshot_from_sim(const ow_sim *sim, ow_msg_world_snapshot *sn
         ps->active_weapon = (uint8_t)((rp->combat.active_weapon_slot >= 0 &&
                                        rp->combat.active_weapon_slot < (int32_t)OW_SIM_MAX_WEAPON_SLOTS)
                                       ? rp->combat.active_weapon_slot : 0);
-        ps->state_bits    = (uint8_t)((rp->grounded ? 1u : 0u) |
-                                      (rp->combat.glider_active ? 2u : 0u) |
-                                      (rp->combat.cloak_ticks > 0 ? 4u : 0u) |
-                                      (rp->combat.sensor_shield_ticks > 0 ? 8u : 0u));
+        ps->state_bits    = snapshot_player_state(rp);
         ps->score         = clamp_i16(rp->combat.score);
         ps->kills         = clamp_i16(rp->combat.kills);
         ps->deaths        = clamp_i16(rp->combat.deaths);
@@ -2021,6 +2031,17 @@ static void client_maybe_download_custom_mission(ow_net_session *sess,
     }
 }
 
+/* 0x46754C..0x4675BD. The incoming row still has the last position
+ * when a remote pilot's health crosses zero. A reliable kill and the
+ * following snapshot can both report the same death. */
+static void client_remote_death(ow_sim *sim, int32_t slot, int32_t hp)
+{
+    const ow_sim_remote_player *rp = &sim->players[slot];
+    if (slot == sim->local_player_slot || !rp->active || rp->hp <= 0 || hp > 0) return;
+    ow_sound(sim, 0x4F, OW_SOUND_NOBODY, OW_SOUND_AS_IT_IS, rp->pos);
+    (void)ow_fx_cloud_new(&sim->effects, rp->pos, 0x80, OW_CLOUD_BLAST);
+}
+
 static void client_handle_packet(ow_net_session *sess, ow_sim *sim,
                                  const uint8_t *data, uint32_t len)
 {
@@ -2099,8 +2120,12 @@ static void client_handle_packet(ow_net_session *sess, ow_sim *sim,
                                       &hp, &armor, &suit, NULL) != 0) return;
         if (sim != NULL && slot >= 0 && (uint32_t)slot < OW_SIM_MAX_PLAYERS) {
             ow_sim_remote_player *rp = &sim->players[slot];
+            if (rp->active && !rp->alive && hp > 0 && slot == sim->local_player_slot) {
+                rp->combat.suit_class = suit;
+                ow_combat_respawn_at(sim, slot, pos);
+            }
             rp->active            = 1;
-            rp->alive             = 1;
+            rp->alive             = hp > 0;
             rp->pos[0]            = pos[0];
             rp->pos[1]            = pos[1];
             rp->pos[2]            = pos[2];
@@ -2172,6 +2197,7 @@ static void client_handle_packet(ow_net_session *sess, ow_sim *sim,
                 sim->projectiles[i].active = 0;
             }
         }
+        ow_looks_sync(sim);
 
         /* Reconcile local player and set smooth interpolation targets for remote players */
         for (i = 0u; i < OW_SIM_MAX_PLAYERS; i++) {
@@ -2182,6 +2208,16 @@ static void client_handle_packet(ow_net_session *sess, ow_sim *sim,
                 sess->interp[i].valid = 0;
                 continue;
             }
+            if (rp->active && !rp->alive && ps->alive && ps->hp > 0) {
+                /* Never interpolate through a respawn. A predicted death
+                 * can leave the local body down after HP recovers. */
+                sess->interp[i].valid = 0;
+                if ((int32_t)i == sim->local_player_slot) {
+                    rp->combat.suit_class = (int32_t)ps->suit_class;
+                    ow_combat_respawn_at(sim, (int)i, ps->pos);
+                }
+            }
+            client_remote_death(sim, (int32_t)i, (int32_t)ps->hp);
             rp->active                     = 1;
             rp->alive                      = ps->alive ? 1 : 0;
             rp->combat.team                = (int32_t)ps->team;
@@ -2228,8 +2264,13 @@ static void client_handle_packet(ow_net_session *sess, ow_sim *sim,
                 ow_sim_sync_slot_to_local_player(sim);
             } else {
                 ow_remote_interp *ip = &sess->interp[i];
+                const unsigned motion = (unsigned)ps->state_bits >> 4;
+                ow_body_state *body = &rp->combat.body;
                 float target_yaw = (float)ps->yaw_cdeg * 0.01f;
                 int32_t jump_d = dist_3d_i32(rp->pos, ps->pos);
+                body->posture = (uint8_t)(motion == 15u ? 11u : motion ? motion - 1u : 0u);
+                body->posture_rate = motion ? (body->posture == 6u || body->posture == 7u ? 11 : 8) : 0;
+                body->jet_active = (uint8_t)(motion == 15u);
                 if (!ip->valid || jump_d > 1024) {
                     rp->pos[0]     = ps->pos[0];
                     rp->pos[1]     = ps->pos[1];
@@ -2284,6 +2325,7 @@ static void client_handle_packet(ow_net_session *sess, ow_sim *sim,
                 }
             }
             if (kev.victim_slot >= 0 && (uint32_t)kev.victim_slot < OW_SIM_MAX_PLAYERS) {
+                client_remote_death(sim, kev.victim_slot, 0);
                 sim->players[kev.victim_slot].alive         = 0;
                 sim->players[kev.victim_slot].hp            = 0;
                 sim->players[kev.victim_slot].combat.deaths = kev.victim_deaths;
@@ -2597,6 +2639,7 @@ int ow_net_session_host(ow_net_session *sess, ow_sim *sim,
     if (sim != NULL) {
         uint32_t i;
         sim->local_player_slot = 0;
+        sim->mp_client         = 0u;
         sim->mp_mode           = sess->mp_mode;
         sim->mp_match_over     = 0;
         sim->mp_winner_slot    = -1;
@@ -2748,6 +2791,7 @@ int ow_net_session_step(ow_net_session *sess, ow_sim *sim, uint32_t dt_ms)
     uint32_t n, i;
 
     if (sess == NULL || sess->role == OW_NET_ROLE_OFFLINE || sess->transport == NULL) {
+        if (sim != NULL) sim->mp_client = 0u;
         return 0;
     }
     if (dt_ms == 0u) dt_ms = OW_SESS_SNAP_PERIOD_MS;
@@ -2926,6 +2970,7 @@ int ow_net_session_step(ow_net_session *sess, ow_sim *sim, uint32_t dt_ms)
     /* Smooth interpolation of remote players */
     if (sim != NULL) {
         float dt_s = (float)dt_ms * 0.001f;
+        sim->mp_client = (uint8_t)(sess->welcomed != 0);
         for (i = 0u; i < OW_SIM_MAX_PLAYERS; i++) {
             ow_remote_interp *ip = &sess->interp[i];
             ow_sim_remote_player *rp = &sim->players[i];

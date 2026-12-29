@@ -2104,7 +2104,7 @@ int ow_hy_break(ow_hy_shatter pool[OW_HY_SHATTERS], const int32_t pos[3], int32_
             v[2] = up + (ow_unit_rand(seed) & 31);
         }
     }
-    return 1;
+    return (int)(fx - pool) + 1;
 }
 
 /* 0x453CAB uses the incoming Z, before the weapon and move slots. The flying
@@ -2135,9 +2135,11 @@ int hyr_floor_death(ow_hy_rule_ctx *c)
     return c->l->hp < 1; /* 0x453D05 */
 }
 
-/* The end of the actor's own tick (0x453E16), before his class goes on */
+/* The end of the actor's own tick (0x453D5B, 0x453E16), before his class goes on */
 void hyr_burns(ow_hy_rule_ctx *c)
 {
+    if (c->w->shows != NULL)
+        c->w->shows(c->w->die_user);
     if (c->w->burns != NULL)
         c->w->burnt += c->w->burns(c->w);
 }

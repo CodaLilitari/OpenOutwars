@@ -39,7 +39,25 @@ Measured with `tools/replay_traces.py` in exact mode (`tol=0`) against `openoutw
 
 ### Current measurements
 
-See the [19 December comparison table](review-2026-12-19.md#original-recordings) for all eight complete matches, 6,882 ticks with per-tick synchronization, and independent RNG checks. The stage tables below preserve earlier measurements. The [agent comparison hook](phase4.md#compare-a-recording) returns the same JSON report as the CLI and counts its RNG comparisons.
+**26 December 2026.** The eight original recordings match on all 6,882 updates with the generator set just once at the start of each play. All eight loads match independently. After every frame with a following update the generator is already at its next recorded state (6,874/6,874). The absent eight comparisons are the final frames, one per play. `Jug01_idle` matches 900/900 updates and 899/899 boundaries. The controls, clock and eight files are unchanged.
+
+```sh
+python3 tools/replay_traces.py --exe build/openoutwars --game-dir "$GAME_DIR" --continuous
+```
+
+| Generator input | Synchronized starts | Exact plays | Matching frame boundaries |
+| --- | ---: | ---: | ---: |
+| Default, every recorded start | 6,882 | 8/8 | 6,874/6,874 |
+| `--continuous`, first start only | 8 | 8/8 | 6,874/6,874 |
+| `--free-run`, no starts | 0 | 3/8 | No reference states retained |
+
+The original reseeds from `time_now_us` on spawn (`0x42EB0B`–`0x42EB10`), after loading. Removing the initial seed changes the experiment. With `--free-run` the first gameplay differences in this build are `Mik01_route` 1 (squad 16 position), `ANUB03_glider` 19 (squad 1 position), `rag02_idle` 39 (player HP and armour), `oasis6_idle` 54 (squad 1 position) and `Jug01_idle` 431 (player HP and armour). The earlier [19 December measurements](review-2026-12-19.md#original-recordings) used per-tick synchronization.
+
+In the executable the switch is `--trace-continuous`. The [agent comparison hook](phase4.md#compare-a-recording) accepts `continuous: true`. Both keep the recorded mission clock. In the compact playback tests, set `OW_RECORDINGS_CONTINUOUS=1` as well as `OW_TEST_GAME_DIR` for the same one-seed check. On the 169 plays in `traces/emulated/` the stored update hashes and all 93,896 frame boundaries agree in both modes. These are compact checks of 94,065 updates. The full field comparisons above use the original OWTR files.
+
+**29 December 2026.** `emulate_game.py compare` counts the numbers of whole frames as well: each update begins on the recorded state, and the engine has to reach the next one by itself. In 1,386 recordings ([what they play](reverse-engineering.md#whole-missions)) with 877,007 updates it does so in each of the 875,621 frames between two updates. (1,119 of them are different plays, with 731,344 updates. The others are the same plays, recorded again with more fields.) At first twelve frames in five of them had three numbers too few, because whoever dies in a fire has been offered to the radar before that.
+
+### Earlier free runs
 
 **Free runs.** `tools/replay_traces.py --free-run` leaves out the recorded per-tick states. Each replay then starts on the load's state and draws on its own stream to the end. First differing tick on 21 December, a dash for none:
 
@@ -152,12 +170,12 @@ The fourth section holds any of `r=`, `c=`, `e=`, `p=`, `v=`, `s=`, `f=` and `m=
 - **Mode bitmask (`mode_hex`):** `0x01` glider active, `0x02` jetpack thrusting, `0x04` underwater, `0x08` dead / death timer active, `0x10` mission end queued.
 - **Triggers (`trig_csv_or_->`):** Sorted unique `.MIS` trigger indices fired on that tick, or `-` if none.
 - **Units (`units_semi_or_->`):** Sorted ascending by numeric `.MIS` `unit_id`, each entry `unit_id,x,y,z,hp,state_flags_hex` separated by `;`, or `-` if none (`state_flags`: `0x01` active, `0x02` alive, `0x04` LOD materialized, `0x08` the player's own squad, squad `+0xA5`: his own loses it when it turns on him, and one that joins him gets it).
-- **Generator state (`r=<seed_hex>`, optional):** The game's `rand()` seed (the per-thread dword whose address `0x4C65CF` returns) as the simulation tick began, read before the original's tick runs. `rand()` (`0x4C65D9`) is the C standard's sample generator: `seed = seed * 0x41C64E6D + 0x3039`, result `(seed >> 16) & 0x7FFF`. The standalone draws from the same generator (`ow_sim_next_rand`), and a replay sets its state to the recorded one at the start of every tick that has the section, so a draw the standalone does not make, or makes in another order, misplaces the others only until the end of that tick. A trace without the section replays from the standalone's own seed (`--seed`, default 1). The draws made while the mission loads (every unit actor's setup and weapons) come before tick 0 ([Unit actors](reverse-engineering.md#unit-actors)). `--trace-dump` writes the state each of the standalone's ticks started from. The header's `seed` is metadata (`OW_TRACE_SEED`); the original seeds from its clock (section 2).
+- **Generator state (`r=<seed_hex>`, optional):** The game's `rand()` seed (the per-thread dword whose address `0x4C65CF` returns) as the simulation tick began, read before the original's tick runs. `rand()` (`0x4C65D9`) is the C standard's sample generator: `seed = seed * 0x41C64E6D + 0x3039`, result `(seed >> 16) & 0x7FFF`. The standalone draws from the same generator (`ow_sim_next_rand`), and by default a replay sets its state to the recorded one at the start of every tick that has the section, so a draw the standalone does not make, or makes in another order, misplaces the others only until the end of that tick. A trace without the section replays from the standalone's own seed (`--seed`, default 1). The draws made while the mission loads (every unit actor's setup and weapons) come before tick 0 ([Unit actors](reverse-engineering.md#unit-actors)). `--trace-dump` writes the state each of the standalone's ticks started from. The header's `seed` is metadata (`OW_TRACE_SEED`); the original seeds from its clock (section 2).
 - **Mission clock (`c=<clock_us>`, optional):** The original's mission clock as the simulation tick ends: the signed microsecond total at `0xA031A0` (offset `+4` of the objective block `0xA0319C`), read after the original's tick runs. `triggers_update` (`0x4843FC`, called from `mission_sim_tick`) adds the time since its previous call (`time_now_us` `0x4CC318`) to that total and fires the per-second time triggers when the whole seconds grow; the mission countdown advances by the same increment (`ow_triggers_update` in `src/hook/mission.c`). A replay of a tick with the token advances the standalone's clock and countdown by whatever ends the tick on the recorded total. Without it, the standalone's own clock runs: the first frame clamped to 50 ms, then each tick's `dt_us`. `--trace-dump` writes the standalone's total after each tick.
-- **The draws (`e=<seed_hex>`, a replay's dump and the emulator):** The generator's state as the tick ended. For a recording of the real game the comparison uses the next tick's `r=`. For a dump it uses that tick's `e=` directly, including the final tick. The following `r=` can differ when the replay resets the generator at the start of a tick. The JSON report counts the ticks that agree and the first that does not (`draws`), and `tools/replay_traces.py` prints them. No adjacent pair in the eight original recordings agrees with the current standalone. Generator checks are diagnostic and separate from frame matching.
+- **The draws (`e=<seed_hex>`, a replay's dump and the emulator)** mark the end of simulation, before the picture. `draws` checks an explicit `e=` on the same tick. Otherwise it compares the state after the picture, panel and sounds with the next `r=` where both starts are present. `frame_rng` always checks consecutive recorded starts, even when `e=` is present. Read `alike` against `compared`. `first_div` gives the preceding tick, -1 for agreement or -2 with no observations. Both checks precede any reset and are independent of gameplay matching.
 - **The picture's draws (`p=<seed_hex>`, a replay's dump and the emulator):** The generator's state when `render_collect` (`0x4DF338`) has gone through the picture after the tick, and so through all that [moves by itself](reverse-engineering.md#parts-that-move-by-themselves). Those draws are the first after the tick, before the clouds and fragments take theirs, so `e=` and `p=` together say how many there were. The JSON report has them under `pictures`. After the last tick of a mission that is over there is no picture.
 - **The view (`v=<pitch>,<roll>,<yaw>@<x>,<y>,<z>`, a replay's dump and the emulator):** How the picture after the tick is turned, and where it is seen from (`0x47A833`).
-- **The sounds (`s=`, `f=`, a replay's dump and the emulator):** What is [asked of the sounds](reverse-engineering.md#what-is-heard) during the tick, and what in the frame after it, in the order in which that happens and with semicolons between. `41.0*67@1,-2,3` begins sound `0x41` of number 0, 67 loud, at that place; what is as it always is, is left out. With `>` before it a sound goes along to the place, and with `/` it ends (`/41` everybody's). Both stand there only if it has begun. `"cmders/h_o1a"` is a file below `voices/`, and `""` cuts off whoever speaks. A replay of a recording that has `s=` compares it (`sounds` in the JSON report). `emulate_game.py compare` compares `f=` as well, but for dead03's comets far away (`9a`), because they go by random numbers that come after those of the whole picture.
+- **The sounds (`s=`, `f=`, a replay's dump and the emulator):** What is [asked of the sounds](reverse-engineering.md#what-is-heard) during the tick, and what in the frame after it, in the order in which that happens and with semicolons between. `41.0*67@1,-2,3` begins sound `0x41` of number 0, 67 loud, at that place; what is as it always is, is left out. With `>` before it a sound goes along to the place, and with `/` it ends (`/41` everybody's). Both stand there only if it has begun. `"cmders/h_o1a"` is a file below `voices/`, and `""` cuts off whoever speaks. A replay of a recording that has `s=` compares it (`sounds` in the JSON report). `emulate_game.py compare` compares `f=` as well.
 - **The music (`m=`, a replay's dump and the emulator):** What the frame after the tick does with [the music and the ambience](reverse-engineering.md#music), in that order and with semicolons between. `c3-f200303` has the disc play from the beginning of track 3 to 3:32 and 15 frames of it: both places are hexadecimal, with a byte each for the frames, the seconds, the minutes and the track. `c/` stops it. `w3` begins the file for piece 3, and `w/` ends it. `a5` and `a/` do the same for the ambience. `c*18961`, `w*93` and `a*60` say how loud each is from now on, of 65,535 for the disc and of 127 for the files. The first tick has what the mission's beginning has done as well.
 - **A whole player (`whole=<hp>,<armour>`, optional header key):** For as long as he lives he has so many hit points and so much armour before each tick, so that he lives longer.
 - **Load states (`rng_at_load=<hex>`, `rng_after_load=<hex>`, optional header keys):** The generator state as `mission_load_entities` (`0x483258`) begins and as it returns. The replay reads both states and the draw count from the actual actor build, before the tactical fire timers are set. Every squad's creation draws come in between ([Unit actors](reverse-engineering.md#unit-actors)), so a port of the load that starts from `rng_at_load` must end on `rng_after_load`; the replay reports whether the standalone's does (`load` in the JSON report). The load runs before `mission_run` (`0x47916C`), so the recorder keeps both and writes them into the header when the mission starts; draws made between the load and the first tick separate `rng_after_load` from tick 0's `r=`.
@@ -209,7 +227,7 @@ python3 tools/emulate_game.py record /path/to/outwars-gog /tmp/rec Jug01 \
 python3 tools/emulate_game.py compare /path/to/outwars-gog /path/to/openoutwars /tmp/rec/*.owtr
 ```
 
-A second of play takes about two seconds. `--keys` picks one of nine ways to play, or takes a list of keys, `--mouse` moves the mouse as well, and `--step vary` an uneven frame rate. With `--whole` he is whole again before each update, for as long as he lives. `--mission-file` takes a changed copy of the mission's file, for a player who starts beside a door or a script that plays an effect at once. The recording then has in a comment what is changed, as numbers, so everybody else needs only the game's own file.
+A second of play takes about two seconds. `--keys` picks one of ten ways to play (including `light` for two-update lantern presses), or takes a list of keys, `--mouse` moves the mouse as well, and `--step vary` an uneven frame rate. With `--whole` he is whole again before each update, for as long as he lives. `--mission-file` takes a changed copy of the mission's file, for a player who starts beside a door or a script that plays an effect at once. The recording then has in a comment what is changed, as numbers, so everybody else needs only the game's own file.
 
 **Against the real game.** `again` plays the recordings of `traces/original/` with their keys, their clock and their random states:
 
@@ -217,7 +235,7 @@ A second of play takes about two seconds. `--keys` picks one of nine ways to pla
 python3 tools/emulate_game.py again /path/to/outwars-gog traces/original/*.owtr
 ```
 
-All eight come out the same in every field, on all 6,882 updates. In two updates of `Anub01_combat_jet` the emulator begins with another random state than the recording: what the picture draws between two updates goes by the real machine's clock.
+All eight come out the same in every field, on all 6,882 updates. An earlier run needed two corrections to `Anub01_combat_jet`. A 26 December run with the recorder's window and recorded clock needed no corrections after the first seed in any of the eight.
 
 **Small recordings.** Whole ones of all missions take more than ten megabytes. `small` keeps what is needed to play them again and to see whether anything is not the same, which is about 5 KB for a mission: the keys, the steps, how many random numbers there are from one update to the next and how many of them the picture's moving parts take, and 16 bits of a hash of each line and of what every 30 updates ask of the sounds. They are in `traces/emulated/`:
 
@@ -242,7 +260,31 @@ python3 tools/emulate_game.py again /path/to/outwars-gog traces/emulated/fight.t
 python3 tools/emulate_game.py compare /path/to/outwars-gog /path/to/openoutwars /tmp/whole/Jug01_fight6.owtr
 ```
 
-`compare` names what is not the same and the first update in which it is not. For a closer look a script of one's own can watch any address of the program: `Game.watch(address, function)` calls the function each time that the program comes there.
+`compare` names what is not the same and the first update in which it is not. `the numbers of the whole frame` are those that the engine has drawn from one update to the next, for the picture, the instruments and the sounds. For a closer look a script of one's own can watch any address of the program: `Game.watch(address, function)` calls the function each time that the program comes there.
+
+### Checking a new recording
+
+For an unchanged mission, `tools/replay_traces.py --emulated` accepts the emulator's extended frames. Add `--continuous` to use only the first recorded update seed. Ordinary validation still restricts hook recordings to their 32-bit action mask and the optional `r=` and `c=` fields. Emulation and standalone dumps use a 64-bit action mask, including bit 54 for the lantern. Use `tools/emulate_game.py compare` for recordings that change the mission file. It reconstructs the changed copy in a temporary folder.
+
+**Two cases in the 38-mission idle sweep, 26 December 2026.** The original installs a clock-derived seed at spawn. For these two checks, give it the state reported by the standalone's `read_state` (`--json-control`, `rng_state`) just after loading the mission with seed 42, before sending any input. This controls a single external clock value. The load begins independently at 42 in both engines. No later state is supplied to the emulator. These are new controlled plays, separate from the eight hook recordings. Use a fresh output directory outside the checkout.
+
+```bash
+python3 tools/emulate_game.py record "$GAME" "$OUT" Oasis3 --keys idle --seed 42 \
+    --updates 900 --step 33000 --rng-at-load 42 --rng-at-spawn 0x9754edc9
+python3 tools/emulate_game.py record "$GAME" "$OUT" rag05 --keys idle --seed 42 \
+    --updates 900 --step 33000 --rng-at-load 42 --rng-at-spawn 0xc2e78709
+python3 tools/replay_traces.py --emulated --continuous --traces-dir "$OUT" \
+    --game-dir "$GAME" --exe "$EXE" --json
+python3 tools/emulate_game.py compare "$GAME" "$EXE" "$OUT"/*.owtr
+python3 tools/idle_sweep.py "$EXE" "$GAME" 900 --seed 42 --check
+```
+
+| Mission | Load draws | Updates compared | Matching frame boundaries | Last update in the original |
+| --- | ---: | ---: | ---: | --- |
+| Oasis3 | 7 | 551 | 550/550 | Grounded, HP −1, armour 0, player dead, z 477 |
+| rag05 | 188 | 900 | 899/899 | Glider still active, HP 50, armour 35, running, z 4444 |
+
+The original stops at death. The installed sweep checks the state after 900 requested steps. It also checks speed, height and the start type in the mission file. See [the Python check](../tools/idle_sweep.py) and [its C counterpart](../tests/phase4/test_ai_campaign_all_missions.c).
 
 ## 6. Phase 2 Regression Verification for `src/hook/` Changes
 

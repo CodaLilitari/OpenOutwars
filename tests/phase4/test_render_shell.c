@@ -22,6 +22,7 @@
 
 #if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
 #include "renderer/ow_renderer.h"
+#include "renderer/ow_tex_cache.h"
 #endif
 
 #if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
@@ -623,6 +624,97 @@ static void shows(const ow_shell *sh, ow_shell_screen screen, int music)
     OW_ASSERT_EQ_INT(ow_shell_music(sh), music);
 }
 
+static void shell_click(ow_shell *sh, ow_game *game, int x, int y)
+{
+    ow_shell_event event = {0};
+    event.x = x;
+    event.y = y;
+    event.type = OW_SHELL_EVT_MOUSE_DOWN;
+    OW_ASSERT_EQ_INT(ow_shell_handle_event(sh, game, &event), 1);
+    /* game_menu_mouse delivers the release only while in a menu. */
+    if (ow_game_in_menu(game)) {
+        event.type = OW_SHELL_EVT_MOUSE_UP;
+        OW_ASSERT_EQ_INT(ow_shell_handle_event(sh, game, &event), 1);
+    } else {
+        OW_ASSERT_EQ_INT(ow_shell_get_screen(sh), OW_SHELL_IN_GAME);
+    }
+}
+
+static void test_single_mission_armory(void)
+{
+    const char *dir = getenv("OW_TEST_GAME_DIR");
+    const int32_t weapons[5] = {2, 5, 2, 1, 3};
+    const int32_t slots[6] = {OW_WEAP_PULSE_RIFLE, OW_WEAP_PLASMA_CANNON, OW_WEAP_GUIDED_MISSILE,
+                              OW_WEAP_SWARM_MISSILE, OW_WEAP_REMOTE_MINE, OW_WEAP_PROX_MINE};
+    if (!dir || !*dir) {
+        puts("  SKIP armory test (OW_TEST_GAME_DIR unset)");
+        return;
+    }
+    for (int enhanced = 0; enhanced < 2; ++enhanced) {
+        ow_game_config cfg;
+        ow_game *game = NULL;
+        ow_shell *sh;
+        const ow_sim *sim;
+        ow_game_config_defaults(&cfg);
+        cfg.game_dir = dir;
+        cfg.offline = cfg.enable_shell = cfg.offscreen = 1;
+        cfg.enable_audio = cfg.enable_input = 0;
+        cfg.renderer_name = "none";
+        cfg.visual_mode = enhanced ? OW_VMODE_ENHANCED : OW_VMODE_CLASSIC_SW;
+        OW_ASSERT_EQ_INT(ow_game_create(&cfg, &game), 0);
+        sh = ow_game_shell(game);
+        send_shell_key(sh, game, OW_DIK_DOWN);
+        send_shell_key(sh, game, OW_DIK_RETURN);
+        send_shell_key(sh, game, OW_DIK_RETURN);
+        shows(sh, OW_SHELL_BRIEFING, OW_MUSIC_BRIEFING);
+        send_shell_key(sh, game, OW_DIK_RETURN);
+        shows(sh, OW_SHELL_LOADOUT, OW_MUSIC_SHIP);
+        if (enhanced) {
+            /* Default focus is Deploy. Pass Back, then use the selectors. */
+            static const int delta[] = {1, 0, -1, 3, -1, 1, -1, 1, 2};
+            send_shell_key(sh, game, OW_DIK_DOWN);
+            for (int i = 0; i < 9; ++i) {
+                send_shell_key(sh, game, OW_DIK_DOWN);
+                for (int k = 0; k < abs(delta[i]); ++k)
+                    send_shell_key(sh, game, delta[i] < 0 ? OW_DIK_LEFT : OW_DIK_RIGHT);
+            }
+            send_shell_key(sh, game, OW_DIK_DOWN);
+            send_shell_key(sh, game, OW_DIK_RETURN);
+        } else {
+            /* Real armor.spt, weapons.spt and team.spt hotspot coordinates. */
+            shell_click(sh, game, 500, 146);
+            shell_click(sh, game, 156, 87);
+            shell_click(sh, game, 289, 92);
+            shell_click(sh, game, 490, 131);
+            shell_click(sh, game, 371, 92);
+            shell_click(sh, game, 490, 173);
+            shell_click(sh, game, 289, 202);
+            shell_click(sh, game, 490, 131);
+            shell_click(sh, game, 371, 202);
+            shell_click(sh, game, 490, 117);
+            shell_click(sh, game, 330, 373);
+            shell_click(sh, game, 490, 145);
+            shell_click(sh, game, 171, 253);
+            shell_click(sh, game, 340, 325);
+            shell_click(sh, game, 464, 132);
+            shell_click(sh, game, 340, 375);
+            shell_click(sh, game, 464, 84);
+            shell_click(sh, game, 154, 321);
+        }
+        shows(sh, OW_SHELL_IN_GAME, OW_MUSIC_NOT_YET);
+        sim = ow_game_sim_const(game);
+        OW_ASSERT(sim->loaded && !sim->mission.multiplayer && !strcmp(sim->mission_name, "ia01"));
+        OW_ASSERT_EQ_INT(sim->player.combat.suit_class, OW_SUIT_ASSAULT);
+        OW_ASSERT_EQ_INT(sim->player.combat.gender, 0);
+        OW_ASSERT_EQ_INT(sim->mission.squadmates[0], 4);
+        OW_ASSERT_EQ_INT(sim->mission.squadmates[1], 0);
+        OW_ASSERT_EQ_INT(sim->mission.squadmates[2], -1);
+        for (int i = 0; i < 5; ++i) OW_ASSERT_EQ_INT(sim->mission.weapons[i], weapons[i]);
+        for (int i = 0; i < 6; ++i) OW_ASSERT_EQ_INT(sim->player.combat.weapon_ids[i], slots[i]);
+        ow_game_destroy(game);
+    }
+}
+
 static void test_shell_all_11_screens(void)
 {
     ow_game_config cfg;
@@ -789,10 +881,6 @@ static void test_audio_bridge_and_web_json(void)
     OW_ASSERT_STREQ(json, "[]");
 
     /* Optional real GOG oc.gry offline mixer check */
-#if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
-#include "renderer/ow_renderer.h"
-#endif
-
 #if defined(OW_STANDALONE_HAVE_AUDIO) && OW_STANDALONE_HAVE_AUDIO
     {
         const char *game_dir = getenv("OW_TEST_GAME_DIR");
@@ -834,6 +922,21 @@ static void test_audio_bridge_and_web_json(void)
  * Test 5: Offscreen GL3 Mik01 Animated Units + Switches + HUD Across 3 Visual Modes
  * --------------------------------------------------------------------------- */
 
+#if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
+/* Check the actual saved frame, including the HUD and the translucent pause
+ * dialog. Blending in a second application should never change these pixels. */
+static int opaque_capture(const char *path, const ow_capture_receipt *receipt)
+{
+    uint32_t w, h;
+    uint8_t *pixels = NULL;
+    if (ow_png_read_rgba(path, &pixels, &w, &h) != 0 || !pixels) return 0;
+    int opaque = w == (uint32_t)receipt->width && h == (uint32_t)receipt->height;
+    for (size_t i = 0; opaque && i < (size_t)w * h; ++i) opaque = pixels[4u * i + 3u] == 255u;
+    ow_tex_free(pixels);
+    return opaque;
+}
+#endif
+
 static void test_offscreen_gl3_mik01_all_modes(void)
 {
 #if defined(OW_STANDALONE_HAVE_RENDERER) && OW_STANDALONE_HAVE_RENDERER
@@ -865,6 +968,7 @@ static void test_offscreen_gl3_mik01_all_modes(void)
 
     ow_game_config_defaults(&cfg);
     cfg.game_dir      = game_dir;
+    cfg.offline = cfg.enable_shell = 1;
     cfg.headless      = 0;
     cfg.offscreen     = 1;
     cfg.enable_audio  = 0;
@@ -872,6 +976,109 @@ static void test_offscreen_gl3_mik01_all_modes(void)
     cfg.renderer_name = "gl3";
     cfg.visual_mode   = OW_VMODE_CLASSIC_D3D;
     OW_ASSERT_EQ_INT(ow_game_create(&cfg, &game), 0);
+    /* The title and briefing must work before the first level loads. */
+    {
+        ow_shell *sh = ow_game_shell(game);
+        ow_shell_event mouse = {0};
+        char state[2048];
+        ow_capture_receipt overview, orders;
+        snprintf(p_menu, sizeof p_menu, "%s/s2_shell_menu.png", cap_dir);
+        OW_ASSERT(sh && !ow_game_sim_const(game)->loaded);
+        OW_ASSERT_EQ_INT(ow_shell_set_save_directory(sh, cap_dir), 0);
+        /* Click the second hangar entry at 1x, 1.5x and 2x. The pointer
+         * always uses output pixels, including after a resize. A click in
+         * the gap just above the entry must leave the title open. */
+        {
+            static const int cases[][5] = {
+                {640, 480, 160, 171, 191},
+                {1280, 720, 480, 256, 285},
+                {1920, 1080, 620, 402, 448}
+            };
+            for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+                const int *dims = cases[i];
+                OW_ASSERT_EQ_INT(ow_game_set_visual_mode(game, OW_VMODE_ENHANCED, dims[0], dims[1]), 0);
+                OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_menu, -1, dims[0], dims[1], &r_menu), 0);
+                OW_ASSERT(r_menu.non_black_pct > 60.0f);
+                mouse.type = OW_SHELL_EVT_MOUSE_DOWN;
+                mouse.x = dims[2];
+                mouse.y = dims[3];
+                OW_ASSERT_EQ_INT(ow_shell_handle_event(sh, game, &mouse), 1);
+                OW_ASSERT_EQ_INT(ow_shell_get_screen(sh), OW_SHELL_MAIN_MENU);
+                mouse.y = dims[4];
+                OW_ASSERT_EQ_INT(ow_shell_handle_event(sh, game, &mouse), 1);
+                OW_ASSERT_EQ_INT(ow_shell_get_screen(sh), OW_SHELL_SKIRMISH);
+                send_shell_key(sh, game, OW_DIK_ESCAPE);
+                OW_ASSERT_EQ_INT(ow_shell_get_screen(sh), OW_SHELL_MAIN_MENU);
+            }
+            OW_ASSERT_EQ_INT(ow_game_set_visual_mode(game, OW_VMODE_CLASSIC_D3D, 640, 480), 0);
+        }
+        OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_menu, -1, 640, 480, &r_menu), 0);
+        OW_ASSERT(r_menu.non_black_pct > 25.0f);
+        send_shell_key(sh, game, OW_DIK_RETURN);
+        OW_ASSERT_EQ_INT(ow_shell_get_screen(sh), OW_SHELL_CAMPAIGN);
+        OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_menu, -1, 640, 480, &r_menu), 0);
+        mouse.type = OW_SHELL_EVT_MOUSE_DOWN;
+        mouse.x = 58;
+        mouse.y = 170;
+        OW_ASSERT_EQ_INT(ow_shell_handle_event(sh, game, &mouse), 1);
+        OW_ASSERT(ow_shell_serialize_state_json(sh, state, sizeof state) > 0);
+        OW_ASSERT(strstr(state, "\"save_slot\":6,") != NULL);
+        mouse.y = 355;
+        OW_ASSERT_EQ_INT(ow_shell_handle_event(sh, game, &mouse), 1);
+        OW_ASSERT_EQ_INT(ow_shell_get_screen(sh), OW_SHELL_ENLIST);
+        send_shell_key(sh, game, OW_DIK_W);
+        send_shell_key(sh, game, OW_DIK_S);
+        send_shell_key(sh, game, OW_DIK_BACK);
+        send_shell_key(sh, game, OW_DIK_2);
+        OW_ASSERT(ow_shell_serialize_state_json(sh, state, sizeof state) > 0);
+        OW_ASSERT(strstr(state, "\"pilot\":\"w2\"") != NULL);
+        OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_menu, -1, 640, 480, &r_menu), 0);
+        OW_ASSERT(r_menu.non_black_pct > 25.0f);
+        send_shell_key(sh, game, OW_DIK_ESCAPE);
+        OW_ASSERT_EQ_INT(ow_shell_get_screen(sh), OW_SHELL_CAMPAIGN);
+        send_shell_key(sh, game, OW_DIK_ESCAPE);
+        send_shell_key(sh, game, OW_DIK_DOWN);
+        send_shell_key(sh, game, OW_DIK_RETURN);
+        OW_ASSERT_EQ_INT(ow_shell_get_screen(sh), OW_SHELL_SKIRMISH);
+        send_shell_key(sh, game, OW_DIK_RETURN);
+        OW_ASSERT_EQ_INT(ow_shell_get_screen(sh), OW_SHELL_BRIEFING);
+        OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_menu, -1, 640, 480, &overview), 0);
+        {
+            ow_shell_presentation clip;
+#if defined(OW_HAVE_FFMPEG) && OW_HAVE_FFMPEG
+            OW_ASSERT_EQ_INT(ow_shell_get_presentation(sh, &clip), 1);
+            OW_ASSERT_STREQ(clip.name, "standinb.avi");
+            OW_ASSERT_EQ_INT(ow_game_step(game, 200), 0);
+            OW_ASSERT_EQ_INT(ow_shell_get_presentation(sh, &clip), 1);
+            OW_ASSERT_EQ_INT(clip.frame, 4);
+            OW_ASSERT(ow_shell_serialize_state_json(sh, state, sizeof state) > 0);
+            OW_ASSERT(strstr(state, "\"presentation\":\"standinb.avi\"") &&
+                      strstr(state, "\"frame\":4,") && strstr(state, "\"elapsed_ms\":200,"));
+            shell_click(sh, game, 210, 94);
+            OW_ASSERT_EQ_INT(ow_shell_get_presentation(sh, &clip), 1);
+            OW_ASSERT_EQ_INT(clip.frame, 1);
+            OW_ASSERT_EQ_INT(ow_game_step(game, 100), 0);
+            send_shell_key(sh, game, OW_DIK_R);
+            OW_ASSERT_EQ_INT(ow_shell_get_presentation(sh, &clip), 1);
+            OW_ASSERT_EQ_INT(clip.frame, 1);
+#else
+            OW_ASSERT_EQ_INT(ow_shell_get_presentation(sh, &clip), 0);
+#endif
+        }
+        mouse.x = 161;
+        mouse.y = 235;
+        OW_ASSERT_EQ_INT(ow_shell_handle_event(sh, game, &mouse), 1);
+        OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_menu, -1, 640, 480, &orders), 0);
+        OW_ASSERT(strcmp(overview.sha256_hex, orders.sha256_hex) != 0);
+        OW_ASSERT(ow_shell_serialize_state_json(sh, state, sizeof state) > 0);
+        OW_ASSERT(strstr(state, "\"brief_kind\":1,") && strstr(state, "\"campaign_mission\":\"ia01\""));
+        send_shell_key(sh, game, OW_DIK_ESCAPE);
+        OW_ASSERT_EQ_INT(ow_shell_get_screen(sh), OW_SHELL_SKIRMISH);
+        OW_ASSERT(!ow_game_sim_const(game)->loaded);
+        send_shell_key(sh, game, OW_DIK_ESCAPE);
+        OW_ASSERT_EQ_INT(ow_shell_get_screen(sh), OW_SHELL_MAIN_MENU);
+        ow_shell_set_screen(sh, OW_SHELL_IN_GAME);
+    }
     OW_ASSERT_EQ_INT(ow_game_load_mission(game, "Mik01", NULL, 42u), 0);
 
     sim = ow_game_sim(game);
@@ -920,8 +1127,46 @@ static void test_offscreen_gl3_mik01_all_modes(void)
     OW_ASSERT(r_sw.non_black_pct > 15.0f);
     OW_ASSERT(r_d3d.non_black_pct > 15.0f);
     OW_ASSERT(r_enh.non_black_pct > 15.0f);
+    OW_ASSERT(opaque_capture(p_enh, &r_enh));
+    OW_ASSERT(opaque_capture(p_sw, &r_sw));
+    OW_ASSERT(opaque_capture(p_d3d, &r_d3d));
     OW_ASSERT(strcmp(r_sw.sha256_hex, r_d3d.sha256_hex) != 0);
     OW_ASSERT(strcmp(r_d3d.sha256_hex, r_enh.sha256_hex) != 0);
+
+    /* Repeated draws, including a trip back through the other texture table,
+     * must not animate the actors, consume random numbers, or change the view. */
+    {
+        ow_capture_receipt again, other;
+        char before[OW_SHA256_HEX_SIZE], after[OW_SHA256_HEX_SIZE];
+        const uint32_t rng = sim->rng_state;
+        ow_sim_compute_state_hash(sim, before);
+        OW_ASSERT(r_enh.collected_faces > 0u);
+        OW_ASSERT(strcmp(r_enh.backend, "opengl33") == 0 && r_enh.driver[0] == 0);
+        OW_ASSERT(strcmp(r_d3d.backend, r_enh.backend) == 0);
+        OW_ASSERT(strcmp(r_sw.backend, "software") == 0 && r_sw.driver[0] == 0);
+        OW_ASSERT(r_d3d.collected_faces == 0u && r_sw.collected_faces == 0u);
+        OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_enh, OW_VMODE_ENHANCED, 0, 0, &again), 0);
+        OW_ASSERT_EQ_U32(again.collected_faces, r_enh.collected_faces);
+        OW_ASSERT(strcmp(again.sha256_hex, r_enh.sha256_hex) == 0);
+        OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_d3d, OW_VMODE_CLASSIC_D3D, 0, 0, &other), 0);
+        OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_enh, OW_VMODE_ENHANCED, 0, 0, &again), 0);
+        OW_ASSERT(strcmp(again.sha256_hex, r_enh.sha256_hex) == 0);
+        OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_sw, OW_VMODE_CLASSIC_SW, 0, 0, &other), 0);
+        OW_ASSERT(strcmp(other.sha256_hex, r_sw.sha256_hex) == 0);
+        send_shell_key(ow_game_shell(game), game, OW_DIK_ESCAPE);
+        OW_ASSERT_EQ_INT(ow_shell_get_screen(ow_game_shell(game)), OW_SHELL_PAUSE);
+        OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_menu, OW_VMODE_ENHANCED, 0, 0, &other), 0);
+        OW_ASSERT_EQ_U32(other.collected_faces, r_enh.collected_faces);
+        OW_ASSERT(opaque_capture(p_menu, &other));
+        OW_ASSERT(strcmp(other.sha256_hex, r_enh.sha256_hex) != 0);
+        send_shell_key(ow_game_shell(game), game, OW_DIK_ESCAPE);
+        OW_ASSERT_EQ_INT(ow_shell_get_screen(ow_game_shell(game)), OW_SHELL_IN_GAME);
+        OW_ASSERT_EQ_INT(ow_game_capture_frame(game, p_enh, OW_VMODE_ENHANCED, 0, 0, &again), 0);
+        OW_ASSERT(strcmp(again.sha256_hex, r_enh.sha256_hex) == 0);
+        ow_sim_compute_state_hash(sim, after);
+        OW_ASSERT(strcmp(before, after) == 0);
+        OW_ASSERT_EQ_U32(sim->rng_state, rng);
+    }
 
     /* Exercise dynamic switch destruction & Shell MAIN_MENU capture */
     if (sim->has_dpc && sim->dpc.switch_count > 0u) {
@@ -1250,6 +1495,7 @@ int main(void)
     OW_RUN_TEST(test_real_gog_scout_skeleton);
     OW_RUN_TEST(test_the_keys_that_a_menu_takes);
     OW_RUN_TEST(test_shell_all_11_screens);
+    OW_RUN_TEST(test_single_mission_armory);
     OW_RUN_TEST(test_audio_bridge_and_web_json);
     OW_RUN_TEST(test_offscreen_gl3_mik01_all_modes);
     OW_RUN_TEST(test_verifier_regressions);

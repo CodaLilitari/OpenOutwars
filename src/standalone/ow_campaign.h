@@ -12,8 +12,8 @@
  *   +0x040  int32_t disc_number        (1 = CD1 mik01..anub05, 2 = CD2 rag01..dead04)
  *   +0x044  char    world_pcx[64]      ("tso.pcx", "tsa.pcx", "tsr.pcx", "tsj.pcx", "tsd.pcx")
  *   +0x084  char    mission_pcx[64]    ("tsm1.pcx", "tso1.pcx".."tsd4.pcx")
- *   +0x0C4  int32_t params[6]          ([0..3]=brief/loadout flags, [4]=tech 0..4, [5]=wingmen 0..2)
- *   +0x0DC  char    movies[3][65]      (+0x0DC, +0x11D, +0x15E; e.g. "jug03_a.avi", "jug03_b.avi")
+ *   +0x0C4  int32_t params[6]          ([0]=brief, [1]=debrief, [2]=loadout, [4]=tech, [5]=wingmen)
+ *   +0x0DC  char    movies[3][65]      (each is a 64-byte name followed by its playback stage)
  *   +0x19F  uint8_t pad_byte           (total = 416 = 0x1A0 bytes)
  */
 
@@ -30,7 +30,8 @@ extern "C" {
 #define OW_CMP_RECORD_BYTES   416u
 #define OW_CMP_MAX_MISSIONS   32u
 #define OW_CMP_MOVIE_SLOTS    3u
-#define OW_CMP_MOVIE_NAME_CAP 65u
+#define OW_CMP_MOVIE_NAME_CAP 64u
+#define OW_CMP_MOVIE_BYTES    65u
 #define OW_CMP_PARAM_COUNT    6u
 #define OW_CMP_SAVE_SLOTS     8u
 
@@ -38,7 +39,9 @@ typedef enum ow_briefing_kind {
     OW_BRIEF_MISSION = 0, /* pre-mission briefing .txt */
     OW_BRIEF_ACCEPT  = 1, /* mission accept / orders .txt */
     OW_BRIEF_DEBRIEF = 2, /* victory debrief .txt */
-    OW_BRIEF_FAIL    = 3  /* mission failure debrief .txt */
+    OW_BRIEF_FAIL    = 3, /* mission failure debrief .txt */
+    OW_BRIEF_WON_OBJECTIVES  = 4, /* .da text */
+    OW_BRIEF_LOST_OBJECTIVES = 5  /* .fa text */
 } ow_briefing_kind;
 
 typedef struct ow_cmp_record {
@@ -47,7 +50,7 @@ typedef struct ow_cmp_record {
     char    world_pcx[64];
     char    mission_pcx[64];
     int32_t params[OW_CMP_PARAM_COUNT];
-    char    movies[OW_CMP_MOVIE_SLOTS][OW_CMP_MOVIE_NAME_CAP];
+    char    movies[OW_CMP_MOVIE_SLOTS][OW_CMP_MOVIE_BYTES];
     uint8_t pad_byte;
 } ow_cmp_record;
 
@@ -58,6 +61,50 @@ static_assert(sizeof(ow_cmp_record) == OW_CMP_RECORD_BYTES,
 _Static_assert(sizeof(ow_cmp_record) == OW_CMP_RECORD_BYTES,
                "ow_cmp_record must match exact 416-byte outwars.cmp record layout");
 #endif
+
+/* 0x4B6DA8 compares the byte after the name against the current stage.
+ * Keep the stage at its retail offset in the fixed-size record. */
+typedef enum ow_cmp_stage {
+    OW_CMP_NO_MOVIE       = 0,
+    OW_CMP_BEFORE_WORLD   = 1,
+    OW_CMP_BEFORE_MISSION = 2,
+    OW_CMP_BEFORE_BRIEF   = 3,
+    OW_CMP_AFTER_BRIEF    = 4,
+    OW_CMP_BEFORE_PLAY    = 5,
+    OW_CMP_WIN            = 6,
+    OW_CMP_AFTER_WIN      = 7,
+    OW_CMP_LOSS           = 8,
+    OW_CMP_AFTER_LOSS     = 9
+} ow_cmp_stage;
+
+static inline ow_cmp_stage ow_cmp_movie_stage(const ow_cmp_record *record, uint32_t slot)
+{
+    if (!record || slot >= OW_CMP_MOVIE_SLOTS || !record->movies[slot][0])
+        return OW_CMP_NO_MOVIE;
+    uint8_t stage = (uint8_t)record->movies[slot][OW_CMP_MOVIE_NAME_CAP];
+    return stage <= OW_CMP_AFTER_LOSS ? (ow_cmp_stage)stage : OW_CMP_NO_MOVIE;
+}
+
+/* Resource ranges used by the armor and weapon lists in the GOG shell.
+ * The campaign's technology field is separate from the .MIS default kit.
+ * An assignment in the mission file can lie outside the choices offered. */
+typedef struct ow_cmp_armory {
+    int32_t top_suit, shoulders, mines, rifles, wingmen;
+} ow_cmp_armory;
+
+static inline ow_cmp_armory ow_cmp_armory_limits(const ow_cmp_record *record)
+{
+    /* 0x4C2EA7, 0x4C3C1E, 0x4C3CB3, 0x4C3D54 and 0x4BFB78.
+     * Single Mission offers the full catalog. IA01 starts with two mates. */
+    static const ow_cmp_armory levels[] = {
+        {2, 3, 2, 1, 0}, {2, 4, 2, 2, 0}, {3, 6, 3, 3, 0}, {4, 7, 3, 4, 0}
+    };
+    int tier = record ? record->params[4] : 4;
+    int mates = record ? record->params[5] : 2;
+    ow_cmp_armory result = levels[tier >= 1 && tier <= 4 ? tier - 1 : 3];
+    result.wingmen = mates < 0 ? 0 : mates > 2 ? 2 : mates;
+    return result;
+}
 
 typedef struct ow_cmp_campaign {
     uint32_t      count;
@@ -77,6 +124,7 @@ typedef struct ow_campaign_save {
     int32_t  mission_scores[OW_CMP_MAX_MISSIONS];
     uint32_t total_kills;
     uint32_t total_playtime_s;
+    int32_t  custom_loadout;                   /* edited for current_mission */
 } ow_campaign_save;
 
 /* Parse binary outwars.cmp buffer into ow_cmp_campaign. Returns 0 on success. */
@@ -103,7 +151,7 @@ int ow_campaign_default_save_path(const char *profile_name, char *out_path, size
 int ow_campaign_advance_on_victory(ow_campaign_save *save, const ow_cmp_campaign *cmp,
                                    uint32_t mission_idx, int32_t score);
 
-/* Load mission text (0=briefing, 1=accept, 2=debrief, 3=fail) from VFS.
+/* Load mission text from VFS. See OW_BRIEF_* above.
  * Returns 0 on success, -1 if not found. */
 int ow_campaign_load_briefing(const ow_vfs *vfs, const char *mis_stem, int kind,
                               char *buf, size_t cap);

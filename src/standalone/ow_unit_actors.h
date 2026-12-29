@@ -23,6 +23,8 @@
 
 #include <stdint.h>
 
+#include "ow_anim.h"
+#include "ow_effects.h"
 #include "ow_formats.h"
 #include "ow_hydran.h"
 #include "ow_hy_rules.h"
@@ -82,6 +84,7 @@ typedef struct ow_ua_squad {
 typedef struct ow_ua_impact {
     int32_t pos[3], vel[3];
     int32_t life, type;
+    int32_t age; /* how many updates it has flown: each shows its next picture */
 } ow_ua_impact;
 
 /* The wings of the flying berzerker and the flying assassin move in their
@@ -95,6 +98,8 @@ typedef struct ow_ua_wings {
 typedef struct ow_unit_actors {
     ow_ua_impact impacts[OW_UA_IMPACTS];
     ow_hy_shatter shatters[OW_HY_SHATTERS];
+    ow_anim_pieces pieces[OW_HY_SHATTERS];      /* and of what each of them is */
+    ow_effects  *effects;                       /* what smokes and glows, or NULL */
     uint32_t     squad_count;                   /* in creation order */
     ow_ua_squad  squads[OW_UNIT_LOAD_MAX_SQUADS];
     int32_t      by_mis[OW_MIS_MAX_UNITS];      /* .MIS index -> squad, -1 if none */
@@ -116,8 +121,11 @@ typedef struct ow_unit_actors {
     uint8_t      player_placed;                 /* his +0x14 */
     void       (*carry_player)(void *user, const int32_t pos[3], const int16_t ang[3]);
     /* Member m of squad s has broken into pieces: his model, or the part of it
-     * with the id that many after the root's. */
-    void       (*broken)(void *user, uint32_t s, int32_t m, int part);
+     * with the id that many after the root's. pieces is told which they are. */
+    void       (*broken)(void *user, uint32_t s, int32_t m, int part, ow_anim_pieces *pieces);
+    /* The model that he shares with others of his kind stands as he does. The
+     * next one that breaks before the picture has it like that. */
+    void       (*poses)(void *user, uint32_t s, int32_t m);
     void        *user;
     ow_marine_common marines;
     ow_ua_wings  wings[2];                      /* of 1040 and 1060, as the last picture has left them */
@@ -151,6 +159,9 @@ void ow_ua_revive(ow_unit_actors *ua, uint32_t s, const int32_t pos[3], int32_t 
 void ow_ua_spawn_impacts(ow_unit_actors *ua, const int32_t pos[3], int count,
                          int type, uint32_t *seed);
 void ow_ua_impact_step(ow_unit_actors *ua, int32_t dt);
+/* What there is to see of the impacts (0x433CA0), and of the pieces (0x4E427C) */
+void ow_ua_impacts_show(const ow_unit_actors *ua, ow_scene *scene);
+void ow_ua_pieces_show(const ow_unit_actors *ua, ow_scene *scene);
 
 /* Makes every squad's members from the mission, with the load's draws
  * from *seed (ow_unit_load_draws), at their spawn positions

@@ -30,6 +30,7 @@ extern "C" {
 #endif
 
 struct ow_audio_ctx;
+struct ow_classic;
 
 #define OW_SKEL_MAX_BONES 19u /* 0 = root, 1..18 = .MC motion channels */
 #define OW_SKEL_MAX_NODES 64u
@@ -106,6 +107,11 @@ void ow_render_scene_shutdown(ow_render_scene *scene);
 int  ow_render_scene_load_mission(ow_render_scene *scene, const ow_sim *sim,
                                   const ow_vfs *vfs, const ow_asset_archives *archives,
                                   ow_renderer *ren);
+
+/* Draw the meshes collected by the last tick, including its poses, sky,
+ * shadows and FX. Use the free camera path when no such picture exists. */
+int ow_render_scene_draw_picture(ow_render_scene *scene, struct ow_classic *picture, ow_sim *sim,
+                                 ow_renderer *ren, const ow_camera *cam);
 
 /* Render full Stage 2 3D frame (world with per-frame LOD/zone/switch evaluation,
  * animated skeletons, projectiles, explosions, napalm, pickups, flags, skybox, lighting).
