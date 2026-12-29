@@ -211,7 +211,7 @@ static void sights(const ow_classic *c, const ow_sim *sim)
  * the view does not accept bars. Each colour is clipped separately. */
 static void health_part(ow_tiles *t, int64_t l, int64_t r, int64_t y, uint16_t colour)
 {
-    if (r <= 0 || l >= OW_SCENE_WIDTH || y <= 0 || y - 4 >= 202.0 + 202.0 * 0.8) return;
+    if (r <= 0 || l >= OW_SCENE_WIDTH || y <= 0 || (y - 4) * 5 >= 202 * 9) return;
     if (l < 1) l = 1;
     if (r >= OW_SCENE_WIDTH) r = OW_SCENE_WIDTH - 1;
     if (l < r) quad(t, colour, (int)l, y > 5 ? (int)y - 4 : 1, (int)r, (int)y, (int)y);

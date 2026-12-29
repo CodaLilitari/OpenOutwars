@@ -38,8 +38,9 @@ gives him back his hit points and his armour before each update, for as long as
 he lives, so that he goes on for longer.
 
 compare plays such recordings in this repository's engine (ENGINE is the
-program openoutwars) and says what differs, which should be nothing. It leaves
-out one sound that is heard now and then as dead03's comets fall (0x9A).
+program openoutwars) and says what differs, which should be nothing. Among it
+is how many random numbers the engine has drawn from one update to the next, for
+the picture, the instruments and the sounds.
 
 again checks the emulator itself: it plays recordings of the real program
 (traces/original) with their keys and clock and says what comes out another
@@ -102,8 +103,6 @@ SOUND = 0xFA265C                        # what is asked of the sounds: which, wh
 VIEW = 0x12D6CD0                        # the camera's node: its angles (+0xE4, three words) and its place (+0xEC)
 DISC, DISC_THREAD, DISC_LOOKS = 0x135631C, 0x4F8A98, 0x4F83A0   # who plays the disc, and who looks whether it is over
 HEARD = 30                              # so many updates share a hash of their sounds in a small recording
-# dead03's comets far away: when and where they are heard goes by numbers that come after the ones that the picture draws
-LEFT_OUT = ("9a",)
 
 # The program's action for each bit of the keys; one for him on foot and one for his wings where they differ.
 # Bits 10 and up: 0x49 the view before, 0x30 the wings, 0x32 and 0x33 the next weapon and the one before, 0x61 he
@@ -637,8 +636,8 @@ class Update:
                    dict(f.split("=", 1) for f in more[0].split()) if more else {})
 
     def sounds(self, when: str) -> list[str]:
-        """What is asked of them in the update (s) or in the frame after it (f), without what cannot be compared"""
-        return [t for t in self.more.get(when, "").split(";") if t and t[:2] not in LEFT_OUT]
+        """What is asked of them in the update (s) or in the frame after it (f)"""
+        return [t for t in self.more.get(when, "").split(";") if t]
 
 
 def differences(theirs: list[str], ours: list[str]) -> list[str]:
@@ -686,8 +685,16 @@ def differences(theirs: list[str], ours: list[str]) -> list[str]:
             for what, (tick, said) in sorted(first.items(), key=lambda item: item[1][0])]
 
 
-def report(name: str, theirs: list[str], ours: list[str], more: str = "") -> bool:
-    found = differences(theirs, ours)
+def whole_frames(said: str) -> list[str]:
+    """What our engine says of the numbers drawn in whole frames, up to the next update: the picture's, the panel's
+    and the sounds' as well"""
+    line = re.search(r"^FRAME_RNG .*compared=(\d+) alike=(\d+) first_div=(-?\d+)", said, re.MULTILINE)
+    compared, alike, first = map(int, line.groups()) if line else (0, 0, 0)
+    return [f"the numbers of the whole frame from update {first} ({compared - alike} times)"] if alike < compared else []
+
+
+def report(name: str, theirs: list[str], ours: list[str], more: str = "", frames: list[str] | None = None) -> bool:
+    found = differences(theirs, ours) + (frames or [])
     squads = len(Update.parse(theirs[0]).squads) if theirs else 0
     print(f"{name}: {len(theirs)} updates, {squads} squads{more}: " + ("; ".join(found[:4]) if found else "all the same"),
           flush=True)
@@ -889,7 +896,7 @@ def compare(a: argparse.Namespace) -> bool:
                 print(f"{path.stem}: {run.stderr.strip() or run.stdout.strip()}")
                 good = False
                 continue
-            good &= report(path.stem, trace.lines, Trace.read(out).lines)
+            good &= report(path.stem, trace.lines, Trace.read(out).lines, frames=whole_frames(run.stdout))
     return good
 
 

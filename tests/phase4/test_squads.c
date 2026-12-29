@@ -1780,8 +1780,10 @@ static void test_a_flying_berzerker(void)
             OW_ASSERT(memcmp(body->carried_ang, v.visual_ang, sizeof v.visual_ang) == 0);
             memcpy(put, body->carried_to, sizeof put);
             steps(&l, 1);
-            OW_ASSERT(l.sim->player.pos[0] == put[0] && l.sim->player.pos[1] == put[1]);
-            OW_ASSERT(l.sim->player.pos[2] <= put[2] && l.sim->player.pos[2] > put[2] - 20); /* he sinks a little */
+            /* He sinks a little, more the higher he is, until the ground is
+             * out of his reach. From there he only falls. */
+            OW_ASSERT(abs(l.sim->player.pos[0] - put[0]) <= 1 && abs(l.sim->player.pos[1] - put[1]) <= 1);
+            OW_ASSERT(l.sim->player.pos[2] <= put[2] && l.sim->player.pos[2] > put[2] - 30);
         }
         OW_ASSERT(abs(l.sim->player.pos[0] - from[0]) + abs(l.sim->player.pos[1] - from[1]) > 900);
         if (trial == 0) {

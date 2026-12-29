@@ -924,6 +924,13 @@ void ow_hud_set_camera(ow_hud *hud, const struct ow_camera *cam)
     (void)hud; (void)cam;
 }
 
+const uint16_t *ow_hud_software(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
+                                const struct ow_classic *software, int hidden)
+{
+    (void)hud; (void)sim; (void)shell; (void)software; (void)hidden;
+    return NULL;
+}
+
 int ow_hud_render(ow_hud *hud, const ow_sim *sim, const ow_shell *shell,
                   ow_renderer *ren, int fb_w, int fb_h)
 {

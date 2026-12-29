@@ -2135,9 +2135,11 @@ int hyr_floor_death(ow_hy_rule_ctx *c)
     return c->l->hp < 1; /* 0x453D05 */
 }
 
-/* The end of the actor's own tick (0x453E16), before his class goes on */
+/* The end of the actor's own tick (0x453D5B, 0x453E16), before his class goes on */
 void hyr_burns(ow_hy_rule_ctx *c)
 {
+    if (c->w->shows != NULL)
+        c->w->shows(c->w->die_user);
     if (c->w->burns != NULL)
         c->w->burnt += c->w->burns(c->w);
 }

@@ -273,6 +273,10 @@ struct ow_hy_world {
     /* where the squad's member of that number is; 0 past as many as live.
      * ow_ua_tick sets this. NULL: he is alone. */
     int     (*fellow)(void *user, int32_t number, int32_t out[3]);
+    /* 0x453D5B, before the fires: how clearly he shows now, and with that the
+     * radar's marker, which he has even if this update is his last.
+     * ow_ua_tick sets this. NULL: nobody looks. */
+    void    (*shows)(void *user);
     void     *die_user;
     /* nobody of the squad is left after such a fall: its end is told at once
      * (event 1, the unit, 3), as post_event's events are. NULL: nobody hears. */

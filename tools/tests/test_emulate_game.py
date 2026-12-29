@@ -166,9 +166,9 @@ class FormTests(unittest.TestCase):
         self.assertEqual(one.heard, eg.heard_hashes(ups))
         self.assertEqual((len(one.heard), len(two.heard)), (2, 1))
         self.assertEqual(one.heard[1], eg.fnv("".join(f"{t} " + f"58@1,{t},-3;/52.1" * (t % 4 == 0) + " " +
-                                                      ("81.1@1,2,3", "5d;71;72")[t % 3 == 1] * (t % 5 > 0) + " " +
-                                                      f"w*{t}" * (t % 7 == 0) + "\n"
-                                                      for t in range(30, 40))), "without the comets")
+                                                      ("81.1@1,2,3", "5d;71;72", "9a@7,8,9;81.1@1,2,3")[t % 3] *
+                                                      (t % 5 > 0) + " " + f"w*{t}" * (t % 7 == 0) + "\n"
+                                                      for t in range(30, 40))))
         self.assertIsNone(one.run.whole)
 
     def test_a_player_who_is_whole_again(self):
@@ -266,11 +266,22 @@ class DifferenceTests(unittest.TestCase):
         self.assertEqual(eg.differences([line(0, 1, 2, 900)], [line(0, 1, 2, 900, heard="54")]), [],
                          "the recorder in the real game says nothing of it")
         after = [line(0, 1, 2, 900, after="81.1@1,2,3;9a@7,7,7")]
-        self.assertEqual(eg.differences(after, [line(0, 1, 2, 900, after="81.1@1,2,3;9a@4,5,6")]), [])
+        self.assertEqual(eg.differences(after, [line(0, 1, 2, 900, after="81.1@1,2,3;9a@4,5,6")]),
+                         ["what is heard after it from update 0 (1 times): 9a@7,7,7, here 9a@4,5,6"])
         self.assertEqual(eg.differences(after, [line(0, 1, 2, 900, heard="54")]),
                          ["what is heard from update 0 (1 times): nothing, here 54",
                           "what is heard after it from update 0 (1 times): 81.1@1,2,3, here nothing"])
 
+
+    def test_the_numbers_of_whole_frames(self):
+        said = "FRAME_RNG continuous=0 synchronized=5 compared=4 alike={} first_div={}\n"
+        self.assertEqual(eg.whole_frames(said.format(4, -1)), [])
+        self.assertEqual(eg.whole_frames("TRACE_DIFF mission=x\n" + said.format(1, 2)),
+                         ["the numbers of the whole frame from update 2 (3 times)"])
+        self.assertEqual(eg.whole_frames("nothing of it"), [], "an engine of before")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertFalse(eg.report("x", [line(0, 1, 2, 900)], [line(0, 1, 2, 900)], frames=["the numbers"]))
+        self.assertIn(": the numbers", out.getvalue())
 
     def test_the_view_and_the_music(self):
         theirs = [line(0, 1, 2, 900, picture=2, view="0,1,2@3,4,5", after="5d", music="w3;w*76")]

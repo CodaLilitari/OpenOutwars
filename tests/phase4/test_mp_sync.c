@@ -698,7 +698,7 @@ static void test_host_client_loopback_session(void)
     {
         ow_body_state saved = hsim->player.combat.body;
         static const uint8_t clips[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 };
-        for (size_t k = 0; k < sizeof clips; k++) {
+        for (k = 0; k < (int)sizeof clips; k++) {
             hsim->player.combat.body.posture = clips[k];
             hsim->player.combat.body.jet_active = (uint8_t)(clips[k] == 11);
             ow_net_loopback_hub_advance_ms(hub, 34u);

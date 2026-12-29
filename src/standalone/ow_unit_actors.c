@@ -891,6 +891,16 @@ static void ua_shatters(void *user, int32_t life)
     ua_break(who->ua, who->s, who->m, UA_QUEEN_SHELL, life, who->seed);
 }
 
+/* How far he can be seen, and what the radar shows of him (0x453D5B to 0x453E0F) */
+static void ua_shows(void *user)
+{
+    const ua_who *who = (const ua_who *)user;
+    ow_ua_squad *sq = &who->ua->squads[who->s];
+    ow_ua_member *mb = &sq->m[who->m];
+    ow_ua_member_signature(who->ua, mb, who->w->dt_ticks);
+    if (who->w->radar != NULL) who->w->radar(who->w, mb->hy.pos, mb->signature, sq->side);
+}
+
 /* 0x4333CF */
 static void ua_alarm(void *user)
 {
@@ -987,6 +997,7 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
         sw.die = ua_dies;
         sw.alarm = ua_alarm;
         sw.fellow = ua_fellow;
+        sw.shows = ua_shows;
         sw.die_user = &who;
         sw.convoy = &ua->convoy;
         sw.queens = &ua->queens[sq->type == 1270];
@@ -1052,8 +1063,8 @@ int ow_ua_tick(ow_unit_actors *ua, uint32_t s, ow_hy_ground_fn ground,
                 memcpy(ua->vis_ang[mb->visual], mb->hy.model.ang, sizeof mb->hy.model.ang);
             else if (w != NULL)
                 w->hp_lost = 0; /* the script has called the squad back: all are whole again */
-            ow_ua_member_signature(ua, mb, sw.dt_ticks);
-            if (sw.radar != NULL) sw.radar(&sw, mb->hy.pos, mb->signature, sq->side);
+            if (!rules)
+                ua_shows(&who);
         }
     }
     /* mission_run has every model shown (0x4DF88C), so each frame moves on the

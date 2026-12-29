@@ -269,27 +269,7 @@ typedef struct watcher {
 
 static uint32_t fnv(uint32_t h, const char *text)
 {
-    for (; *text != '\0'; text++) h = (h ^ (uint8_t)*text) * 0x01000193u;
-    return h;
-}
-
-/* Not dead03's comets far away, whose numbers come after the ones that the
- * original's picture draws */
-static const char LEFT_OUT[] = "9a";
-
-/* The hash goes on with what is asked of the sounds. */
-static uint32_t fnv_sounds(uint32_t h, const char *text)
-{
-    int some = 0;
-    while (text != NULL && text[0] != '\0') {
-        const size_t n = strcspn(text, ";");
-        size_t i;
-        if (strncmp(text, LEFT_OUT, sizeof LEFT_OUT - 1u) != 0) {
-            if (some++) h = fnv(h, ";");
-            for (i = 0u; i < n; i++) h = (h ^ (uint8_t)text[i]) * 0x01000193u;
-        }
-        text += n + (text[n] == ';');
-    }
+    for (; text != NULL && *text != '\0'; text++) h = (h ^ (uint8_t)*text) * 0x01000193u;
     return h;
 }
 
@@ -337,8 +317,8 @@ static void watch(void *user, const ow_trace_frame *fr)
     }
     if (w->at % HEARD == 0u) w->sum = 0x811C9DC5u;
     snprintf(w->line, sizeof w->line, "%u ", (unsigned)w->at);
-    w->sum = fnv_sounds(fnv(fnv_sounds(fnv(w->sum, w->line), fr->sounds[0]), " "), fr->sounds[1]);
-    w->sum = fnv(fnv_sounds(fnv(w->sum, " "), fr->sounds[2]), "\n");
+    w->sum = fnv(fnv(fnv(fnv(w->sum, w->line), fr->sounds[0]), " "), fr->sounds[1]);
+    w->sum = fnv(fnv(fnv(w->sum, " "), fr->sounds[2]), "\n");
     w->at++;
     if (w->remaining != 0u && w->at == w->next->update) {
         check_picture(w->game, w->next, 0);

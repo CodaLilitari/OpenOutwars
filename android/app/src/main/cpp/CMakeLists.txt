@@ -188,6 +188,7 @@ add_library(ow_android_core STATIC
     "${OW_REPO_ROOT}/src/standalone/ow_effects.c"
     "${OW_REPO_ROOT}/src/standalone/ow_looks.c"
     "${OW_REPO_ROOT}/src/standalone/ow_classic.c"
+    "${OW_REPO_ROOT}/src/standalone/ow_cockpit.c"
     "${OW_REPO_ROOT}/src/standalone/ow_mesh.c"
     "${OW_REPO_ROOT}/src/standalone/ow_tiles.c"
     "${OW_REPO_ROOT}/src/standalone/ow_textures.c"
