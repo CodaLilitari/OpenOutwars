@@ -126,7 +126,8 @@ Set on 22 December 2026. The two goals below compare parts: eight recordings of 
 | 6. The [filters](reverse-engineering.md#how-loud-and-from-where) by which the sound library tells beside and behind | done, 23 December |
 | 7. The original's [keys and mouse](reverse-engineering.md#the-players-keys-and-mouse): how far a count turns him, the keys to aim, those that take and fire a certain weapon, and the time of a frame | done, 23 December |
 | 8. The random numbers consumed between updates | [Verified 26 December](traces.md#current-measurements). Smoke, glows, lightning and the panel reproduce every next start in the eight recordings after seeding once per play. The original seeds again from a clock after load. Since [29 December](traces.md#current-measurements) the frames between two updates are compared in all 1,119 plays under emulation as well, each from the recorded state |
-| 9. Network games: players who stop each other and are hit by the shape of their suits, pickups that come back as in the original | |
+| 9. [Network games](network-games.md): who decides what, every message, the rules of the five games that can be played, the others' bodies and shots, points, flags, the ball, and how one comes back | done in the engine, 29 December. 22 games with up to eight machines go on by themselves as in the original, and what each of them sends is the same to the byte |
+| 10. The menus and the lobby start these games: a waiting room, the original's messages over our own transports, chat, taunts, the table of points at the end | next |
 
 ## Goal: the picture is the original's
 
@@ -206,7 +207,7 @@ Alongside milestone 1, the recorder now also writes the mission clock on each ti
 The ordered plan is in [handoff-vespera-2026-12-14.md](handoff-vespera-2026-12-14.md); [handoff.md](handoff.md#next-steps) tracks what has been done. Still open:
 
 1. [The picture](#goal-the-picture-is-the-originals), beginning with one way through a model. The [eight exact replays](#goal-unit-parity-in-the-eight-traces) and the [small recordings](traces.md#5-recordings-made-under-emulation) keep matching meanwhile.
-2. The rest of [the original under emulation](#goal-the-original-under-emulation-plays-the-same): what its picture draws of the random numbers, which comes with the picture, and network games. Its menus speak, and a network game has an announcer.
+2. [Network games](network-games.md) by the original's rules, from the menus and the lobby. The engine can play them since 29 December. And the original's menus speak.
 3. Repeat Mik01 from the menus with the normal Phase 2 DLL on Windows. Compare physical input, messages, hit indicators, audio and shutdown against GOG. [Batch log](phase2-batch-log.md#native-windows-mission-check)
 4. Compare interactive gameplay in both original rendering modes, and run live two-player DirectPlay TCP/IP sessions (exercising the CD/Spawn rule; standalone native ↔ Chrome WASM Dropzone WebRTC signalling is exercised by `tests/phase4/dogfood_e2e.mjs`). [Renderer](renderer.md) · [Multiplayer](multiplayer.md) · [Lobby](lobby.md)
 5. Record SHA-256 hashes from a retail CD executable and seek evidence for the historical Watcom patch level and build flags. [Binary notes](binary-notes.md)

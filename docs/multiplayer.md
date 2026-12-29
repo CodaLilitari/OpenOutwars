@@ -1,5 +1,7 @@
 # Multiplayer
 
+How the original's network games work, down to what goes over the wire, is in [network-games.md](network-games.md). This page is about playing: what is in the GOG release, what one can try today, and what OpenOutwars does and plans.
+
 ## Verdict: intact in the GOG release
 
 The GOG store page lists only single-player, but nothing was removed:
@@ -33,14 +35,16 @@ in [owhook.h](../src/hook/owhook.h) and [thunks.asm](../src/hook/thunks.asm).
 
 | Bits | Reader | Writer | Evidence |
 | --- | --- | --- | --- |
-| 0–7 | `0x45576C` | `0x45580C` | Compared with the number parsed from `0xA036D8` at `0x45C3F7` |
+| 0–7 | `0x45576C` | `0x45580C` | The number that the mission's panorama file begins with (`0xA036D8`, at `0x45C3F7`) |
 | 8–15 | `0x45577C` | `0x455838` | Minutes, used at `0x435698` with EDX set to 1 before the second read |
 | 16–26 | `0x455790` | `0x455864` | Score in tens, compared with the value returned by `0x436BEC` at `0x434BD9` |
-| 27 | `0x4557B0` | `0x4558A4` | Likely player respawn, gates the player flag and timestamp at `0x470920` |
-| 28 | `0x4557C4` | `0x4558D4` | Selects `0x46E008` or `0x46E010` in player initialization at `0x4356B4` |
-| 29 | `0x4557D8` | `0x455904` | Single bit, meaning unconfirmed |
-| 30 | `0x4557EC` | `0x455934` | Single bit, meaning unconfirmed |
-| 31 | `0x4557FC` | `0x455964` | Single bit, meaning unconfirmed |
+| 27 | `0x4557B0` | `0x4558A4` | [Whoever dies comes back](network-games.md#who-dies-comes-back) (`0x470920`) |
+| 28 | `0x4557C4` | `0x4558D4` | Pickups come back (`0x4356B4`) |
+| 29 | `0x4557D8` | `0x455904` | Open Game. Only the waiting room asks for it (`0x45C51A`) |
+| 30 | `0x4557EC` | `0x455934` | The radar is there (`0x442595`) |
+| 31 | `0x4557FC` | `0x455964` | Names over the others (`0x441E7B`, `0x442529`), and at whoever is one's target (`0x46FBBE`) |
+
+The five bits are the [game options](data-files.md) of a mission's file, which the Mission Builder calls Open Game, Player Regeneration, Pickup Regeneration, Allow Radar and Allow Target IDs. The waiting room takes them from there when the host picks a mission (`0x45C465` to `0x45C5D2`). In all eleven network missions all are on but the first, which only `rag3m` has.
 
 Writers preserve the other bits and return the settings pointer.
 The score writer uses signed division by ten at `0x45587F` before
@@ -81,7 +85,7 @@ The extracted GOG game starts and reaches its shell window, and a second copy ca
 Things to confirm in a live test:
 
 - **The CD/Spawn rule.** GOG's patched CD finder always reports a disc (see [binary-notes.md](binary-notes.md)), so every GOG install should count as a CD holder. Unverified.
-- **Lobby launch.** The trial registers itself for DirectPlay lobbies, but neither build reads a lobby's connection settings (see below), so a lobby could start the game and nothing more. How the Internet Gaming Zone launched it is unknown.
+- **Lobby launch.** Both builds take a lobby's connection settings (see below), so a lobby can still bring players together. Nobody has tried it with one that exists today.
 
 ### Sessions and lobbies
 
@@ -93,7 +97,9 @@ Both builds give their sessions the application GUID `{AC660000-8AF9-11D0-A8BC-0
 
 DirectPlay lists only sessions whose application GUID matches, so the trial and retail should see each other's games; whether they can play together is untested. An earlier survey missed the GUID because it sits right after two Direct3D interface IDs (`0x526714`, `0x526724`).
 
-Lobbies work differently. Lobby-based launchers find a DirectPlay game through `HKLM\Software\Microsoft\DirectPlay\Applications\<name>`. The trial writes that key itself, as `Outwars Trial 1.0.0` with a different GUID, `{B413D940-C963-11D1-BA1D-00104B2C6C78}`. The retail exe has no such code, and GOG's installer writes no DirectPlay keys. But neither build can be connected by a lobby: each creates a lobby object only to build modem and TCP/IP addresses with `CreateCompoundAddress` (`0x4D9F24`, trial `0x4D92C4`), and neither ever calls `GetConnectionSettings`. A registry entry would let a lobby start the game, but the players would still host or join from its own screens. So we don't ship a `.reg` file; OpenOutwars' own lobby will do the connecting, and the hook DLL could teach the original exe to take a lobby's settings.
+Lobbies work differently. Lobby-based launchers find a DirectPlay game through `HKLM\Software\Microsoft\DirectPlay\Applications\<name>`. The trial writes that key itself, as `Outwars Trial 1.0.0` with a different GUID, `{B413D940-C963-11D1-BA1D-00104B2C6C78}`. The retail exe has no such code, and GOG's installer writes no DirectPlay keys.
+
+Started by a lobby, both builds join its game by themselves ([How they meet](network-games.md#how-they-meet)): the first thing that the network part does is to ask a lobby object for its connection (`0x4DA52C`, `trial:0x4D98CC`), and with an answer the waiting room is the first screen. That is how `tools/emulate_network.py` lets copies of the program meet. An earlier version of this page said that neither ever calls `GetConnectionSettings`, which was wrong: it had looked only at the other lobby object, which builds modem and TCP/IP addresses with `CreateCompoundAddress` (`0x4D9F24`, `trial:0x4D92C4`). We ship no `.reg` file for the retail exe. With one, a DirectPlay lobby should be able to start it and have its players in one game.
 
 ## Modernisation plan
 
@@ -104,7 +110,7 @@ The reimplementation will put networking behind a transport interface with two b
 | **DirectPlay-compatible** | Speaks the original protocol, so OpenOutwars can play against stock GOG and retail copies. Default for mixed lobbies. |
 | **Modern UDP** (opt-in) | No DirectPlay dependency, IPv6, no port forwarding (see below), an optional dedicated or headless host, and room for fixes the old protocol can't carry. Works only between OpenOutwars clients, in a desktop app or a browser. |
 
-The game-side message layer stays the same in both, so modes, missions and rules don't fork.
+The game-side message layer stays the same in both, so modes, missions and rules don't fork. That layer is there since 29 December 2026: the engine plays a network game [by the original's own rules and messages](network-games.md#in-openoutwars). The menus and the lobby do not use it yet. They still start games by rules of our own (OWP2, [phase4.md](phase4.md)).
 
 ### No port forwarding
 
@@ -113,7 +119,7 @@ DirectPlay makes whoever hosts open ports on their router (see above). The moder
 - **Lobby and signalling.** A small open-source service, which anyone can host, lists games and passes connection details between players. It replaces DirectPlay's session list and lobby.
 - **NAT traversal.** ICE: STUN finds each player's public address, then UDP hole punching gets through most home routers.
 - **Relay fallback.** A TURN relay carries traffic for networks where hole punching fails, such as carrier-grade NAT and strict firewalls. Outwars sends little data, so relaying is cheap.
-- **One connection per player.** Traffic goes through the host in a star, even if the original game talks peer to peer (not known yet). Each player then needs one traversed connection instead of one per peer.
+- **One connection per player.** Traffic goes through the host in a star, though in the original [every machine sends to all others](network-games.md#what-goes-over-the-wire). Each player then needs one traversed connection instead of one per peer, and the host passes on what the others say to one another.
 - **Direct IP and LAN, with no server.** The host runs its own small signalling endpoint. Players can then join it by address, or find it on the LAN, without the lobby or the internet.
 - **Also:** encryption, and reliable and unreliable messages.
 

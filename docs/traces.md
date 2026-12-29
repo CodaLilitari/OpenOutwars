@@ -162,8 +162,8 @@ Each stage moved one verified system from `src/hook/` into standalone (`ow_body_
 Plain ASCII, line-oriented, strictly numeric values plus fixed schema keys:
 
 ```text
-OWTR 1 mission=<stem> original_sim=<0|1> tick_rate=<hz> seed=<u32> driver=<id> [rng_at_load=<hex>] [rng_after_load=<hex>] [whole=<hp>,<armour>]
-T <tick> <dt_ticks> <dt_us> <actions_hex> <mouse_dx> <mouse_dy> <px> <py> <pz> <yaw> <pitch> <roll> <vx> <vy> <vz> <hp> <armour> <fuel> <weapon> <grounded> <mode_hex> <result> | <trig_csv_or_-> | <units_semi_or_-> [| [r=<seed_hex>] [c=<clock_us>] [e=<seed_hex>] [p=<seed_hex>] [v=<view>] [s=<sounds>] [f=<sounds>] [m=<music>]]
+OWTR 1 mission=<stem> original_sim=<0|1> tick_rate=<hz> seed=<u32> driver=<id> [rng_at_load=<hex>] [rng_after_load=<hex>] [whole=<hp>,<armour>] [net=<a network game>]
+T <tick> <dt_ticks> <dt_us> <actions_hex> <mouse_dx> <mouse_dy> <px> <py> <pz> <yaw> <pitch> <roll> <vx> <vy> <vz> <hp> <armour> <fuel> <weapon> <grounded> <mode_hex> <result> | <trig_csv_or_-> | <units_semi_or_-> [| [r=<seed_hex>] [c=<clock_us>] [e=<seed_hex>] [p=<seed_hex>] [v=<view>] [s=<sounds>] [f=<sounds>] [m=<music>] [a network game's]]
 E ticks=<count> final_result=<i32> final_pos=<x>,<y>,<z> final_hp=<i32> final_armour=<i32>
 ```
 
@@ -187,6 +187,34 @@ The fourth section holds any of `r=`, `c=`, `e=`, `p=`, `v=`, `s=`, `f=` and `m=
 - **A whole player (`whole=<hp>,<armour>`, optional header key):** For as long as he lives he has so many hit points and so much armour before each tick, so that he lives longer.
 - **The level of detail (`detail=<0..2>`, optional header key):** With how much detail it was played, 0 for low. What is drawn takes random numbers, so a replay has to do the same. `openoutwars --replay-trace` and `compare_trace` go by it, but for a `--detail` or `detail` of their own. Without it that is 2, high.
 - **Load states (`rng_at_load=<hex>`, `rng_after_load=<hex>`, optional header keys):** The generator state as `mission_load_entities` (`0x483258`) begins and as it returns. The replay reads both states and the draw count from the actual actor build, before the tactical fire timers are set. Every squad's creation draws come in between ([Unit actors](reverse-engineering.md#unit-actors)), so a port of the load that starts from `rng_at_load` must end on `rng_after_load`; the replay reports whether the standalone's does (`load` in the JSON report). The load runs before `mission_run` (`0x47916C`), so the recorder keeps both and writes them into the header when the mission starts; draws made between the load and the first tick separate `rng_after_load` from tick 0's `r=`.
+
+### Network games
+
+`tools/emulate_network.py` writes a recording for every machine of [a network game](network-games.md). It has these keys more at the end of the header:
+
+| Key | |
+| --- | --- |
+| `net=<slot>,<game>,<hex>` | whose machine this is, one of `all`, `assassin`, `cyborg`, `teams`, `flags` and `ball`, and the [word of rules](multiplayer.md#local-match-settings) |
+| `wings=<0\|1>` | whether the key for the wings does anything (`0x71BE7C`) |
+| `spawn=<hex>` | what the random numbers begin with when a body is made |
+| `clock=<ms>,<us>` | the machine's clock when it had loaded the mission, and in the first update |
+| `pictures=<n>` | how many pictures there have been until the first update, those of the waiting too |
+| `delay=<n>` | after so many turns a message arrives. A picture is a turn for all |
+| `players=<hex>;<hex>...` | what each has put on, from slot 0 on, who is the host |
+| `waits=<ticks>[,<hex>];...` | the pictures of the waiting: how far each goes on, and the random numbers for it |
+| `victims=<slot>,...` | with Assassin, whom each is after at the beginning, or -1 |
+
+and these fields at the end of each line:
+
+| Field | |
+| --- | --- |
+| `q=<slot>,<x>,<y>,<z>,<pitch>,<roll>,<yaw>,<vx>,<vy>,<vz>,<hp>,<armour>,<motion>,<hex>;...` | the others as this machine has them, and the flags of their states |
+| `b=<k\|s\|p><who><whom>:<n>,...` | the points that are not 0: kills, what shots have taken, and `p` with only one number for what somebody has got otherwise |
+| `g=<blue>,<red>,<ball>;<shown><solid>,<falls>,<x>,<y>,<z>,<pitch>,<roll>,<yaw>;...` | who carries each, and then all three in the order of the mission |
+| `n=<slot>.<hex>;...` | what came in, and from whom, in the order in which it was read |
+| `o=<slot\|->.<hex>;...` | what went out, `-` for all. The bytes of both are the original's without the head: the kind, the sort and what it says |
+
+A replay gives the engine what is in `n=`, and then compares `q=`, `b=`, `g=` and `o=`.
 
 ## 4. Recording Traces on Native Windows (`src/hook/`)
 
@@ -259,7 +287,9 @@ All eight come out the same in every field, on all 6,882 updates. An earlier run
 | `near.txt` | 13 | begins beside each boss and others that he hardly meets otherwise: a dropship that brings a squad, spawns, a hopper, assassins that get hold of him; takes every item there is; and falls to his death |
 | `special.txt` | 47 | goes through doors, those too that a [moving part](reverse-engineering.md#parts-that-move-by-themselves) of the level opens, tries the locks with and without the key, rides on the lift, throws napalm, has a script play each of its effects and switch what there is to switch in a level, is joined by La Diabla, shoots his own squad until it turns on him, dies on his wings, and comes to where something is to be heard that only one level has: thunder, comets, the calls of Oasis06, dishes, generators, water, shredders that run, crafts that come by, and structures that burst |
 
-`tests/phase4/test_recordings.c` plays them in the engine and compares every line, what is heard and the music, 94,065 updates. It plays `fight.txt` and `wild.txt` with less detail as well, 23,780 updates more. At 182 moments of these two it compares the picture, and [the polygons for a card](renderer.md#the-same-scene-on-a-graphics-card). All of that takes about a minute. `OW_RECORDINGS=Jug01,door` plays only those with one of these in their names. Without `OW_TEST_GAME_DIR` it checks only that the files make sense.
+`network.txt` has 22 whole [network games](network-games.md#the-check) in it, of two to eight players: all eleven network missions, and each kind of game that can be played. Of the numbers above only the hash of each line and of the sounds is there, with a line for the net's keys, for `tests/phase4/test_network_games.c` lets the random numbers run free. `python3 tools/emulate_network.py small OUT.txt NAME_0.owtr NAME_1.owtr ...` writes one.
+
+`tests/phase4/test_recordings.c` plays the others in the engine and compares every line, what is heard and the music, 94,065 updates. It plays `fight.txt` and `wild.txt` with less detail as well, 23,780 updates more. At 182 moments of these two it compares the picture, and [the polygons for a card](renderer.md#the-same-scene-on-a-graphics-card). All of that takes about a minute. `OW_RECORDINGS=Jug01,door` plays only those with one of these in their names. Without `OW_TEST_GAME_DIR` it checks only that the files make sense.
 
 **When one is not the same,** write it out whole and compare that:
 

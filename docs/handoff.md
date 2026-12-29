@@ -5,6 +5,28 @@ what does not work yet, what to pick up next, and how to get set up. Read
 [AGENTS.md](../AGENTS.md) first for contribution rules, address conventions,
 and the no-game-files policy.
 
+**29 December 2026** · Network games by the original's rules, in the engine (by Red).
+
+- **What is new.** [How the original's network games work](network-games.md), and an engine
+  that plays them: every message, the rules of the five games that can be played, what a
+  machine makes of the other players, flags and the ball, points, assassins and their
+  victims, who comes back and which pickups do. It is in `ow_peers.c` and `ow_peers_rules.c`.
+- **How it was checked.** `tools/emulate_network.py` is new. It lets up to eight copies of
+  the original play with one another and writes down what each does, hears and sends. The
+  engine plays 22 such games again, on all eleven missions, with as many engines as there
+  were machines. These get only what the others of them send, and do the same as the
+  original in all 31,513 updates, down to the bytes and the random numbers
+  (`test_network_games`). `test_peers` needs no game files, and tells the engine
+  whatever comes along.
+- **It has shown two things about missions for one as well.** Only the last of a level's
+  groups of [places](reverse-engineering.md#places) counts, and the rays of the player's look
+  for a target end at the first thing in their way.
+- **Next** is what a player sees of it. The menus and the lobby still start the games by rules
+  of our own (`ow_net_session.c`, OWP2). They need a waiting room, and these messages over
+  our transports, which the host passes on. Then chat, taunts, the names over the others and
+  the table of points. After that comes a game between two real machines, which nobody has
+  tried yet.
+
 **29 December 2026** · Classic: Direct3D draws what the original gives to its card
 (by Red).
 
@@ -21,8 +43,7 @@ and the no-game-files policy.
   `--frames` and draw that moment with `--capture-png`. Index 255 is the hole in a
   texture and not the colour black: `tpc_tool.py --png` and the general renderer had made
   holes in 46 textures that have none there. In the browser Enhanced had done so too.
-- **Next** are the network players. Whoever has Windows and a real card can put this mode
-  beside the original's.
+- **Next.** Whoever has Windows and a real card can put this mode beside the original's.
 
 **29 December 2026** · Classic: Software with less detail is the original's as well
 (by Red).
@@ -722,9 +743,10 @@ bridge runs, PR #2 review, and the Wine interactive check) moved to
     numbers that the port does not take. A recording says where they stand at the
     beginning of each update; without that the two go apart after a while
     ([free runs](traces.md#current-measurements)).
-  - Network games go by rules of our own in much. Players do not stop each other,
-    for one, and pickups come back by a clock of ours.
-  - The menus do not speak, and network games have no announcer.
+  - The menus and the lobby start network games by rules of our own. The engine has
+    the original's, with its announcer, but only the tests use them so far
+    ([network-games.md](network-games.md#in-openoutwars)).
+  - The menus do not speak.
   - The picture is far from the original's in many ways ([the
     goal](roadmap.md#goal-the-picture-is-the-originals)).
 - **The `v0.1.0` release predates these fixes.** Its bundles contain the lobby
