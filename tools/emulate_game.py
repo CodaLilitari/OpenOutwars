@@ -161,8 +161,8 @@ def change_parse(text: str) -> list[Change]:
 
 
 def mission_file(game_dir: Path, mission: str) -> Path:
-    folder = next(p for p in Path(game_dir).iterdir() if p.name.lower() == "misn")
-    return next(p for p in folder.iterdir() if p.name.lower() == mission.lower() + ".mis")
+    folders = sorted((p for p in Path(game_dir).iterdir() if p.name.lower() in ("misn", "netmisn")), key=lambda p: p.name.lower())
+    return next(p for folder in folders for p in folder.iterdir() if p.name.lower() == mission.lower() + ".mis")
 
 
 def plan(kind: str, updates: int, seed: int) -> list[tuple[int, int, int]]:
@@ -287,6 +287,7 @@ class Run:
 class Game(win32_emulator.Windows):
     """The program, playing one mission. A subclass or a caller can watch() more of it."""
     PER_LOOK = 300                      # microseconds that pass from one look at the clock to the next
+    me = PLAYER                         # his record: the first of eight
 
     def __init__(self, game_dir: Path, run: Run) -> None:
         super().__init__(Path(game_dir) / "outwars.exe")
@@ -319,14 +320,18 @@ class Game(win32_emulator.Windows):
         self.us += self.PER_LOOK
         return super().w_QueryPerformanceCounter(at)
 
+    def _go_in(self) -> None:
+        """How the program comes to the mission: the command line says it"""
+        name = self.string(self.the_run.mission.encode())
+        self.watch(0x48C084, lambda: self.set_reg("esi", name))
+        self.watch(0x48C36D, self._loaded)
+        self.watch(0x48C326, lambda: self.set_reg("eax", self.the_run.at_load >> 16 & 1))    # a man or a woman
+
     def _step_in(self) -> None:
         run = self.the_run
-        name = self.string(run.mission.encode())
-        self.watch(0x48C084, lambda: self.set_reg("esi", name))     # what the command line would say
+        self._go_in()
         self.watch(0x4C65D8, self._see_seed)                        # rand_seed_ptr
         self.watch(0x483258, lambda: self.w32(self.seed_at, run.at_load))
-        self.watch(0x48C36D, self._loaded)
-        self.watch(0x48C326, lambda: self.set_reg("eax", run.at_load >> 16 & 1))    # a man or a woman
         if run.at_spawn is not None:
             self.watch(0x42EB10, lambda: self.set_reg("eax", run.at_spawn))
         if not run.keyboard:                                        # binding_first_key: none is there
@@ -430,11 +435,11 @@ class Game(win32_emulator.Windows):
         if self.update < len(run.states) and self.state() != run.states[self.update]:
             self.elsewhere += self.update > 0
             self.w32(self.seed_at, run.states[self.update])
-        if run.whole and self.i16(PLAYER + 0x20) > 0:
+        if run.whole and self.i16(self.me + 0x20) > 0:
             if run.whole == (0, 0):
-                run.whole = self.i16(PLAYER + 0x20), self.i16(PLAYER + 0x4604)
-            self.mu.mem_write(PLAYER + 0x20, struct.pack("<h", run.whole[0]))
-            self.mu.mem_write(PLAYER + 0x4604, struct.pack("<h", run.whole[1]))
+                run.whole = self.i16(self.me + 0x20), self.i16(self.me + 0x4604)
+            self.mu.mem_write(self.me + 0x20, struct.pack("<h", run.whole[0]))
+            self.mu.mem_write(self.me + 0x4604, struct.pack("<h", run.whole[1]))
         self.before, self.fired, self.running = self.state(), [], True
         self.w32(POLLED, 1)
         self.keys = run.keys[self.update]
@@ -550,7 +555,7 @@ class Game(win32_emulator.Windows):
 
     def line(self) -> str:
         """The recorder's line for this update (ow_trace_write_line in src/hook/trace.c)"""
-        p = bytes(self.mu.mem_read(PLAYER, 0x4640))
+        p = bytes(self.mu.mem_read(self.me, 0x4640))
 
         def i16(at: int) -> int:
             return struct.unpack_from("<h", p, at)[0]
@@ -581,7 +586,7 @@ class Game(win32_emulator.Windows):
             member = self.r32(MEMBERS + 4 * k) if 0 <= k < there else 0
             points += max(0, self.i16(member + 0x20)) if member else 0
         if his and size <= 0:           # he is alone in it
-            place, points = (player(0x24), player(0x28), player(0x2C)), self.i16(PLAYER + 0x20)
+            place, points = (player(0x24), player(0x28), player(0x2C)), self.i16(self.me + 0x20)
         else:
             place = struct.unpack_from("<3i", s, 0x54 if his and alive > 0 else 0x48)
         return (number, number, *place, points, hex(flags))
@@ -620,18 +625,21 @@ class Trace:
     header: dict[str, str]
     lines: list[str]
     change: list[Change] = field(default_factory=list)
+    comment: str = ""
 
     @classmethod
     def read(cls, path: Path) -> Trace:
-        header, lines, change = {}, [], []
+        header, lines, change, comment = {}, [], [], ""
         for line in Path(path).read_text(encoding="utf-8").splitlines():
             if line.startswith("# change "):
                 change = change_parse(line[9:])
+            elif line.startswith("# "):
+                comment = line[2:]
             elif line.startswith("OWTR"):
                 header = dict(f.split("=", 1) for f in line.split()[2:] if "=" in f)
             elif line.startswith("T "):
                 lines.append(line)
-        return cls(header, lines, change)
+        return cls(header, lines, change, comment)
 
 
 @dataclass
@@ -769,6 +777,30 @@ def runs(values: list[str]) -> list[str]:
     return [v if n == 1 else f"{v}*{n}" for v, n in out]
 
 
+def wrapped(part: str, words: list[str], between: str) -> list[str]:
+    """Lines of at most so many characters, each of which begins with what they are"""
+    lines, text = [], ""
+    for word in words:
+        if text and len(text) + len(between) + len(word) > 108:
+            lines.append(f"{part} {text}")
+            text = ""
+        text += (between if text else "") + word
+    return lines + ([f"{part} {text}"] if text else [])
+
+
+def small_times(ups: list[Update]) -> list[tuple[str, list[str], str]]:
+    """The keys and the times of a small recording, as wrapped takes them"""
+    steps = list(dict.fromkeys(f"{u.head[0]},{u.head[1]}" for u in ups))
+    letters = {step: chr(ord("a") + i) for i, step in enumerate(steps)}
+    if len(steps) > 26:
+        raise ValueError("too many different steps")
+    keys = [f"{u.head[2]},{u.head[3]},{u.head[4]}" if u.head[3:5] != ("0", "0") else u.head[2] for u in ups]
+    clock = [int(u.more["c"]) - (int(ups[i - 1].more["c"]) if i else 0) - int(u.head[1]) for i, u in enumerate(ups)]
+    return [("keys", runs(keys), " "), ("steps", steps, " "),
+            ("times", runs([letters[f"{u.head[0]},{u.head[1]}"] for u in ups]), ""),
+            ("clock", runs([str(c) for c in clock]), " ")]      # what it has moved besides
+
+
 def small(trace: Trace, name: str, updates: int | None = None) -> str:
     """One mission of a small recording. draws counts the random numbers from one update to the next, because the
     picture draws some too; the end of the update itself is in the line's hash."""
@@ -779,31 +811,15 @@ def small(trace: Trace, name: str, updates: int | None = None) -> str:
         raise ValueError(f"{head['mission']}: the random numbers do not follow from each other")
     if detail_of(head) is not None:
         raise ValueError(f"{head['mission']}: a small recording has no level of detail")
-    steps = list(dict.fromkeys(f"{u.head[0]},{u.head[1]}" for u in ups))
-    letters = {step: chr(ord("a") + i) for i, step in enumerate(steps)}
-    if len(steps) > 26:
-        raise ValueError(f"{head['mission']}: too many different steps")
-    keys = [f"{u.head[2]},{u.head[3]},{u.head[4]}" if u.head[3:5] != ("0", "0") else u.head[2] for u in ups]
-    clock = [int(u.more["c"]) - (int(ups[i - 1].more["c"]) if i else 0) - int(u.head[1]) for i, u in enumerate(ups)]
     lines = [f"mission {head['mission']} {len(ups)} driver {head['driver']} at_load {head['rng_at_load']} "
              f"after_load {head['rng_after_load']} first {states[0]:#x} " +
              (f"whole {head['whole']} " if "whole" in head else "") + f"name {name}"]
-    for part, words, between in (("change", change_text(trace.change).split(), " "), ("keys", runs(keys), " "),
-                                 ("steps", steps, " "),
-                                 ("times", runs([letters[f"{u.head[0]},{u.head[1]}"] for u in ups]), ""),
-                                 ("clock", runs([str(c) for c in clock]), " "),     # what it has moved besides
+    for part, words, between in (("change", change_text(trace.change).split(), " "), *small_times(ups),
                                  ("draws", runs([str(d) for d in draws]), " "),
                                  ("moves", runs([str(moves(u)) for u in ups]), " "),
                                  ("lines", [f"{line_hash(line):04x}" for line in trace.lines[:len(ups)]], ""),
                                  ("heard", [f"{h:04x}" for h in heard_hashes(ups)], "")):
-        text = ""
-        for word in words:
-            if text and len(text) + len(between) + len(word) > 108:
-                lines.append(f"{part} {text}")
-                text = ""
-            text += (between if text else "") + word
-        if text:
-            lines.append(f"{part} {text}")
+        lines += wrapped(part, words, between)
     return "\n".join(lines) + "\n"
 
 
@@ -816,6 +832,7 @@ class Small:
     hashes: list[int]
     moves: list[int]
     heard: list[int]
+    net: str = ""       # a machine of a network game (emulate_network.py). Its random numbers are free: only the first is known
 
     @classmethod
     def read(cls, text: str) -> list[Small]:
@@ -837,8 +854,8 @@ class Small:
             times = [steps[ord(letter) - ord("a")] for letter, n in re.findall(r"([a-z])(?:\*(\d+))?", "".join(parts["times"]))
                      for _ in range(int(n or 1))]
             keys = [tuple([int(v, 0) for v in key.split(",")] + [0, 0])[:3] for key in values("keys")]
-            states, clocks = [int(head["first"], 16)], []
-            for draws in values("draws")[:-1]:
+            states, clocks, net = [int(head["first"], 16)], [], " ".join(parts.get("net", []))
+            for draws in values("draws")[:-1] if not net else []:
                 states.append(draw(states[-1], int(draws)))
             for besides, (_, us) in zip(values("clock"), times):
                 clocks.append((clocks[-1] if clocks else 0) + us + int(besides))
@@ -848,10 +865,10 @@ class Small:
             hashes = re.findall("....", "".join(parts["lines"]))
             moved = [int(v) for v in values("moves")] if "moves" in parts else [-1] * len(hashes)
             heard = [int(h, 16) for h in re.findall("....", "".join(parts.get("heard", [])))]
-            if not len(keys) == len(times) == len(clocks) == len(states) == len(hashes) == len(moved) == int(words[1]) or \
-                    "heard" in parts and len(heard) != -(-len(keys) // HEARD):
+            if not len(keys) == len(times) == len(clocks) == len(hashes) == len(moved) == int(words[1]) or \
+                    (len(states) != len(keys) and not net) or "heard" in parts and len(heard) != -(-len(keys) // HEARD):
                 raise ValueError(f"{head.get('name', words[0])} makes no sense")
-            out.append(cls(head["name"], run, int(head["driver"]), [int(h, 16) for h in hashes], moved, heard))
+            out.append(cls(head["name"], run, int(head["driver"]), [int(h, 16) for h in hashes], moved, heard, net))
         return out
 
 
@@ -948,6 +965,9 @@ def again(a: argparse.Namespace) -> bool:
 
 
 def _again_small(a: argparse.Namespace, path: Path, s: Small) -> bool:
+    if s.net:
+        print(f"{s.name}: a network game, which emulate_network.py records")
+        return False
     game = Game(a.game_dir, s.run)
     why = game.play()
     if not game.lines:

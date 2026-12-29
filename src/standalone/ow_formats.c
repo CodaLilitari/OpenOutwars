@@ -1632,7 +1632,7 @@ typedef struct dpc_walk_frame {
 } dpc_walk_frame;
 
 /* Locate the primary terrain collision root (first special_id == 1, 0x420BE0)
- * and all trigger/hazard volume roots (special_id == 6, 0x420C04) across all
+ * and the root of the trigger/hazard volumes (special_id == 6, 0x420C04) across all
  * DPC header roots without render-culling (matching ow_environment_dpc_setup). */
 static void dpc_find_collision_roots(const uint8_t *data, size_t size,
                                      uint32_t base, uint32_t roots_off,
@@ -1675,19 +1675,7 @@ static void dpc_find_collision_roots(const uint8_t *data, size_t size,
             out->root_offset = o;
             found_terrain = 1;
         }
-        if (sid == 6u) {
-            uint32_t vi;
-            int dup = 0;
-            for (vi = 0u; vi < out->volume_root_count; vi++) {
-                if (out->volume_roots[vi] == o) {
-                    dup = 1;
-                    break;
-                }
-            }
-            if (!dup && out->volume_root_count < OW_DPC_MAX_VOLUME_ROOTS) {
-                out->volume_roots[out->volume_root_count++] = o;
-            }
-        }
+        if (sid == 6u) out->volume_root = o; /* the last one counts */
 
         /* Only descend non-leaf top-level grouping containers to find nested sid==1/6
          * (e.g. dead04.dpc wraps sid==1 and sid==6 inside root[0] with sid==0). */

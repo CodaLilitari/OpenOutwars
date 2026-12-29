@@ -40,7 +40,10 @@ typedef struct ow_panel_bar {
 } ow_panel_bar;
 
 typedef struct ow_panel {
-    int32_t at[3];  /* where the HUD last saw the player (0x441520) */
+    int32_t at[3];  /* where the HUD last saw the player (0x441520), */
+    int16_t yaw;    /* and how he was turned in the last picture (0x4415A0) */
+    uint8_t named;  /* a bit for each of the other players: his name is over his head in this picture, */
+    uint8_t seen;   /* and nothing was between the two when that was last looked for (+0x48E0) */
     ow_panel_marker markers[OW_PANEL_MARKERS];
     int count, farthest, nearest;
     int32_t sweep, trail[4];
@@ -59,8 +62,10 @@ void ow_panel_begin(ow_panel *panel);
 void ow_panel_note_hit(ow_panel *panel, int kind, int32_t index);
 void ow_panel_health_step(struct ow_sim *sim);
 void ow_panel_route(struct ow_sim *sim);
+void ow_panel_waypoint(ow_panel *panel, const int32_t pos[3]);
 void ow_panel_target(ow_panel *panel, const int32_t pos[3]);
 void ow_panel_actor(struct ow_sim *sim, const int32_t pos[3], int32_t signature, int32_t side);
+void ow_panel_name(struct ow_sim *sim, int slot, int32_t signature);
 void ow_panel_trail(struct ow_sim *sim, int32_t signature);
 void ow_panel_finish(struct ow_sim *sim, const int32_t turned[9]);
 

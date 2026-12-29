@@ -40,7 +40,7 @@ static int32_t lk_scan(const ow_lock_view *v, const ow_lock_actor *actors, int32
 }
 
 /* target_validate (0x44F21C) */
-static int lk_holds(const ow_lock_view *v, const ow_lock_actor *a)
+static int lk_holds(const ow_lock_view *v, const ow_lock_actor *a, ow_lock_ray whose)
 {
     int32_t to[3], away = 0, seen;
     int k;
@@ -57,7 +57,7 @@ static int lk_holds(const ow_lock_view *v, const ow_lock_actor *a)
         return 0;
     if (a->turret)
         to[2] += 480;
-    return v->clear(v->user, v->from, to);
+    return v->clear(v->user, v->from, to, whose);
 }
 
 static void lk_heard(int32_t sounds[OW_LOCK_SOUNDS], int *n, int32_t id)
@@ -72,7 +72,7 @@ int ow_lock_step(ow_lock *lock, const ow_lock_view *view, const ow_lock_actor *a
     int pass, n = 0;
     for (pass = 0; pass < 2; pass++) {
         const int32_t was = lock->actor;
-        if (was >= 0 && (was >= count || !lk_holds(view, &actors[was])))
+        if (was >= 0 && (was >= count || !lk_holds(view, &actors[was], OW_LOCK_RAY_KEPT)))
             lock->actor = -1;
         if (lock->actor < 0) {
             if (lock->locked)
@@ -84,7 +84,7 @@ int ow_lock_step(ow_lock *lock, const ow_lock_view *view, const ow_lock_actor *a
         } else if (keys->lock) {
             const int32_t before = lock->actor;
             lock->actor = lk_scan(view, actors, count, 1);
-            if (lock->actor >= 0 && !lk_holds(view, &actors[lock->actor]))
+            if (lock->actor >= 0 && !lk_holds(view, &actors[lock->actor], OW_LOCK_RAY_KEY))
                 lock->actor = -1;
             if (lock->actor >= 0) {
                 if (!lock->locked || (pass == 0 && lock->actor != before))
@@ -93,7 +93,7 @@ int ow_lock_step(ow_lock *lock, const ow_lock_view *view, const ow_lock_actor *a
             }
         } else if (!lock->locked) {
             lock->actor = lk_scan(view, actors, count, 0);
-            if (lock->actor >= 0 && !view->clear(view->user, view->from, actors[lock->actor].pos))
+            if (lock->actor >= 0 && !view->clear(view->user, view->from, actors[lock->actor].pos, OW_LOCK_RAY_FOUND))
                 lock->actor = -1;
         } else if (keys->let_go) {
             lock->actor = -1;

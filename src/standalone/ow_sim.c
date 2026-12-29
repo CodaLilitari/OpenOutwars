@@ -339,19 +339,18 @@ static void sim_run_action(ow_sim *sim, uint32_t act_idx, int depth)
         }
         break;
 
-    case 6u: /* End Mission */
-        if (p0 == 0) {
-            if (sim->mission_result == OW_MISSION_RUNNING) {
-                sim->mission_result = OW_MISSION_VICTORY;
-                sim_push_text(sim, "MISSION COMPLETE");
-            }
-        } else if (p0 == 1) {
-            if (sim->mission_result == OW_MISSION_RUNNING) {
-                sim->mission_result = OW_MISSION_FAILED;
-                sim_push_text(sim, "MISSION FAILED");
-            }
-        } else if (p0 == 2) {
+    case 6u: /* End Mission (0x4857B9). The first one counts. */
+        if (p0 == 2) {
             sim->bonus_count++;
+        } else if ((p0 == 0 || p0 == 1) && !sim->script_ended) {
+            const char *text = ow_pe_string_table_get(sim->res_strings, p0 == 0 ? 0x6E91u : 0x6E92u);
+            sim->script_ended = 1;
+            if (sim->peers != NULL) {
+                ow_peers_script_ends(sim, p0 == 0);
+                break;
+            }
+            sim_push_text(sim, text != NULL ? text : p0 == 0 ? "MISSION COMPLETE" : "MISSION FAILED");
+            ow_sim_ends(sim, p0 == 0 ? OW_MISSION_VICTORY : OW_MISSION_FAILED, OW_SIM_SCRIPT_END_TICKS);
         }
         break;
 
@@ -599,6 +598,7 @@ void ow_sim_init(ow_sim *sim)
 void ow_sim_destroy(ow_sim *sim)
 {
     if (sim == NULL) return;
+    ow_peers_end(sim);
     ow_combat_shutdown(sim);
     ow_ai_shutdown(sim);
     ow_picture_reset(sim);
@@ -615,6 +615,7 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
     int player_found = 0;
 
     if (sim == NULL || !sim->loaded) return;
+    ow_peers_end(sim);
 
     sim->seed                   = seed;
     sim->rng_state              = seed; /* srand(seed) */
@@ -624,6 +625,9 @@ void ow_sim_reset(ow_sim *sim, uint32_t seed)
     ow_body_frame_clock_reset(&sim->clock);
     sim->clock_exact            = 0;
     sim->mission_result         = OW_MISSION_RUNNING;
+    sim->end_count              = 0;
+    sim->script_ended           = 0;
+    sim->ended                  = OW_MISSION_RUNNING;
     sim->bonus_count            = 0;
     sim->countdown_active       = (sim->mission.time_limit > 0) ? 1 : 0;
     sim->countdown_remaining_us = (int64_t)sim->mission.time_limit * 1000000;
@@ -1139,6 +1143,28 @@ static void sim_eval_world_triggers(ow_sim *sim, uint64_t clock_us,
  * Single Fixed-Timestep Frame Tick matching 0x433F70 (ow_mission_sim_tick)
  * --------------------------------------------------------------------------- */
 
+void ow_sim_ends(ow_sim *sim, int32_t result, int32_t ticks)
+{
+    if (ticks == 0 && sim->script_ended) return; /* 0x4843C4 */
+    if (sim->end_count < OW_SIM_MAX_ENDS) {
+        sim->ends[sim->end_count].ticks    = ticks;
+        sim->ends[sim->end_count++].result = result;
+    }
+    if (sim->mission_result == OW_MISSION_RUNNING) sim->mission_result = result;
+}
+
+/* 0x479D78, before every update: of those whose time has come the last one counts */
+static void sim_watch_ends(ow_sim *sim)
+{
+    int32_t i, found = -1;
+    if (sim->ended != OW_MISSION_RUNNING) return;
+    for (i = 0; i < sim->end_count; i++) {
+        sim->ends[i].ticks -= sim->clock.dt_ticks;
+        if (sim->ends[i].ticks < 1) found = i;
+    }
+    if (found >= 0) sim->ended = sim->mission_result = sim->ends[found].result;
+}
+
 static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
 {
     float dt_s;
@@ -1182,6 +1208,9 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
         int ai_handled = 0;
 
         ow_sim_sync_local_player_to_slot(sim);
+
+        sim_watch_ends(sim);
+        ow_peers_before(sim);
 
         /* Phase A: Pre-player world objects & projectiles (0x4A9888) */
         combat_handled = ow_combat_step_world_pre(sim, dt_ms);
@@ -1260,9 +1289,7 @@ static void sim_step_internal(ow_sim *sim, uint32_t dt_ms, uint64_t advance_us)
                                                     sim->mission.multiplayer,
                                                     sim_body_rand15, sim, NULL,
                                                     &mp_resp, &mp_oob);
-                if (end_res != 0 && sim->mission_result == OW_MISSION_RUNNING) {
-                    sim->mission_result = end_res;
-                }
+                if (end_res != 0) ow_sim_ends(sim, end_res, 0);
 
                 if (sim->player.unit_index >= 0 && (uint32_t)sim->player.unit_index < sim->unit_count) {
                     ow_sim_unit *pu = &sim->units[sim->player.unit_index];

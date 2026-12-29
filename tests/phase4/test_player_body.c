@@ -176,7 +176,7 @@ static void among_others(int row)
         crowd.count++;
     }
     ow_col_part_collide_world(NULL, &part, old_mat, old_pos, 1, hits);
-    ow_col_collide_crowd(&crowd, &part, old_mat, old_pos, hits);
+    ow_col_collide_crowd(&crowd, 0, &part, old_mat, old_pos, hits);
     if (g_rows) printf("others %d", row);
     put_hits(hits, 1);
 }

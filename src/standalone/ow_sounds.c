@@ -583,8 +583,26 @@ int ow_voice_file(int32_t number, int she, char file[OW_VOICE_FILE])
         "cmders/w_d4a", "cmders/w_d4b", "cmders/w_d4c", "cmders/r_1", "cmders/r_2", "cmders/b_1", "cmders/b_3a",
         "cmders/b_3b", "teammate/ramirez1", "teammate/ramirez2", "cmders/h_mik3"
     };
+    static const char *const announcer[OW_NET_LINES] = { /* 0x520D44 to 0x522500 */
+        "gameover", "timeexpi", "scorelim", "solesurv", "freefor", "rulesimp", "assassin", "seekdest", "smear",
+        "teamwar", "capture", "captflag", "combatbb", "shootbal", "letsgo", "pickitup", "bluelead", "redlead",
+        "../judd/judbc1", "../jet/jetma2", "targterm", "youarecy", "newcybor", "regenera", "blutaken", "redtaken",
+        "bluretur", "redretur", "bluereco", "redrecov", "bluecapt", "redcapt", "blueteam", "redteam", "youwon",
+        "congrats", "youwin", "youlose"
+    };
     const char *name = NULL;
     file[0] = '\0';
+    if (number >= OW_NETWORK_LINES && number < OW_NETWORK_LINES + OW_NET_LINES) {
+        name = announcer[number - OW_NETWORK_LINES];
+        if (name[0] == '.') snprintf(file, OW_VOICE_FILE, "voices/%s.wav", name + 3);
+        else snprintf(file, OW_VOICE_FILE, "voices/network/%s.wav", name);
+        return 1;
+    }
+    if (number >= OW_TAUNT_LINES && number < OW_TAUNT_LINES + 200) {
+        snprintf(file, OW_VOICE_FILE, "voices/taunts/%s%d.wav", number - OW_TAUNT_LINES >= 100 ? "jett" : "juddt",
+                 (int)((number - OW_TAUNT_LINES) % 100));
+        return 1;
+    }
     if (number >= OW_MARINE_LINES) {
         int32_t strings[3];
         (void)ow_marine_line_show(number, file, strings);

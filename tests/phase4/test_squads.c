@@ -1106,7 +1106,7 @@ static int touched(const ow_sim *sim, int32_t x, int32_t y, int32_t z)
     int k, n = 0;
     memset(hits, 0, sizeof hits);
     ow_col_setup_player_part(&part, at, upright, 0);
-    ow_col_collide_crowd(&sim->crowd, &part, part.rot, part.pos, hits);
+    ow_col_collide_crowd(&sim->crowd, 0, &part, part.rot, part.pos, hits);
     for (k = 0; k < (int)OW_COL_PLAYER_PROBES; k++)
         n += hits[k].hit != 0;
     return n;

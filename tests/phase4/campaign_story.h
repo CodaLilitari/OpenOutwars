@@ -314,12 +314,13 @@ static void check_saved_kit(const ow_game_config *config, int enhanced)
 
 static void settle_result(void)
 {
+    /* It goes on for 720 ticks after the script has ended it, and not at all after he has died. */
     const uint64_t tick = sim->tick;
     const int result = sim->mission_result;
-    for (int i = 0; i < 100 && ow_shell_get_screen(shell) == OW_SHELL_IN_GAME; ++i) {
-        if (ow_game_step(game, 33) != 0) fail("debrief delay");
-        if (sim->tick != tick || sim->mission_result != result) fail("result changed during debrief delay");
-    }
+    for (int i = 0; i < 500 && ow_shell_get_screen(shell) == OW_SHELL_IN_GAME; ++i)
+        if (ow_game_step(game, 33) != 0) fail("the time until the end");
+    if (sim->ended != result || sim->mission_result != result) fail("another end than the one that was expected");
+    if ((sim->tick - tick > 5u) != (result != OW_MISSION_PLAYER_DEAD)) fail("how long it goes on");
 }
 
 static void retry_test(int index, const story_tape *plan)
@@ -440,8 +441,10 @@ static int play_story(const ow_game_config *config, const char *base, int enhanc
                current->stem, length, sim->player.hp, sim->player.armor, current->trigger, hash);
         fflush(stdout);
         free(plan[i].inputs);
+        key(OW_DIK_ESCAPE); /* until it ends it can be paused like any other */
+        expect_screen(OW_SHELL_PAUSE);
         key(OW_DIK_ESCAPE);
-        expect_screen(OW_SHELL_IN_GAME); /* A result cannot be restarted or abandoned in the delay. */
+        expect_screen(OW_SHELL_IN_GAME);
         settle_result();
         if (i != STORY - 1) portrait(1);
         else {

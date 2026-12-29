@@ -11,6 +11,7 @@
 #include "standalone/ow_ai.h"
 #include "standalone/ow_collide.h"
 #include "standalone/ow_hydran.h"
+#include "standalone/ow_peers.h"
 #include "standalone/ow_proj_core.h"
 
 #include <math.h>
@@ -336,6 +337,7 @@ static int32_t combat_body_rand15(void *user)
 static void combat_sync_body_to_player(ow_sim_remote_player *rp)
 {
     const ow_body_state *b = &rp->combat.body;
+    memcpy(rp->combat.place, rp->pos, sizeof rp->combat.place);
     rp->yaw_deg               = (float)b->angles[2] * (360.0f / 4096.0f);
     rp->pitch_deg             = -(float)b->angles[0] * (360.0f / 4096.0f);
     rp->roll_deg              = (float)b->angles[1] * (360.0f / 4096.0f);
@@ -872,6 +874,25 @@ static void combat_forget_target(ow_player_combat_ext *pc)
     pc->target_in_range = 0;
 }
 
+/* What his suit can carry of the five weapons, ready and loaded (0x47351B to 0x4736C4) */
+static void combat_load_weapons(ow_player_combat_ext *pc, const int32_t w[5])
+{
+    int32_t slots[OW_SIM_MAX_WEAPON_SLOTS];
+    uint32_t s;
+    int mount;
+    slots[0] = OW_WEAP_PULSE_RIFLE;
+    slots[1] = ow_combat_mount_weapon(pc->suit_class, 4, w[4]);
+    for (mount = 0; mount < 4; ++mount)
+        slots[mount + 2] = ow_combat_mount_weapon(pc->suit_class, mount, w[mount]);
+    for (s = 0u; s < OW_SIM_MAX_WEAPON_SLOTS; s++) {
+        const ow_weapon_spec *ws = (slots[s] >= 0) ? ow_weapon_get(slots[s]) : NULL;
+        pc->weapon_ids[s]      = (ws != NULL) ? ws->id : -1;
+        pc->weapon_ammo[s]     = (ws != NULL) ? ws->max_ammo : 0;
+        pc->weapon_max_ammo[s] = (ws != NULL) ? ws->max_ammo : 0;
+        pc->weapon_cd_ticks[s] = 0;
+    }
+}
+
 void ow_combat_apply_suit_loadout(ow_sim *sim, int player_slot, int suit_cls,
                                   int gender, const int32_t weapons_5[5])
 {
@@ -879,8 +900,6 @@ void ow_combat_apply_suit_loadout(ow_sim *sim, int player_slot, int suit_cls,
     const int32_t *w = (weapons_5 != NULL) ? weapons_5 : default_w;
     const ow_suit_spec *sp;
     ow_sim_remote_player *rp;
-    int32_t slots[OW_SIM_MAX_WEAPON_SLOTS];
-    uint32_t s;
 
     if (sim == NULL || !combat_valid_slot(player_slot)) return;
     if (suit_cls < 0) suit_cls = 0;
@@ -930,19 +949,7 @@ void ow_combat_apply_suit_loadout(ow_sim *sim, int player_slot, int suit_cls,
     /* Preserve exact .MIS spawn angles if already initialized on this slot */
     combat_body_again(rp, suit_cls, 0);
 
-    /* Exact retail per-suit slot population (0x47351B..0x4736C4) */
-    slots[0] = OW_WEAP_PULSE_RIFLE;
-    slots[1] = ow_combat_mount_weapon(suit_cls, 4, w[4]);
-    for (int mount = 0; mount < 4; ++mount)
-        slots[mount + 2] = ow_combat_mount_weapon(suit_cls, mount, w[mount]);
-
-    for (s = 0u; s < OW_SIM_MAX_WEAPON_SLOTS; s++) {
-        const ow_weapon_spec *ws = (slots[s] >= 0) ? ow_weapon_get(slots[s]) : NULL;
-        rp->combat.weapon_ids[s]      = (ws != NULL) ? ws->id : -1;
-        rp->combat.weapon_ammo[s]     = (ws != NULL) ? ws->max_ammo : 0;
-        rp->combat.weapon_max_ammo[s] = (ws != NULL) ? ws->max_ammo : 0;
-        rp->combat.weapon_cd_ticks[s] = 0;
-    }
+    combat_load_weapons(&rp->combat, w);
 
     if (player_slot == sim->local_player_slot) {
         combat_sync_local_legacy_fields(sim);
@@ -1051,9 +1058,9 @@ static void combat_player_dies(ow_sim *sim, ow_sim_remote_player *rp, int hurt, 
     if (b->death_posture == 18u) combat_loses(sim, rp);
 }
 
-static void combat_player_cry(ow_sim *sim, const ow_sim_remote_player *rp)
+static void combat_player_cry(ow_sim *sim, const ow_sim_remote_player *rp, int32_t volume)
 {
-    combat_heard(sim, rp->combat.gender == 0 ? 0x31 : 0x30, rp->pos);
+    ow_sound(sim, rp->combat.gender == 0 ? 0x31 : 0x30, OW_SOUND_NOBODY, volume, rp->pos);
 }
 
 /* A hit has killed him (+0x4610): nothing can hurt him any more, and his keys
@@ -1065,8 +1072,8 @@ static int combat_is_down(const ow_sim_remote_player *rp)
 
 /* at: where the others see him. In his own update that is still where the last
  * one has left him. */
-static int combat_player_hit(ow_sim *sim, int player_slot, int raw_dmg, int min_dmg,
-                             int attacker_slot, int source, const int32_t at[3])
+static int combat_player_takes(ow_sim *sim, int player_slot, int raw_dmg, int min_dmg,
+                               int attacker_slot, int source, const int32_t at[3])
 {
     ow_combat_ctx *ctx;
     ow_sim_remote_player *rp;
@@ -1171,7 +1178,7 @@ static int combat_player_hit(ow_sim *sim, int player_slot, int raw_dmg, int min_
         rp->combat.body.view_jolt = -0x32;
         rp->vel[2]                = (float)OW_COMBAT_HEAVY_HIT_VZ;
         rp->combat.sync_vel[2]    = rp->vel[2];
-        if (rp->hp > 0) combat_player_cry(sim, rp);
+        if (rp->hp > 0) combat_player_cry(sim, rp, OW_SOUND_AS_IT_IS);
     }
 
     /* Death & Respawn transition (mission.c:8143-8166) */
@@ -1186,10 +1193,15 @@ static int combat_player_hit(ow_sim *sim, int player_slot, int raw_dmg, int min_
         }
         combat_player_dies(sim, rp, effective, spark);
 
-        combat_award_mp_kill(sim, player_slot, attacker_slot);
-        combat_drop_carried_objectives(sim, player_slot);
+        if (sim->peers == NULL) {
+            combat_award_mp_kill(sim, player_slot, attacker_slot);
+            combat_drop_carried_objectives(sim, player_slot);
+        }
 
-        if (sim->mission.multiplayer) {
+        if (sim->peers != NULL) {
+            rp->combat.body.death_timer_4610 = OW_COMBAT_MP_RESPAWN_TICKS;
+            ow_peers_keep_view(sim);
+        } else if (sim->mission.multiplayer) {
             rp->combat.respawn_ticks         = OW_COMBAT_MP_RESPAWN_TICKS;   /* 10t */
             rp->combat.respawn_wait_ms       = OW_COMBAT_MP_RESPAWN_WAIT_MS; /* 2000ms */
             rp->combat.body.death_timer_4610 = OW_COMBAT_MP_RESPAWN_TICKS;
@@ -1204,6 +1216,22 @@ static int combat_player_hit(ow_sim *sim, int player_slot, int raw_dmg, int min_
         combat_sync_local_legacy_fields(sim);
     }
     return effective;
+}
+
+/* 0x472728: in a network game only his own machine hurts somebody, and tells the others whose
+ * shot it was and what it has done, if anything */
+static int combat_player_hit(ow_sim *sim, int slot, int raw, int minimum, int by, int source, const int32_t at[3])
+{
+    int32_t before;
+    int taken;
+    if (sim == NULL || !combat_valid_slot(slot)) return 0;
+    if (sim->peers == NULL || raw == OW_DMG_MODE_OUTBALL)
+        return combat_player_takes(sim, slot, raw, minimum, by, source, at);
+    before = sim->players[slot].hp;
+    if (ow_peers_is_other(sim, slot) || !sim->players[slot].active || before < 1) return 0;
+    taken = combat_player_takes(sim, slot, raw, minimum, by, source, at);
+    ow_peers_hurt(sim, by, before, sim->players[slot].hp);
+    return taken;
 }
 
 /* 0x471CFA: his torso bends away from the hit, forward or back or to a side. It
@@ -1226,7 +1254,7 @@ int ow_combat_apply_player_hit(ow_sim *sim, int player_slot, int raw_dmg, int mi
 {
     const int32_t x = combat_d_to_i32((double)dir_x), y = combat_d_to_i32((double)dir_y);
     if (sim != NULL && combat_valid_slot(player_slot) && sim->players[player_slot].active && raw_dmg >= 0 &&
-        !combat_is_down(&sim->players[player_slot]) && (x != 0 || y != 0 || dir_z != 0.0f))
+        !ow_peers_is_other(sim, player_slot) && !combat_is_down(&sim->players[player_slot]) && (x != 0 || y != 0 || dir_z != 0.0f))
         combat_bend(&sim->players[player_slot].combat.body, x, y);
     return combat_player_hit(sim, player_slot, raw_dmg, min_dmg, attacker_slot, OW_BODY_HURT_OTHER,
                              combat_valid_slot(player_slot) && sim != NULL ? sim->players[player_slot].pos : NULL);
@@ -1238,7 +1266,8 @@ static void combat_body_hurt(void *user, int slot, int source, int raw, int mini
 {
     ow_sim *sim = (ow_sim *)user;
     ow_sim_remote_player *rp = &sim->players[slot];
-    (void)combat_player_hit(sim, slot, raw, minimum, -1, source, rp->combat.body.figure);
+    /* In a network game it is his own doing (0x42B5A2) */
+    (void)combat_player_hit(sim, slot, raw, minimum, sim->peers != NULL ? slot : -1, source, rp->combat.body.figure);
     if (source == OW_BODY_HURT_CRASH) { /* 0x4314C1 to 0x431582: his wings burst and are gone */
         (void)ow_fx_cloud_new(&sim->effects, rp->pos, 0x200, OW_CLOUD_BLAST);
         combat_push_fx(sim, OW_FX_EVT_EXPLOSION, rp->pos, rp->pos, (float)0x200, 600u, -1, 255u, 160u, 64u, 255u);
@@ -1246,7 +1275,8 @@ static void combat_body_hurt(void *user, int slot, int source, int raw, int mini
         if (slot == sim->local_player_slot) ow_body_camera_wings(&sim->camera, 0);
     }
     if (source == OW_BODY_HURT_CRASH || (source == OW_BODY_HURT_FALL && rp->combat.body.dead == 0u))
-        combat_player_cry(sim, rp);
+        combat_player_cry(sim, rp, source == OW_BODY_HURT_FALL && ow_peers_is_other(sim, slot) /* 0x42B467 */
+                                       ? 0x41 : OW_SOUND_AS_IT_IS);
 }
 
 static void combat_body_burns(void *user, int slot, const int32_t at[3], int32_t size, int smoke)
@@ -1309,6 +1339,12 @@ static void combat_body_place(void *user, int slot, int what, int32_t number)
         break;
     case OW_BODY_PLACE_TELLS:
         ow_picture_zone(sim, (uint32_t)number);
+        break;
+    case OW_BODY_PLACE_BASE:
+        if (sim->peers != NULL) ow_peers_base(sim, slot, number & 1, number >> 1);
+        break;
+    case OW_BODY_PLACE_THING:
+        if (sim->peers != NULL) ow_peers_touches(sim, slot, number);
         break;
     default:
         break;
@@ -1570,9 +1606,12 @@ static int shot_touches_player(const ow_sim *sim, const ow_sim_projectile *pr, c
 {
     const ow_sim_remote_player *rp = &sim->players[i];
     const int female = rp->combat.gender != 0;
-    /* the mission suit's model, where the game's files are there for it. The
-     * wings change nothing: they are not solid. */
-    const int known = sim->suit_radius[female] > 0 && rp->combat.suit_class == sim->mission.suit;
+    const int of_peers = sim->peers != NULL && (uint32_t)rp->combat.suit_class < OW_SIM_SUIT_CLASSES;
+    /* the mission suit's model, or in a network game that of his own, where the
+     * game's files are there for it. The wings change nothing: they are not solid. */
+    const ow_dpc_scene *model = of_peers ? sim->mp_suits[rp->combat.suit_class][female] : sim->suit_model[female];
+    const int32_t radius = of_peers ? sim->mp_suit_radius[rp->combat.suit_class][female] : sim->suit_radius[female];
+    const int known = radius > 0 && (of_peers || rp->combat.suit_class == sim->mission.suit);
     /* his figure stays where his last update has left it, whoever carries him */
     const int32_t *at = rp->combat.body.carried || rp->combat.body.pulled ? rp->combat.body.figure : rp->pos;
     ow_proj_party who;
@@ -1580,9 +1619,8 @@ static int shot_touches_player(const ow_sim *sim, const ow_sim_projectile *pr, c
     who = party_player(sim, (int32_t)i);
     if (!shot_notices(sim, pr, from, &who)) return 0;
     /* without it, half his size, inside which the original asks no model */
-    if (!(known ? ow_proj_model_contact(at, rp->combat.body.obj_rot, sim->suit_radius[female], pr->reach,
-                                        sim->suit_model[female], ow_ai_suit_joint(sim, sim->suit_model[female]),
-                                        NULL, pr->prev_pos, pr->pos)
+    if (!(known ? ow_proj_model_contact(at, rp->combat.body.obj_rot, radius, pr->reach,
+                                        model, ow_ai_suit_joint(sim, model), NULL, pr->prev_pos, pr->pos)
                 : ow_proj_actor_segment_hit(pr->prev_pos, pr->pos, pr->reach, at,
                                             OW_PROJ_PLAYER_RADIUS / 2)))
         return 0;
@@ -2123,7 +2161,7 @@ enum {
 static void combat_lock_list(const ow_sim *sim, int slot, ow_lock_actor who[LOCK_CAP])
 {
     const ow_sim_remote_player *own = &sim->players[slot];
-    const int teams = sim->mp_mode >= OW_MP_MODE_TEAM_WAR;
+    const int teams = sim->mp_mode >= OW_MP_MODE_TEAM_WAR || sim->peers != NULL; /* there everybody has a side */
     const int one_side = sim->mp_mode == OW_MP_MODE_ASSASSIN || sim->mp_mode == OW_MP_MODE_SMEAR_CYBORG;
     const int32_t side = teams ? own->combat.team : 0;
     uint32_t i;
@@ -2136,7 +2174,7 @@ static void combat_lock_list(const ow_sim *sim, int slot, ow_lock_actor who[LOCK
         a->friendly = teams ? rp->combat.team == side : one_side;
         a->by_key = one_side;
         a->signature = rp->combat.radar_sig;
-        memcpy(a->pos, rp->pos, sizeof a->pos);
+        memcpy(a->pos, sim->peers != NULL ? rp->combat.place : rp->pos, sizeof a->pos);
     }
     for (i = 0u; i < sim->unit_count && i < OW_MIS_MAX_UNITS; i++) {
         const ow_sim_unit *u = &sim->units[i];
@@ -2149,13 +2187,18 @@ static void combat_lock_list(const ow_sim *sim, int slot, ow_lock_actor who[LOCK
     }
 }
 
-static int combat_lock_clear(void *user, const int32_t from[3], const int32_t to[3])
+/* These rays end at the first thing in their way. They, too, leave something in the player's place on the
+ * stack, for the next one in a network game: to the one whom he has a pointer to the last node, to the one
+ * whom he has just found how far off the last thing with levels of detail was. */
+static int combat_lock_clear(void *user, const int32_t from[3], const int32_t to[3], ow_lock_ray whose)
 {
-    const ow_sim *sim = (const ow_sim *)user;
+    ow_sim *sim = user;
     ow_col_ray_result ray;
     memset(&ray, 0, sizeof ray);
     if (!sim->has_dpc || sim->dpc.raw_data == NULL) return 1;
-    (void)ow_col_hierarchy_raycast(&sim->dpc, from, to, 0, &ray);
+    (void)ow_col_hierarchy_raycast(&sim->dpc, from, to, 1, &ray);
+    if (whose == OW_LOCK_RAY_KEPT && ray.nodes > 0) sim->shot_left = 0xF8D394;
+    if (whose == OW_LOCK_RAY_FOUND && ray.levels > 0) sim->shot_left = ray.level;
     return ray.hit == 0;
 }
 
@@ -2166,6 +2209,14 @@ static void combat_mark_target(void *user, const int32_t pos[3])
 {
     ow_sim *sim = user;
     ow_panel_target(&sim->picture.panel, pos);
+}
+
+/* By what number all machines know somebody: his place in the list of the actors (0x64B1DC). -1 for
+ * anything else */
+static int32_t combat_aim_number(const ow_sim *sim, const ow_aim *aim)
+{
+    return aim->kind == OW_AIM_PLAYER ? ow_ai_player_actor(sim, aim->index)
+         : aim->kind == OW_AIM_ACTOR  ? aim->index : -1;
 }
 
 static void combat_step_target(ow_sim *sim, int slot, uint64_t acts)
@@ -2201,6 +2252,7 @@ static void combat_step_target(ow_sim *sim, int slot, uint64_t acts)
     }
     for (i = 0; i < heard && slot == sim->local_player_slot; i++)
         combat_heard(sim, sounds[i], NULL);
+    ow_peers_aims(sim, combat_aim_number(sim, &pc->target));
 }
 
 /* The remote mines of a player (0x4AD4C0) */
@@ -2221,14 +2273,29 @@ int ow_combat_detonate_remote_mines(ow_sim *sim, int player_slot)
     return gone;
 }
 
+/* Where each slot's shots leave the body (0x4750EC, as 0x472D28 loads the
+ * slots): the hands, the right and the left shoulder, and the hips. */
+static const int32_t MUZZLES[OW_SIM_MAX_WEAPON_SLOTS][3] = {
+    {16, 128, 16}, {10, 128, 12}, {32, 16, 80}, {-32, 16, 80}, {32, -16, 0}, {-32, -16, 0}
+};
+
+int ow_combat_only_rifle(const ow_sim *sim, int slot)
+{
+    if (!sim->mission.multiplayer || sim->mp_mode != OW_MP_MODE_SMEAR_CYBORG) return 0;
+    return sim->peers != NULL ? !sim->peers->thing[OW_PEER_BALL].has[slot] : sim->cyball_carrier_slot != slot;
+}
+
+int32_t ow_combat_rounds(const ow_sim *sim, int mount)
+{
+    const ow_player_combat_ext *pc = &sim->player.combat;
+    if (mount < 0 || (uint32_t)mount >= OW_SIM_MAX_WEAPON_SLOTS) return 0;
+    if (mount > 0 && ow_combat_only_rifle(sim, sim->local_player_slot)) return 0; /* 0x46FE02 */
+    return pc->weapon_ids[mount] == OW_WEAP_SWARM_MISSILE ? pc->weapon_ammo[mount] / 5 : pc->weapon_ammo[mount];
+}
+
 /* The firing part of player_local_actions_tick (0x46E974), for one slot */
 static int combat_fire(ow_sim *sim, int player_slot, int slot_idx)
 {
-    /* Where each slot's shots leave the body (0x4750EC, as 0x472D28 loads the
-     * slots): the hands, the right and the left shoulder, and the hips. */
-    static const int32_t muzzles[OW_SIM_MAX_WEAPON_SLOTS][3] = {
-        {16, 128, 16}, {10, 128, 12}, {32, 16, 80}, {-32, 16, 80}, {32, -16, 0}, {-32, -16, 0}
-    };
     ow_combat_ctx *ctx;
     ow_sim_remote_player *rp;
     const ow_body_state *body;
@@ -2247,13 +2314,8 @@ static int combat_fire(ow_sim *sim, int player_slot, int slot_idx)
     rp = &sim->players[player_slot];
     if (!rp->active) return 0;
 
-    /* Smear-the-Cyborg: non-carriers are locked to slot 0 (mission.c:25841) */
-    if (sim->mission.multiplayer && sim->mp_mode == OW_MP_MODE_SMEAR_CYBORG &&
-        sim->cyball_carrier_slot != player_slot && slot_idx != 0) {
-        return 0;
-    }
-
     rp->combat.salvo = 0;
+    if (slot_idx != 0 && ow_combat_only_rifle(sim, player_slot)) return 0;
     wid = rp->combat.weapon_ids[slot_idx];
     if (wid < 0) return 0;
     ws = ow_weapon_get(wid);
@@ -2266,6 +2328,7 @@ static int combat_fire(ow_sim *sim, int player_slot, int slot_idx)
         if (*cooldown > 0) return 0;
         (void)ow_combat_detonate_remote_mines(sim, player_slot);
         *cooldown = ws->cooldown_ticks;
+        ow_peers_fires(sim, slot_idx, wid);
         if (player_slot == sim->local_player_slot) combat_sync_local_legacy_fields(sim);
         return 1;
     }
@@ -2288,11 +2351,12 @@ static int combat_fire(ow_sim *sim, int player_slot, int slot_idx)
          * other players on the network with the aim itself (0x471992). */
         ow_col_angles_to_matrix(player_slot == sim->local_player_slot ? body->view : aim, mat);
     }
-    ow_proj_leave(rp->pos, mat, muzzles[slot_idx], body->vel, sim->clock.scale, shot.from, shot.carry);
+    ow_proj_leave(rp->pos, mat, MUZZLES[slot_idx], body->vel, sim->clock.scale, shot.from, shot.carry);
     if (guided) shot.aim = rp->combat.target;
 
     made = ow_combat_launch(sim, &shot) >= 0;
     if (made) {
+        ow_peers_fires(sim, slot_idx, wid);
         --*ammo;
         *cooldown = ws->cooldown_ticks;
         ctx->weapon_regen_ticks[player_slot][slot_idx] = 0;
@@ -2461,6 +2525,7 @@ static int combat_reload(ow_sim_remote_player *rp, int32_t item)
 /* player_give_item (0x473B9C). Returns 1 when he can use it. */
 int ow_combat_give_item(ow_sim *sim, int player_slot, int32_t item)
 {
+    const int heard = !ow_peers_is_other(sim, player_slot); /* only by whoever takes it (0x473BA7) */
     ow_sim_remote_player *rp;
     uint32_t text = 0u;
     int32_t sound = 0;
@@ -2482,7 +2547,7 @@ int ow_combat_give_item(ow_sim *sim, int player_slot, int32_t item)
         if (rp->hp > rp->max_hp) rp->hp = rp->max_hp;
         text  = 28406u;
         sound = 0x63;
-        ow_sound(sim, rp->combat.gender == 0 ? 0x65 : 0x5E, player_slot, OW_SOUND_AS_IT_IS, rp->pos);
+        if (heard) ow_sound(sim, rp->combat.gender == 0 ? 0x65 : 0x5E, player_slot, OW_SOUND_AS_IT_IS, rp->pos);
         break;
     case OW_ITEM_ARMOR:
         if (rp->armor >= rp->max_armor) return 0;
@@ -2506,8 +2571,8 @@ int ow_combat_give_item(ow_sim *sim, int player_slot, int32_t item)
         return 0;
     }
     combat_tell(sim, player_slot, text);
-    ow_sound(sim, sound, item == OW_ITEM_HEALTH ? player_slot : OW_SOUND_NOBODY,
-                   OW_SOUND_AS_IT_IS, rp->pos);
+    if (heard)
+        ow_sound(sim, sound, item == OW_ITEM_HEALTH ? player_slot : OW_SOUND_NOBODY, OW_SOUND_AS_IT_IS, rp->pos);
     if (player_slot == sim->local_player_slot) combat_sync_local_legacy_fields(sim);
     return 1;
 }
@@ -2537,6 +2602,7 @@ int ow_combat_pickup_check(ow_sim *sim, int player_slot)
         }
         pk->active     = 0;
         pk->respawn_ms = 15000;
+        ow_peers_takes(sim, (int32_t)i);
         return pk->item_id;
     }
     return 0;
@@ -2668,6 +2734,123 @@ void ow_combat_respawn_at(ow_sim *sim, int player_slot, const int32_t spawn_pos[
     }
 }
 
+/* ---- whoever sits at another machine ---- */
+
+static void combat_place(ow_sim *sim, int slot, const int32_t pos[3], const int16_t ang[3], int32_t armour, int again)
+{
+    ow_combat_ctx *ctx = combat_ctx_get(sim);
+    ow_sim_remote_player *rp = &sim->players[slot];
+    const int wings = ow_mis_has_wings(&sim->mission);
+    memcpy(rp->pos, pos, sizeof rp->pos);
+    rp->armor = rp->max_armor = armour;
+    if (again)
+        ow_body_comes_back(&rp->combat.body, rp->combat.suit_class, pos, ang, wings);
+    else
+        ow_body_init_for_suit(&rp->combat.body, rp->combat.suit_class, pos, ang, wings);
+    rp->combat.body.motion_female = (uint8_t)(rp->combat.gender != 0);
+    memcpy(rp->combat.body.figure, pos, sizeof rp->combat.body.figure);
+    combat_sync_body_to_player(rp);
+    memcpy(ctx->prev_pos[slot], pos, sizeof ctx->prev_pos[slot]);
+    ctx->prev_yaw_deg[slot]   = rp->yaw_deg;
+    ctx->prev_pitch_deg[slot] = rp->pitch_deg;
+    if (slot != sim->local_player_slot) return;
+    ow_body_camera_spawn(&sim->camera, pos);
+    combat_sync_local_legacy_fields(sim);
+}
+
+void ow_combat_place_player(ow_sim *sim, int slot, const int32_t pos[3], const int16_t ang[3], int32_t armour)
+{
+    combat_place(sim, slot, pos, ang, armour, 0);
+}
+
+void ow_combat_revive_player(ow_sim *sim, int slot, const int32_t weapons[5], const int32_t pos[3], const int16_t ang[3],
+                             int32_t armour)
+{
+    ow_combat_ctx *ctx = combat_ctx_get(sim);
+    ow_sim_remote_player *rp = &sim->players[slot];
+    ow_player_combat_ext *pc = &rp->combat;
+    const ow_suit_spec *sp = ow_suit_get(pc->suit_class);
+    if (sp == NULL) sp = ow_suit_get(OW_SUIT_SCOUT);
+    rp->alive               = 1;
+    rp->hp                  = rp->max_hp = sp->max_hp;
+    rp->jets_enabled        = sp->has_jets;
+    rp->jet_fuel            = sp->max_fuel;
+    pc->active_weapon_slot  = 0;
+    pc->salvo               = 0;
+    pc->anti_jump_burn_ticks = 0;
+    pc->cloak_ticks         = 0;
+    pc->sensor_shield_ticks = 0;
+    pc->pulse_regen_ticks   = 0;
+    memset(ctx->weapon_regen_ticks[slot], 0, sizeof ctx->weapon_regen_ticks[slot]);
+    sim->doors.has_key[slot] = 0u;
+    sim->doors.area_told[0][slot] = sim->doors.area_told[1][slot] = 0u;
+    combat_load_weapons(pc, weapons);
+    pc->lock.locked = 0;
+    combat_place(sim, slot, pos, ang, armour, 1);
+}
+
+void ow_combat_peer_died(ow_sim *sim, int slot)
+{
+    const int32_t *at = sim->players[slot].pos;
+    combat_heard(sim, 0x4F, at);
+    (void)ow_fx_cloud_new(&sim->effects, at, 0x80, OW_CLOUD_BLAST);
+}
+
+/* 0x471B0B: 1 and somebody's place in the list of the actors, whether he is there or not */
+static ow_aim combat_peer_aims_at(const ow_sim *sim, const int16_t at[2])
+{
+    ow_aim aim;
+    memset(&aim, 0, sizeof aim);
+    if (at[0] != 1 || at[1] < 0) return aim;
+    aim.index = ow_ai_actor_player(sim, at[1]);
+    if (aim.index >= 0) {
+        aim.kind = OW_AIM_PLAYER;
+        memcpy(aim.pos, sim->players[aim.index].pos, sizeof aim.pos);
+    } else {
+        aim.index = at[1];
+        if (ow_ai_actor_pos(sim, at[1], aim.pos)) aim.kind = OW_AIM_ACTOR;
+    }
+    return aim;
+}
+
+void ow_combat_peer_fires(ow_sim *sim, int slot, int mount, int32_t weapon, const int16_t at[2])
+{
+    ow_sim_remote_player *rp = &sim->players[slot];
+    ow_player_combat_ext *pc = &rp->combat;
+    const ow_weapon_spec *ws = ow_weapon_get(weapon);
+    const int guided = weapon == OW_WEAP_GUIDED_MISSILE || weapon == OW_WEAP_ANTI_JUMP || weapon == OW_WEAP_SWARM_MISSILE;
+    ow_combat_shot shot;
+    int32_t mat[9];
+    if (!rp->active || ws == NULL || mount < 0 || (uint32_t)mount >= OW_SIM_MAX_WEAPON_SLOTS) return;
+    pc->active_weapon_slot = mount;
+    if (pc->weapon_ids[mount] != weapon) {
+        pc->weapon_ids[mount]  = weapon;
+        pc->weapon_ammo[mount] = pc->weapon_max_ammo[mount] = ws->max_ammo;
+    }
+    if (weapon == OW_WEAP_REMOTE_MINE) { /* the second time it goes off */
+        if (pc->remote_mine_out) {
+            (void)ow_combat_detonate_remote_mines(sim, slot);
+            return;
+        }
+        pc->remote_mine_out = 1;
+    }
+    memset(&shot, 0, sizeof shot);
+    shot.weapon            = weapon;
+    shot.owner_unit        = -1;
+    shot.owner_member      = -1;
+    shot.owner_player_slot = slot;
+    if (mount < 4 || guided) {
+        memcpy(shot.ang, pc->body.aim, sizeof shot.ang);
+        ow_col_angles_to_matrix(pc->body.aim, mat);
+    } else {
+        memcpy(mat, pc->body.obj_rot, sizeof mat);
+    }
+    if (guided) shot.aim = combat_peer_aims_at(sim, at);
+    ow_proj_leave(rp->pos, mat, MUZZLES[mount], pc->body.vel, sim->clock.scale, shot.from, shot.carry);
+    if (ow_combat_launch(sim, &shot) >= 0 && (guided || mount >= 4 || weapon != 17)) pc->fired = 1;
+    if (!guided && mount == 0) pc->flash = 1; /* 0x4719F2: also when there was no room for it */
+}
+
 void ow_combat_mp_rules_step(ow_sim *sim, uint32_t dt_ms)
 {
     ow_combat_ctx *ctx;
@@ -2708,7 +2891,7 @@ void ow_combat_mp_rules_step(ow_sim *sim, uint32_t dt_ms)
             if (rp->combat.respawn_ticks == 0 &&
                 rp->combat.body.fall_death_timer_4612 == 0 &&
                 sim->mission_result == OW_MISSION_RUNNING) {
-                sim->mission_result = OW_MISSION_FAILED;
+                ow_sim_ends(sim, OW_MISSION_FAILED, 0);
                 ow_sim_push_text_message(sim, "MISSION FAILED");
             }
         }
@@ -3006,6 +3189,180 @@ static void combat_lantern(ow_sim *sim, const int32_t pos[3], int turned)
     if (!fx->lantern_off) ow_fx_lamp_move(fx, fx->lantern, pos);
 }
 
+/* 0x43448B: the key for his wings, and his camera goes further back when they come out */
+static void combat_wings_key(ow_sim *sim, int slot, uint64_t keys, int has)
+{
+    const int wings = ow_body_toggle_glider(&sim->players[slot].combat.body, (keys & OW_SIM_ACT_GLIDER) != 0u, has);
+    if (wings != 0 && slot == sim->local_player_slot) ow_body_camera_wings(&sim->camera, wings > 0);
+}
+
+/* How clearly he shows on the scanners (0x4711EC to 0x471510 and 0x471681). It sinks by a point a
+ * tick. A cloak hides him. */
+static void combat_shows_on(ow_player_combat_ext *pc, int32_t shows, int32_t dt_ticks)
+{
+    if (pc->fired) shows += OW_COMBAT_SHOT_SIG;
+    pc->radar_sig -= dt_ticks;
+    if (pc->radar_sig < shows) pc->radar_sig = shows;
+    if (pc->cloak_ticks > 0) pc->radar_sig = 0;
+    pc->fired = 0;
+}
+
+/* 0x471720: an anti-jump rocket burns his fuel, and smokes */
+static void combat_burns_fuel(ow_sim *sim, ow_sim_remote_player *rp, int32_t slow_ticks)
+{
+    int32_t at[3], k;
+    if (rp->combat.anti_jump_burn_ticks <= 0) return;
+    rp->combat.anti_jump_burn_ticks -= slow_ticks;
+    if (rp->combat.anti_jump_burn_ticks < 0) rp->combat.anti_jump_burn_ticks = 0;
+    for (k = 0; k < 3; k++)
+        at[k] = combat_sat_add_i32(rp->pos[k], (int32_t)(ow_sim_next_rand(sim) & 63u) - 32);
+    (void)ow_fx_cloud_new(&sim->effects, at, 0x20, OW_CLOUD_PUFF);
+    combat_push_fx(sim, OW_FX_EVT_SPARK_HIT, at, at, 32.0f, 250u, -1, 160u, 160u, 160u, 200u);
+    rp->jet_fuel -= slow_ticks * 4;
+    if (rp->jet_fuel < 0) rp->jet_fuel = 0;
+}
+
+/* Somebody presses anything (0x4CDC6C). The keys of a script are none. */
+static int combat_any_key(const ow_sim *sim)
+{
+    return !sim->input.scripted && ow_sim_resolve_actions(&sim->input) != 0u;
+}
+
+/* The ticks of a clock of its own, sixty by the frame rate (0x47119B) */
+static int32_t combat_slow_ticks(const ow_sim *sim)
+{
+    return sim->clock.scale > 0 && sim->clock.scale <= 60 ? 60 / sim->clock.scale : 1;
+}
+
+/* Whoever sits at another machine (0x47117C with +0 of his record 1): his body goes on by itself,
+ * he takes what he comes across, and he is on the scanners. */
+static void combat_step_other(ow_sim *sim, int slot, int32_t dt_ticks)
+{
+    ow_sim_remote_player *rp = &sim->players[slot];
+    ow_body_state *b = &rp->combat.body;
+    const ow_suit_spec *sp = ow_suit_get(rp->combat.suit_class);
+    ow_body_control_context body_ctx = {combat_body_hurt, combat_body_place, combat_body_sound, combat_body_burns, combat_body_loses,
+                                        sim, slot, 0, &sim->crowd, sim->shot_left, 0, 1, 0};
+    ow_body_tick_events bev;
+    int32_t shows;
+    if (sp == NULL) sp = ow_suit_get(OW_SUIT_SCOUT);
+    shows = sp->radar_sig + (b->glider_active ? OW_COMBAT_GLIDER_SIG : 0);
+    ow_ai_crowd_of_peers(sim);
+    ow_body_control_tick(b, rp->pos, &rp->jet_fuel, sp->max_fuel, 1, 0, 0u, 0, 0, 0, &sim->clock,
+                         sim->has_dpc ? &sim->dpc : NULL, sim->ramps.loaded ? &sim->ramps : NULL,
+                         combat_body_rand15, sim, &body_ctx, &bev);
+    sim->shot_left = bev.left;
+    if (bev.bubble) ow_fx_cloud_up(&sim->effects, bev.bubble_pos, 4, 0x20, OW_CLOUD_BUBBLES);
+    ow_peers_carries(sim, slot);
+    combat_sync_body_to_player(rp);
+    sim->doors.asked_before[slot] = sim->doors.asked[slot];
+    sim->doors.asked[slot] = 0u;
+    shows = combat_shows(b, shows, dt_ticks);
+    memcpy(b->figure, rp->pos, sizeof b->figure);
+    b->pulled = 0u;
+    (void)ow_combat_pickup_check(sim, slot);
+    ow_sim_player_area_tick(sim, rp->pos);
+    if (rp->hp > 0) b->hidden = 0u; /* 0x4715F0 */
+    ow_peers_hunts(sim, slot);
+    combat_shows_on(&rp->combat, shows, dt_ticks);
+    ow_panel_actor(sim, rp->pos, rp->combat.radar_sig, rp->combat.team);
+    ow_panel_name(sim, slot, rp->combat.radar_sig);
+    combat_burns_fuel(sim, rp, combat_slow_ticks(sim));
+    /* What keeps the key to aim with the mouse from working twice is there once for all players (0x527B40), and
+     * at this one it is not down. So while somebody holds it, it works in every update. */
+    sim->players[sim->peers->set.own].combat.body.aim_key = 0u;
+}
+
+/* 0x4709C6: he has stayed outside of the world for too long, and dies the way he is */
+static void combat_stays_out(ow_sim *sim, ow_sim_remote_player *rp)
+{
+    ow_body_state *b = &rp->combat.body;
+    rp->hp    = 0;
+    rp->alive = 0;
+    if (b->glider_active != 0u)
+        combat_player_dies(sim, rp, 0, rp->pos);
+    else
+        b->death_posture = (uint8_t)(b->airborne != 0u ? 14u : 15u + ow_sim_next_rand(sim) % 6u);
+}
+
+/* The rest of player_local_actions_tick (0x46E974): what he does with his hands, and what he
+ * dies of besides what has hit him. Returns 0 when he has been made anew. */
+static int combat_local_actions(ow_sim *sim, int slot, uint64_t keys, uint64_t before, int held, int32_t dt_ticks)
+{
+    ow_sim_remote_player *rp = &sim->players[slot];
+    const int is_local = slot == sim->local_player_slot;
+    int mp_resp = 0, mp_oob = 0;
+    int32_t end_res;
+
+    if (!combat_is_down(rp)) combat_change_weapon(sim, slot, keys, before);
+    combat_step_target(sim, slot, keys);
+    if (is_local) memcpy(sim->picture.panel.at, rp->pos, sizeof rp->pos); /* 0x47063C */
+    /* The body reads the trigger, so it does nothing in somebody's grip. The
+     * key of the second weapon fires all the same. */
+    combat_pull_trigger(sim, slot, held ? keys & ~OW_SIM_ACT_FIRE_PRIMARY : keys);
+
+    if (sim->peers != NULL) ow_peers_sides(sim);
+
+    { /* 0x4706C6: he stands in a fire. Half the time flames come off him. */
+        int thrower = -1;
+        if (ow_combat_in_fire(sim, rp->pos, &thrower)) {
+            if (ow_sim_next_rand(sim) & 1u) {
+                int32_t at[3];
+                int k;
+                for (k = 0; k < 3; k++)
+                    at[k] = combat_sat_add_i32(rp->pos[k], (int32_t)(ow_sim_next_rand(sim) & 63u) - 32);
+                ow_fx_cloud_up(&sim->effects, at, 8, 0x60, OW_CLOUD_SMOKE);
+                combat_push_fx(sim, OW_FX_EVT_SPARK_HIT, at, at, 96.0f, 250u, -1, 255u, 150u, 40u, 230u);
+            }
+            (void)combat_player_hit(sim, slot, 1, 1, sim->mission.multiplayer ? thrower : -1, OW_BODY_HURT_OTHER, rp->pos);
+        }
+    }
+
+    /* 0x46E974 #10: what he dies of besides what has hit him */
+    {
+        const int16_t saved_4610 = rp->combat.body.death_timer_4610;
+        ow_body_last_words words;
+        end_res = ow_body_death_timers_tick(&rp->combat.body, dt_ticks,
+                                            sim->mission.multiplayer,
+                                            combat_body_rand15, sim, &words,
+                                            &mp_resp, &mp_oob);
+        /* In a network game ow_combat_mp_rules_step owns the timer of a death in combat */
+        if (sim->mission.multiplayer && sim->peers == NULL) {
+            rp->combat.body.death_timer_4610 = saved_4610;
+            mp_resp = 0;
+        }
+        if ((words.cry != 0 || words.voice != 0) && is_local) ow_sound_hush(sim); /* whoever speaks */
+        if (words.cry != 0) ow_sound(sim, words.cry, slot, OW_SOUND_AS_IT_IS, rp->pos);
+        if (words.goes != 0) ow_sound_along(sim, words.goes, slot, rp->pos);
+        if (words.ends != 0) ow_sound_end(sim, words.ends, OW_SOUND_NOBODY);
+        if (words.voice != 0 && is_local) ow_sound_voice(sim, words.voice);
+
+        if (sim->peers != NULL) {
+            if (mp_oob && saved_4610 == 0) ow_peers_keep_view(sim);
+            if ((mp_oob && saved_4610 == 0) || mp_resp == 1) ow_peers_lost(sim);
+            if (mp_oob) combat_stays_out(sim, rp);
+            if (mp_resp == 2) ow_peers_drops(sim);
+            if (mp_resp != 0) ow_peers_down(sim);
+        } else if (mp_oob && rp->alive) {
+            rp->hp = 0;
+            rp->alive = 0;
+            rp->combat.deaths++;
+            rp->combat.respawn_ticks         = OW_COMBAT_MP_RESPAWN_TICKS;
+            rp->combat.respawn_wait_ms       = OW_COMBAT_MP_RESPAWN_WAIT_MS;
+            rp->combat.body.death_timer_4610 = OW_COMBAT_MP_RESPAWN_TICKS;
+            combat_drop_carried_objectives(sim, slot);
+        } else if (mp_resp && rp->combat.body.dead != 0u) {
+            rp->combat.deaths++;
+            ow_combat_respawn_player(sim, slot);
+            return 0;
+        }
+        if (!sim->mission.multiplayer && end_res != 0) ow_sim_ends(sim, end_res, 0);
+    }
+
+    combat_heard_along(sim, slot);
+    return 1;
+}
+
 static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
                                uint32_t dt_ms, int32_t dt_ticks, float dt_s)
 {
@@ -3014,11 +3371,13 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
     uint64_t keys, before, pressed;
     int is_local = (slot == sim->local_player_slot);
     ow_body_tick_events bev;
-    int mp_resp = 0, mp_oob = 0;
-    int32_t end_res = 0, shows;
+    int32_t shows;
     uint32_t s;
 
     if (!rp->active) return;
+    int glides = rp->combat.body.glider_active; /* 0x47120F: with the wings of the one who died */
+    if (sim->peers != NULL) ow_peers_comes_back(sim, combat_any_key(sim));
+    const int waits = sim->peers != NULL && sim->peers->waits;
     if (rp->combat.body.dead != 0u) rp->combat.body.hidden = 0u; /* 0x434010 */
 
     sp = ow_suit_get(rp->combat.suit_class);
@@ -3032,15 +3391,15 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
 
     /* Powerup timers. These go by a clock of their own, sixty by the frame
      * rate (0x47119B), and so does the anti-jump rocket's burning. */
-    const int32_t slow_ticks = sim->clock.scale > 0 && sim->clock.scale <= 60 ? 60 / sim->clock.scale : 1;
-    if (rp->combat.cloak_ticks > 0) {
+    const int32_t slow_ticks = combat_slow_ticks(sim);
+    if (rp->combat.cloak_ticks > 0 && !waits) {
         int32_t prev = rp->combat.cloak_ticks;
         rp->combat.cloak_ticks -= slow_ticks;
         if (prev > OW_COMBAT_POWERUP_WARN_TICKS && rp->combat.cloak_ticks <= OW_COMBAT_POWERUP_WARN_TICKS)
             combat_tell(sim, slot, 28400u); /* "ECM CLOAK FAILING" */
         if (rp->combat.cloak_ticks < 0) rp->combat.cloak_ticks = 0;
     }
-    if (rp->combat.sensor_shield_ticks > 0) {
+    if (rp->combat.sensor_shield_ticks > 0 && !waits) {
         int32_t prev = rp->combat.sensor_shield_ticks;
         rp->combat.sensor_shield_ticks -= slow_ticks;
         if (prev > OW_COMBAT_POWERUP_WARN_TICKS && rp->combat.sensor_shield_ticks <= OW_COMBAT_POWERUP_WARN_TICKS)
@@ -3076,14 +3435,14 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
     }
 
     /* No early return once the mission has a result: the end is only queued
-     * (0x9549F0) and mission_sim_tick (0x433F70) keeps running players until
+     * (0x954A00) and mission_sim_tick (0x433F70) keeps running players until
      * the queue finishes, so a player coasts to a stop after a win (the
      * original Mik01_route trace, ticks 1518-1547). Results are only set while
      * the mission is still running. */
 
     /* Retail 0x46E974 (mission.c:26366): while awaiting MP respawn (p[0x4630] != 0),
      * skip body_control_tick and bounds checks so the dead body does not fall through void. */
-    if (sim->mission.multiplayer && !rp->alive &&
+    if (sim->mission.multiplayer && sim->peers == NULL && !rp->alive &&
         rp->combat.respawn_ticks == 0 && rp->combat.respawn_wait_ms > 0) {
         rp->combat.anim_time_s += dt_s;
         return;
@@ -3121,14 +3480,13 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
         if ((pressed & OW_SIM_ACT_REMOTE_DET) != 0u) {
             (void)ow_combat_detonate_remote_mines(sim, slot);
         }
-
-        {
-            const int wings = ow_body_toggle_glider(&rp->combat.body, (keys & OW_SIM_ACT_GLIDER) != 0u,
-                                                    ow_mis_has_wings(&sim->mission));
-            if (wings != 0 && is_local) ow_body_camera_wings(&sim->camera, wings > 0);
-        }
     }
-    shows = sp->radar_sig + (rp->combat.body.glider_active ? OW_COMBAT_GLIDER_SIG : 0);
+    /* The dead have them as well (0x43448B) */
+    if (sim->peers == NULL) {
+        combat_wings_key(sim, slot, keys, ow_mis_has_wings(&sim->mission));
+        glides = rp->combat.body.glider_active;
+    }
+    shows = sp->radar_sig + (glides ? OW_COMBAT_GLIDER_SIG : 0);
 
     /* Save pre-step pose for compatibility telemetry */
     ctx->prev_pos[slot][0]    = rp->pos[0];
@@ -3144,8 +3502,9 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
     rp->combat.body.motion_female = (uint8_t)(rp->combat.gender != 0);
     rp->combat.body.own_eyes = is_local && sim->camera.view == OW_VIEW_FIRST;
     ow_body_control_context body_ctx = {combat_body_hurt, combat_body_place, combat_body_sound, combat_body_burns, combat_body_loses,
-                                        sim, slot, is_local && sim->input.scripted, &sim->crowd, sim->shot_left, helpless};
+                                        sim, slot, is_local && sim->input.scripted, &sim->crowd, sim->shot_left, helpless, 0, waits};
     const int held = rp->combat.body.held, was_wet = rp->combat.body.in_water;
+    ow_ai_crowd_of_peers(sim);
     ow_body_control_tick(&rp->combat.body,
                          rp->pos,
                          &rp->jet_fuel,
@@ -3162,8 +3521,10 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
                          combat_body_rand15, sim, &body_ctx,
                          &bev);
 
+    if (sim->peers != NULL) sim->shot_left = bev.left;
     if (is_local) combat_lantern(sim, rp->pos, (keys & ~before & OW_SIM_ACT_LIGHT) != 0u);
     if (bev.bubble) ow_fx_cloud_up(&sim->effects, bev.bubble_pos, 4, 0x20, OW_CLOUD_BUBBLES);
+    if (sim->peers != NULL) ow_peers_carries(sim, slot);
     combat_sync_body_to_player(rp);
     sim->doors.asked_before[slot] = sim->doors.asked[slot];
     sim->doors.asked[slot] = 0u;
@@ -3188,9 +3549,10 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
     /* Exact 0x470EA4 player_world_bounds_check */
     {
         uint32_t bfl = ow_body_world_bounds_check(&rp->combat.body, rp->pos, sim->mission.bounds);
-        if ((bfl & 1u) != 0u && sim->mission.multiplayer) {
+        if ((bfl & 1u) != 0u && sim->mission.multiplayer && sim->peers == NULL) {
             combat_drop_carried_objectives(sim, slot);
         }
+        if ((bfl & 1u) != 0u && sim->peers != NULL) ow_peers_leaves(sim);
     }
     memcpy(rp->combat.body.figure, rp->pos, sizeof rp->combat.body.figure);
     rp->combat.body.pulled = 0u;
@@ -3199,93 +3561,16 @@ static void combat_step_player(ow_sim *sim, ow_combat_ctx *ctx, int slot,
     (void)ow_combat_pickup_check(sim, slot);
     ow_sim_player_area_tick(sim, rp->pos);
     if (is_local) ow_panel_route(sim);
+    if (!waits && !combat_local_actions(sim, slot, keys, before, held, dt_ticks)) return; /* 0x471637 */
+    if (sim->peers != NULL) ow_peers_hunts(sim, slot);
 
-    if (!combat_is_down(rp)) combat_change_weapon(sim, slot, keys, before);
-    combat_step_target(sim, slot, keys);
-    if (is_local) memcpy(sim->picture.panel.at, rp->pos, sizeof rp->pos); /* 0x47063C */
-    /* The body reads the trigger, so it does nothing in somebody's grip. The
-     * key of the second weapon fires all the same. */
-    combat_pull_trigger(sim, slot, held ? keys & ~OW_SIM_ACT_FIRE_PRIMARY : keys);
-
-    { /* 0x4706C6: he stands in a fire. Half the time flames come off him. */
-        int thrower = -1;
-        if (ow_combat_in_fire(sim, rp->pos, &thrower)) {
-            if (ow_sim_next_rand(sim) & 1u) {
-                int32_t at[3];
-                int k;
-                for (k = 0; k < 3; k++)
-                    at[k] = combat_sat_add_i32(rp->pos[k], (int32_t)(ow_sim_next_rand(sim) & 63u) - 32);
-                ow_fx_cloud_up(&sim->effects, at, 8, 0x60, OW_CLOUD_SMOKE);
-                combat_push_fx(sim, OW_FX_EVT_SPARK_HIT, at, at, 96.0f, 250u, -1, 255u, 150u, 40u, 230u);
-            }
-            (void)combat_player_hit(sim, slot, 1, 1, sim->mission.multiplayer ? thrower : -1, OW_BODY_HURT_OTHER, rp->pos);
-        }
-    }
-
-    /* 0x46E974 #10: what he dies of besides what has hit him */
-    {
-        const int16_t saved_4610 = rp->combat.body.death_timer_4610;
-        ow_body_last_words words;
-        end_res = ow_body_death_timers_tick(&rp->combat.body, dt_ticks,
-                                            sim->mission.multiplayer,
-                                            combat_body_rand15, sim, &words,
-                                            &mp_resp, &mp_oob);
-        /* In a network game ow_combat_mp_rules_step owns the timer of a death in combat */
-        if (sim->mission.multiplayer) {
-            rp->combat.body.death_timer_4610 = saved_4610;
-            mp_resp = 0;
-        }
-        if ((words.cry != 0 || words.voice != 0) && is_local) ow_sound_hush(sim); /* whoever speaks */
-        if (words.cry != 0) ow_sound(sim, words.cry, slot, OW_SOUND_AS_IT_IS, rp->pos);
-        if (words.goes != 0) ow_sound_along(sim, words.goes, slot, rp->pos);
-        if (words.ends != 0) ow_sound_end(sim, words.ends, OW_SOUND_NOBODY);
-        if (words.voice != 0 && is_local) ow_sound_voice(sim, words.voice);
-
-        if (mp_oob && rp->alive) {
-            rp->hp = 0;
-            rp->alive = 0;
-            rp->combat.deaths++;
-            rp->combat.respawn_ticks         = OW_COMBAT_MP_RESPAWN_TICKS;
-            rp->combat.respawn_wait_ms       = OW_COMBAT_MP_RESPAWN_WAIT_MS;
-            rp->combat.body.death_timer_4610 = OW_COMBAT_MP_RESPAWN_TICKS;
-            combat_drop_carried_objectives(sim, slot);
-        } else if (mp_resp && rp->combat.body.dead != 0u) {
-            rp->combat.deaths++;
-            ow_combat_respawn_player(sim, slot);
-            return;
-        }
-        if (!sim->mission.multiplayer && end_res != 0 &&
-            sim->mission_result == OW_MISSION_RUNNING) {
-            sim->mission_result = end_res;
-        }
-    }
-
-    combat_heard_along(sim, slot);
-
-    /* 0x4711EC to 0x471510 and 0x471681: how clearly he shows on the scanners.
-     * It sinks by a point a tick. A cloak hides him. */
-    if (rp->combat.fired) shows += OW_COMBAT_SHOT_SIG;
-    rp->combat.radar_sig -= dt_ticks;
-    if (rp->combat.radar_sig < shows) rp->combat.radar_sig = shows;
-    if (rp->combat.cloak_ticks > 0) rp->combat.radar_sig = 0;
-    rp->combat.fired = 0;
+    combat_shows_on(&rp->combat, shows, dt_ticks);
     if (is_local)
         ow_panel_trail(sim, rp->combat.radar_sig);
     else if (rp->alive)
         ow_panel_actor(sim, rp->pos, rp->combat.radar_sig, rp->combat.team);
 
-    /* 0x471720: an anti-jump rocket burns his fuel, and smokes */
-    if (rp->combat.anti_jump_burn_ticks > 0) {
-        int32_t at[3], k;
-        rp->combat.anti_jump_burn_ticks -= slow_ticks;
-        if (rp->combat.anti_jump_burn_ticks < 0) rp->combat.anti_jump_burn_ticks = 0;
-        for (k = 0; k < 3; k++)
-            at[k] = combat_sat_add_i32(rp->pos[k], (int32_t)(ow_sim_next_rand(sim) & 63u) - 32);
-        (void)ow_fx_cloud_new(&sim->effects, at, 0x20, OW_CLOUD_PUFF);
-        combat_push_fx(sim, OW_FX_EVT_SPARK_HIT, at, at, 32.0f, 250u, -1, 160u, 160u, 160u, 200u);
-        rp->jet_fuel -= slow_ticks * 4;
-        if (rp->jet_fuel < 0) rp->jet_fuel = 0;
-    }
+    combat_burns_fuel(sim, rp, slow_ticks);
 
     rp->combat.anim_time_s += dt_s;
     (void)dt_ms;
@@ -3310,8 +3595,10 @@ int ow_combat_step_world_pre(ow_sim *sim, uint32_t dt_ms)
 
     ctx->in_step = 1;
 
-    /* 1. Step pickup respawn timers (0x46E01C) */
-    for (i = 0u; i < sim->pickup_count; i++) {
+    /* 1. The pickups that come back (0x46E01C). In a mission for one they never do, whatever its file says: only a
+     * network game turns that on (0x4356BD, 0x4357EC). */
+    if (sim->peers != NULL) ow_peers_pickups(sim);
+    for (i = 0u; i < sim->pickup_count && sim->mission.multiplayer && sim->peers == NULL; i++) {
         ow_sim_pickup *pk = &sim->pickups[i];
         if (!pk->active && (sim->mission.game_options & 0x04u) != 0u && pk->respawn_ms > 0) {
             if (pk->item_id == OW_ITEM_CYBALL || pk->item_id == OW_ITEM_FLAG_BLUE ||
@@ -3364,16 +3651,26 @@ int ow_combat_step_players(ow_sim *sim, uint32_t dt_ms)
     /* A client predicts its own live pilot. Other slots already follow
      * interpolated host snapshots; stepping them again also moves the
      * sound and cloud that use the last position when a pilot dies. */
+    if (sim->peers != NULL) {
+        const int own = sim->local_player_slot;
+        combat_wings_key(sim, own, ow_sim_resolve_actions(&sim->players[own].last_input), sim->peers->set.wings);
+        ow_peers_step(sim);
+    }
     for (i = 0u; i < OW_SIM_MAX_PLAYERS; i++) {
         if (sim->mp_client && ((int32_t)i != sim->local_player_slot || !sim->players[i].alive)) continue;
         if (sim->players[i].active) {
             sim->players[i].combat.flash = 0; /* 0x47188D */
-            combat_step_player(sim, ctx, (int)i, dt_ms, dt_ticks, dt_s);
+            if (sim->peers != NULL) ow_peers_squeeze(sim, (int)i, 1);
+            if (ow_peers_is_other(sim, (int)i))
+                combat_step_other(sim, (int)i, dt_ticks);
+            else
+                combat_step_player(sim, ctx, (int)i, dt_ms, dt_ticks, dt_s);
+            if (sim->peers != NULL) ow_peers_squeeze(sim, (int)i, 0);
         }
     }
 
     /* Step MP rulesets & respawns */
-    ow_combat_mp_rules_step(sim, dt_ms);
+    if (sim->peers == NULL) ow_combat_mp_rules_step(sim, dt_ms);
 
     /* Sync local player back to legacy mirror fields */
     combat_sync_local_legacy_fields(sim);

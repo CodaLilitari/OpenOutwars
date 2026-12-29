@@ -6,6 +6,7 @@
 #include "standalone/ow_collide.h"
 #include "standalone/ow_dpc_walk.h"
 #include "standalone/ow_looks.h"
+#include "standalone/ow_peers.h"
 #include "standalone/ow_proj_core.h"
 #include "standalone/ow_sim.h"
 
@@ -235,6 +236,44 @@ static void picture_pilots(ow_sim *sim, const ow_anim_view *view)
     }
 }
 
+/* The players of a network game, and then the flags or the ball, the last of the mission's list first:
+ * whatever has come last into the world is drawn first (0x4CC82C). */
+static void picture_peers(ow_sim *sim, const ow_anim_view *view)
+{
+    const ow_peers *ps = sim->peers;
+    int i, k;
+    for (k = 0; k < (int)OW_SIM_MAX_PLAYERS; k++) {
+        const int slot = ow_ai_pilot_turn(sim, k);
+        ow_sim_remote_player *rp = &sim->players[slot];
+        ow_pilot_picture *pilot = &sim->pilot_picture[slot];
+        const int own = slot == sim->local_player_slot, shown = ow_ai_pilot_shown(sim, slot);
+        const int shadow = pilot->figure || (own && rp->combat.body.dead != 0u);
+        ow_anim_model *model;
+        pilot->figure = shown;
+        if ((uint32_t)rp->combat.suit_class >= OW_SIM_SUIT_CLASSES) continue;
+        model = ow_picture_model(sim, sim->mp_suits[rp->combat.suit_class][rp->combat.gender != 0]);
+        if (model == NULL) continue;
+        if (shown)
+            picture_figure(sim, view, model, &rp->combat.body, ow_ai_pilot_pose(sim, slot), rp->hp < rp->max_hp / 2,
+                           rp->combat.flash, 0);
+        if (shadow) picture_shadow(sim, view, model, &rp->combat.body);
+        if (own) memcpy(sim->player.combat.body.bent, rp->combat.body.bent, sizeof rp->combat.body.bent);
+    }
+    for (i = ps->thing_count - 1; i >= 0; i--) {
+        const ow_peer_thing *t = &ps->thing[ps->things[i]];
+        ow_anim_model *model = t->shown ? ow_picture_model(sim, sim->thing_model[ps->things[i]]) : NULL;
+        int32_t turned[9];
+        ow_mesh_owner who;
+        ow_anim_view his;
+        if (model == NULL) continue;
+        ow_col_angles_to_matrix(t->ang, turned);
+        memset(&who, 0, sizeof who);
+        memcpy(who.at, t->at, sizeof who.at);
+        ow_anim_look_at(view, t->at, turned, &who, &his);
+        ow_anim_walk(model, model->scene->root_offset, &his, picture_clock(sim));
+    }
+}
+
 /* 0x52CED0: what nobody has ever turned */
 static const int32_t EVEN[9] = {0xFFF, 0, 0, 0, 0xFFF, 0, 0, 0, 0xFFF};
 
@@ -351,7 +390,8 @@ void ow_picture_step(ow_sim *sim)
     view.range = range;
     ow_ai_picture(sim, &view, picture_clock(sim));
     ow_looks_collect(sim, &view, picture_clock(sim));
-    if (sim->mission.multiplayer) picture_pilots(sim, &view);
+    if (sim->peers != NULL) picture_peers(sim, &view);
+    else if (sim->mission.multiplayer) picture_pilots(sim, &view);
     else picture_player(sim, &sim->player, sim->suit_model[sim->player.combat.gender != 0], &view,
                         ow_ai_player_pose(sim));
     picture_marks(sim, &view);

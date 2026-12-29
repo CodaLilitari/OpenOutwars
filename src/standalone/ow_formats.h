@@ -311,7 +311,6 @@ typedef struct ow_dpc_batch {
     uint32_t       wrap_uv;
 } ow_dpc_batch;
 
-#define OW_DPC_MAX_VOLUME_ROOTS 8u
 typedef struct ow_dpc_hud_sprite {
     uint8_t  u0;
     uint8_t  v0;
@@ -488,8 +487,9 @@ typedef struct ow_dpc_scene {
     uint32_t           root_offset;
     const uint8_t     *tpc;          /* its textures' file as it is, or NULL; somebody else's */
     size_t             tpc_size;
-    uint32_t           volume_root_count;
-    uint32_t           volume_roots[OW_DPC_MAX_VOLUME_ROOTS];
+    uint32_t           volume_root;  /* where the zones hang that a place is asked for: the last root with the number 6
+                                        (0x420C04), or 0. Two of the network levels, anub3m and rag2m, have another one
+                                        before it, and nobody ever is in the zone that hangs there */
     uint8_t            zones_tell; /* there is a zone with a command for another node */
     ow_dpc_grid        grid;
 

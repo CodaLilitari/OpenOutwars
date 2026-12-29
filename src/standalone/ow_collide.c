@@ -1460,7 +1460,7 @@ int32_t ow_col_hierarchy_collide(const ow_dpc_scene *scene,
     return col_hierarchy(scene, NULL, part, prev_rot, prev_pos, extra_r_sq, hits);
 }
 
-void ow_col_collide_crowd(const ow_col_crowd *crowd, const ow_col_part *part,
+void ow_col_collide_crowd(const ow_col_crowd *crowd, int slot, const ow_col_part *part,
                           const int32_t prev_rot[9], const int32_t prev_pos[3],
                           ow_col_hit hits[OW_COL_MAX_PROBES])
 {
@@ -1471,7 +1471,7 @@ void ow_col_collide_crowd(const ow_col_crowd *crowd, const ow_col_part *part,
     if (rad > 30000) rad = 30000;
     for (i = 0; i < crowd->count && i < OW_COL_MAX_VISUALS; i++) {
         const ow_col_visual *v = &crowd->visuals[i];
-        if (v->model && v->model->raw_data)
+        if (v->model && v->model->raw_data && (v->player == 0 || v->player != slot + 1))
             (void)col_hierarchy(v->model, v, part, prev_rot, prev_pos, rad * rad, hits);
     }
 }
@@ -1542,6 +1542,8 @@ static double ray_dot_f(const float a[3], const float b[3])
     return (double)a[1] * b[1] + (double)a[0] * b[0] + (double)a[2] * b[2];
 }
 
+#define COL_FARTHEST 0xB504 /* the square of anything more has no room in 32 bits */
+
 /* 0x4C85DC: squared distance from sphere center to closed segment */
 static int col_segment_sphere_test(const int32_t center[3], int32_t radius, int32_t margin,
                                    const int32_t start[3], const int32_t end[3])
@@ -1550,7 +1552,7 @@ static int col_segment_sphere_test(const int32_t center[3], int32_t radius, int3
     float proj, dist2;
     uint32_t padded;
     int i;
-    if (radius > 0xB504) return 1;
+    if (radius > COL_FARTHEST) return 1;
     if (radius < 0) return 0;
     for (i = 0; i < 3; i++) {
         dir[i] = (float)wsub(end[i], start[i]);
@@ -1630,9 +1632,11 @@ typedef struct col_hf_ray_scratch {
     float          fend[3];
     float          fdelta[3];
     float          best_t;
+    int            seconds; /* so many second halves has it come to, */
+    float          over;    /* and its end is so far over the last one */
 } col_hf_ray_scratch;
 
-static int col_hf_ray_tri(const col_hf_ray_scratch *rs, const uint8_t *rec,
+static int col_hf_ray_tri(col_hf_ray_scratch *rs, const uint8_t *rec,
                           int second, float *t_out)
 {
     const uint8_t *tri = rec + (second ? 8u : 0u);
@@ -1648,6 +1652,10 @@ static int col_hf_ray_tri(const col_hf_ray_scratch *rs, const uint8_t *rec,
     float t;
     int32_t iu, iv, lhs, rhs;
 
+    if (rec == rs->cell && second) { /* 0x4CB67A */
+        rs->over = (float)b;
+        rs->seconds++;
+    }
     if (a < 0.0 || b >= 0.0) return 0;
     denom = a - b;
     if (denom <= 0.0) return 0;
@@ -2068,6 +2076,7 @@ static int col_ray(const ow_dpc_scene *scene, const ow_col_joint *joint, const o
         qe = stack[sp];
         if (!dpc_check_range(scene, qe.node_off, 1u)) continue;
         rec = scene->raw_data + qe.node_off;
+        out->nodes++;
 
         if (rec[0] == 8u) {
             hit = col_ray_box(scene, &qe, mat_stack, base_shift, &best_len, margin, out);
@@ -2103,8 +2112,12 @@ static int col_ray(const ow_dpc_scene *scene, const ow_col_joint *joint, const o
                         out->rows = (int32_t)((uint32_t)gh >> bits);
                         out->row  = ashr32(wsub(cend[1], gy), bits);
                     }
-                    if (inside && col_ray_grid_walk(scene, grid_off, &rs, cstart, cend, qe.shift) &&
-                        rs.hit_tri != NULL) {
+                    const int meets = inside && col_ray_grid_walk(scene, grid_off, &rs, cstart, cend, qe.shift);
+                    if (rs.seconds != 0) {
+                        memcpy(&out->left, &rs.over, sizeof out->left);
+                        out->leaves = 1;
+                    }
+                    if (meets && rs.hit_tri != NULL) {
                         int32_t normal[3];
                         normal[0] = (int32_t)rd16_s(rs.hit_tri + 0u);
                         normal[1] = (int32_t)rd16_s(rs.hit_tri + 2u);
@@ -2156,10 +2169,16 @@ static int col_ray(const ow_dpc_scene *scene, const ow_col_joint *joint, const o
                     tmp[i] = wadd(qe.pos[i], ray_step(qe.dir[i], local_len));
                 }
                 {
-                    int32_t center[3] = {
+                    const int32_t center[3] = {
                         rd32_s(rec + 4u), rd32_s(rec + 8u), rd32_s(rec + 0xCu)
                     };
-                    if (!col_segment_sphere_test(center, rd32_s(rec + 0x10u), margin, qe.pos, tmp)) {
+                    const int32_t radius = rd32_s(rec + 0x10u);
+                    if (radius <= COL_FARTHEST) {
+                        const float aside = (float)wsub(center[0], qe.pos[0]);
+                        memcpy(&out->left, &aside, sizeof out->left);
+                        out->leaves = 1;
+                    }
+                    if (!col_segment_sphere_test(center, radius, margin, qe.pos, tmp)) {
                         break;
                     }
                 }
@@ -2196,6 +2215,8 @@ static int col_ray(const ow_dpc_scene *scene, const ow_col_joint *joint, const o
                     to += (uint32_t)y * (uint32_t)y;
                 }
                 dist = (int32_t)to < (int32_t)from ? to : from;
+                out->levels++;
+                out->level = (int32_t)dist;
                 bcnt = rd32_s(rec + 0x10u);
                 if (bcnt <= 0 || bcnt > 64) break;
                 if (!dpc_check_range(scene, qe.node_off, 0x14u + (size_t)bcnt * 4u)) break;
@@ -2648,11 +2669,7 @@ void ow_col_world_point_query(const ow_dpc_scene *scene,
     if (!scene || !pos) return;
 
     if (scene->raw_data && scene->raw_size >= 0x18u) {
-        if (scene->volume_root_count > 0u) {
-            for (i = 0u; i < scene->volume_root_count && i < OW_DPC_MAX_VOLUME_ROOTS; i++) {
-                col_wpq_walk_root(scene, (size_t)scene->volume_roots[i], pos, out);
-            }
-        }
+        if (scene->volume_root != 0u) col_wpq_walk_root(scene, (size_t)scene->volume_root, pos, out);
         return;
     }
 

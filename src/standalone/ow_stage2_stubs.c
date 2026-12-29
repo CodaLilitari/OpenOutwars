@@ -187,6 +187,32 @@ int ow_combat_apply_player_hit(ow_sim *sim, int player_slot, int raw_dmg, int mi
     return 0;
 }
 
+void ow_combat_place_player(ow_sim *sim, int slot, const int32_t pos[3], const int16_t ang[3], int32_t armour)
+{
+    (void)sim; (void)slot; (void)pos; (void)ang; (void)armour;
+}
+
+void ow_combat_revive_player(ow_sim *sim, int slot, const int32_t weapons[5], const int32_t pos[3], const int16_t ang[3],
+                             int32_t armour)
+{
+    (void)sim; (void)slot; (void)weapons; (void)pos; (void)ang; (void)armour;
+}
+
+void ow_combat_peer_died(ow_sim *sim, int slot)
+{
+    (void)sim; (void)slot;
+}
+
+int32_t ow_combat_rounds(const ow_sim *sim, int mount)
+{
+    return mount >= 0 && (uint32_t)mount < OW_SIM_MAX_WEAPON_SLOTS ? sim->player.combat.weapon_ammo[mount] : 0;
+}
+
+void ow_combat_peer_fires(ow_sim *sim, int slot, int mount, int32_t weapon, const int16_t at[2])
+{
+    (void)sim; (void)slot; (void)mount; (void)weapon; (void)at;
+}
+
 int ow_combat_fire_slot(ow_sim *sim, int player_slot, int slot_idx)
 {
     (void)sim; (void)player_slot; (void)slot_idx;
@@ -407,6 +433,24 @@ ow_motion_pose *ow_ai_player_pose(ow_sim *sim)
     return NULL;
 }
 
+ow_motion_pose *ow_ai_pilot_pose(ow_sim *sim, int slot)
+{
+    (void)sim; (void)slot;
+    return NULL;
+}
+
+int ow_ai_pilot_shown(const ow_sim *sim, int slot)
+{
+    (void)sim; (void)slot;
+    return 0;
+}
+
+int ow_ai_pilot_turn(const ow_sim *sim, int k)
+{
+    (void)sim;
+    return k;
+}
+
 const ow_col_joint *ow_ai_suit_joint(const ow_sim *sim, const ow_dpc_scene *model)
 {
     (void)sim; (void)model;
@@ -500,6 +544,33 @@ int ow_ai_actor_pos(const ow_sim *sim, int32_t index, int32_t out[3])
 {
     (void)sim; (void)index; (void)out;
     return 0;
+}
+
+int32_t ow_ai_player_actor(const ow_sim *sim, int slot)
+{
+    (void)sim; (void)slot;
+    return 0;
+}
+
+int ow_ai_actor_player(const ow_sim *sim, int32_t index)
+{
+    (void)sim; (void)index;
+    return -1;
+}
+
+void ow_ai_member_dies(ow_sim *sim, int32_t type, int32_t actor)
+{
+    (void)sim; (void)type; (void)actor;
+}
+
+void ow_ai_crowd_of_peers(ow_sim *sim)
+{
+    (void)sim;
+}
+
+void ow_ai_sides_of_nobody(ow_sim *sim)
+{
+    (void)sim;
 }
 
 void ow_ai_spawn_impacts(ow_sim *sim, const int32_t pos[3], int count, int type)

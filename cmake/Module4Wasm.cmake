@@ -37,6 +37,8 @@ if(EMSCRIPTEN AND OW_ENABLE_WASM)
         src/standalone/ow_units_core.c
         src/standalone/ow_mission_core.c
         src/standalone/ow_doors.c
+        src/standalone/ow_peers.c
+        src/standalone/ow_peers_rules.c
         src/standalone/ow_dpc_walk.c
         src/standalone/ow_anim.c
         src/standalone/ow_picture.c

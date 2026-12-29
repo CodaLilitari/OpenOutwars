@@ -163,6 +163,8 @@ typedef struct ow_body_state {
     uint8_t  pulled;          /* a bolt has taken him along since then, and only his figure is still there (0x43883C) */
     int32_t  figure[3];       /* where his last update has put his figure (+0xEC), which shots meet all the while */
     uint8_t  glider_active;   /* +0x05 */
+    uint8_t  wide;            /* the points with which he meets the world are those for the wings (0x431A60). Nobody
+                                 changes them for a player at another machine when his wings open or fold */
     uint8_t  in_water;        /* +0x07 */
     uint8_t  any_collision;   /* +0x0C */
     uint8_t  glider_crash;    /* +0x0E */
@@ -236,6 +238,7 @@ typedef struct ow_body_tick_events {
     int32_t hf_hit;
     int32_t hf_depth;
     int32_t hf_push[3];
+    int32_t left;              /* and he leaves this in that place of the stack for the next player (ctx.left) */
 } ow_body_tick_events;
 
 /* A mission begins (0x4A881C). */
@@ -279,12 +282,17 @@ void    ow_body_frame_clock_update(ow_body_clock *clk, int32_t explicit_dt_ticks
 void    ow_body_init_for_suit(ow_body_state *b, int suit_cls,
                               const int32_t pos[3], const int16_t angles_ow[3],
                               int start_glider);
+/* The same for somebody who comes back to life (0x4732C0). What 0x42EAF4 leaves alone is still as it was. */
+void    ow_body_comes_back(ow_body_state *b, int suit_cls, const int32_t pos[3], const int16_t angles_ow[3],
+                           int start_glider);
 /* The key for the wings. A player has them, in whatever suit, in a mission that
  * begins on them. Returns 1 when they come out, -1 when they fold. */
 int     ow_body_toggle_glider(ow_body_state *b, int key_down, int has_wings);
 
 /* 0x5277D0, shared by player and marine motion slots. */
 int32_t ow_body_motion_delay(int clip);
+/* It begins (motion_set_start, 0x414E88). */
+void    ow_body_motion_begin(ow_body_state *b, int clip);
 /* Whether it begins again when it is over (+0x17C of its record). */
 int     ow_body_motion_loops(int clip);
 /* How the joints of a suit's model stand: where the first one is (+0x120 of its
@@ -326,7 +334,9 @@ typedef enum ow_body_place {
     OW_BODY_PLACE_LIFT,   /* 0x1B68 */
     OW_BODY_PLACE_KEY,    /* 0x1B65: he has touched it */
     OW_BODY_PLACE_ITEM,   /* 2500 to 2999, the same: which */
-    OW_BODY_PLACE_TELLS   /* a zone with a command for another node: its offset */
+    OW_BODY_PLACE_TELLS,  /* a zone with a command for another node: its offset */
+    OW_BODY_PLACE_BASE,   /* 0xC21, the blue team's base (0), or 0xC22, the red one's (1): and 2 when he is in it */
+    OW_BODY_PLACE_THING   /* 0xAFA, 0xAFB, 0xAF2: he touches the blue flag, the red one or the ball (0 to 2) */
 } ow_body_place;
 
 /* A body-only caller may omit the handlers and read the events as usual. */
@@ -347,6 +357,9 @@ typedef struct ow_body_control_context {
     int32_t left;              /* what is in the place of the front probe's normal, z, when it has met
                                   nothing: what the last shot has left (ow_col_left), or 0 */
     int helpless;              /* he can do nothing any more with what he presses, but he still aims */
+    int other;                 /* he sits at another machine (ow_peers.h). He goes on with what its last message has said:
+                                  no key is down here, and only what comes from there turns his arms and begins a motion */
+    int waits;                 /* he waits to come back to life and does not even aim */
 } ow_body_control_context;
 
 void    ow_body_control_tick(ow_body_state *b,
@@ -383,7 +396,8 @@ typedef struct ow_body_last_words {
 
 /* Exact death timers tick from player_local_actions_tick (0x46E974 #10, mission.c:26028-26185).
  * Returns >0 mission end result code to queue (1 = player dead, 5 = OOB fail) or 0 if none.
- * For MP, sets *out_trigger_mp_respawn = 1 instead of queuing mission end. */
+ * For MP, sets *out_trigger_mp_respawn instead of queuing mission end: to 1 when he has fallen out
+ * of the world, to 2 when he lies there. */
 int32_t  ow_body_death_timers_tick(ow_body_state *b,
                                    int32_t dt_ticks,
                                    int is_mp,
